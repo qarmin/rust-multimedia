@@ -1,9 +1,0 @@
-{
-  "container": "mp4",
-  "codec": "ac3",
-  "sample_rate": 44100,
-  "channels": 2,
-  "format": "f32",
-  "samples": 8564,
-  "problems": 0
-}

@@ -1,9 +1,0 @@
-{
-  "container": "flv",
-  "codec": "nellymoser",
-  "sample_rate": 8000,
-  "channels": 1,
-  "format": "f32",
-  "samples": 8448,
-  "problems": 0
-}
