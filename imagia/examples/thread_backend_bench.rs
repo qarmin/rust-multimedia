@@ -2,6 +2,7 @@
 //! `cargo run --release --example thread_backend_bench -- <threads>`. Without the feature `<threads>` is the bound
 //! passed to every call; with it the pool size is set by `RAYON_NUM_THREADS=<threads>` and the calls ask for 0.
 //! Generates its own pictures, writes nothing. `scripts/bench_thread_backends.sh` runs both builds and prints a table.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)]
 
 use std::time::Instant;

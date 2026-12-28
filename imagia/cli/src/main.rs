@@ -1,4 +1,9 @@
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::indexing_slicing,
+    clippy::allow_attributes
+)]
 // clap prints doc comments as the help text, so backticks would show up in `--help`
 #![allow(clippy::doc_markdown)]
 

@@ -124,7 +124,7 @@ def start_log(mode: str) -> Path:
     log_dir = plan.TMP / "bench_logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-    sys.stdout = Tee(sys.__stdout__, path.open("w"))
+    sys.stdout = Tee(sys.stdout, path.open("w"))
     print(f"log: {path}")
     return path
 
@@ -183,7 +183,7 @@ def main() -> None:
         )
         return None
     if not execute.BIN.exists():
-        sys.exit(f"{execute.BIN} is missing: cargo build --release -p imagia-bench --bin bench_item")
+        sys.exit(f"{execute.BIN} is missing: just bench-build")
     if a.rerun == "all":
         filtered = any((a.format, a.file, a.impl, a.op))
         planned = {k[:7] + k[8:] for k, _ in keys}
@@ -216,7 +216,11 @@ def main() -> None:
             except Exception as e:  # a harness bug must not stop the run
                 row = execute.base_row(cfg, item)
                 row.update(status="error", note=f"harness: {type(e).__name__}: {e}"[:200])
-            report(row, item)
+            if row is None:  # skipped on purpose, no result to store
+                with lock:
+                    state["done"] += 1
+            else:
+                report(row, item)
         finally:
             slots.put(slot)
 

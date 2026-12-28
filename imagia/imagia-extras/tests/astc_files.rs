@@ -2,6 +2,7 @@
 //! illegal encodings) decode to the same RGBA as `astcenc -dl` (`.rgba`, from `tmp/scratch/python/astc/testdata.py`);
 //! the sRGB KTX 2.0 twin decodes like `astcenc -ds`, the float decode of HDR pictures and random blocks like
 //! `astcenc -dh` (`.f32`).
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "astc")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

@@ -61,7 +61,7 @@ def main() -> None:
                     continue
                 subprocess.run(["avifdec", p("o.avif"), p("ref.png")], capture_output=True)
                 r = subprocess.run(
-                    ["target/release/examples/dump_png", p("o.avif"), p("ours.png")], capture_output=True, text=True
+                    ["../target/release/examples/dump_png", p("o.avif"), p("ours.png")], capture_output=True, text=True
                 )
                 if not os.path.exists(p("ref.png")):
                     results.append((name, label, "REFFAIL"))

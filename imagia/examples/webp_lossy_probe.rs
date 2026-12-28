@@ -1,4 +1,5 @@
 //! Encodes with the lossy WebP encoder: `webp_lossy_probe <input> <quality> <output.webp>`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used)]
 use imagia::{Decode, Encode};
 

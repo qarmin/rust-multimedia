@@ -64,7 +64,7 @@ def main() -> None:
                 if not os.path.exists(p("c.webp")):
                     continue
                 subprocess.run(["dwebp", "-quiet", p("c.webp"), "-o", p("ref.png")], capture_output=True)
-                subprocess.run(["target/release/examples/dump_png", p("c.webp"), p("ours.png")], capture_output=True)
+                subprocess.run(["../target/release/examples/dump_png", p("c.webp"), p("ours.png")], capture_output=True)
                 results.append(
                     (
                         name,
@@ -79,12 +79,12 @@ def main() -> None:
                     if os.path.exists(p(f)):
                         os.remove(p(f))
                 subprocess.run(
-                    ["target/release/examples/encode_to", p("in.png"), mode, p("o.webp")], capture_output=True
+                    ["../target/release/examples/encode_to", p("in.png"), mode, p("o.webp")], capture_output=True
                 )
                 if not os.path.exists(p("o.webp")):
                     continue
                 subprocess.run(["dwebp", "-quiet", p("o.webp"), "-o", p("ref.png")], capture_output=True)
-                subprocess.run(["target/release/examples/dump_png", p("o.webp"), p("ours.png")], capture_output=True)
+                subprocess.run(["../target/release/examples/dump_png", p("o.webp"), p("ours.png")], capture_output=True)
                 results.append(
                     (
                         name,

@@ -1,4 +1,5 @@
 //! MIFF `CMYK` and `CMYKA` files built by hand (`ImageMagick` convention: 0 is no ink), not compiled yet.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "miff")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

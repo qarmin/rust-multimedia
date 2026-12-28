@@ -1,8 +1,10 @@
 //! Round trips of random images through the lossless professional codecs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use imagia::dicom::{FrameShape, TransferSyntax, decode_frame};
-use imagia::{ColorType, Encode, Image};
+use imagia::{
+    ColorType, Encode, Image,
+    dicom::{FrameShape, TransferSyntax, decode_frame},
+};
 use proptest::prelude::*;
 
 fn noise(len: usize, max: u16, seed: u32) -> Vec<u16> {

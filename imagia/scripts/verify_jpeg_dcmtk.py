@@ -18,11 +18,13 @@ from PIL import Image, ImageChops, ImageStat
 _spec = importlib.util.spec_from_file_location(
     "dicom_wrap", os.path.join(os.path.dirname(os.path.abspath(__file__)), "dicom_wrap.py")
 )
+if _spec is None or _spec.loader is None:
+    sys.exit("dicom_wrap.py is missing")
 _w = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_w)
 dicom, fragment, run, png_of = _w.dicom, _w.fragment, _w.run, _w.png_of
 
-EX = "target/release/examples/"
+EX = "../target/release/examples/"
 
 
 def difference(a: Image.Image, b: Image.Image) -> tuple | None:

@@ -17,7 +17,7 @@ from itertools import product
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT / "target" / "release" / "widoe"))
+WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT.parent / "target" / "release" / "widoe"))
 SCRATCH = ROOT / "tmp" / "verify_encoding"
 JOBS = 4
 TIMEOUT_SECONDS = 900

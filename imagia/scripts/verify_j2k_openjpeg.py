@@ -11,7 +11,7 @@ import numpy as np
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B = f"{R}/tmp/tools/bin"
-EX = f"{R}/target/rdebug/examples"
+EX = f"{R}/../target/rdebug/examples"
 W = f"{R}/tmp/scratch/j2k_reference"
 os.makedirs(W, exist_ok=True)
 rng = np.random.default_rng(1)

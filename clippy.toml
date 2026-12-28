@@ -1,5 +1,4 @@
-# Same as `rust-version` in Cargo.toml, see docs/DECISIONS.md.
-msrv = "1.94"
+# No `msrv` here: clippy takes `rust-version` of each crate, which differs between the projects.
 allow-indexing-slicing-in-tests = true
 allow-unwrap-in-tests = true
 avoid-breaking-exported-api = false

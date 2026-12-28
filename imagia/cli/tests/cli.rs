@@ -1,3 +1,4 @@
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![allow(clippy::unwrap_used)]
 
 use std::{

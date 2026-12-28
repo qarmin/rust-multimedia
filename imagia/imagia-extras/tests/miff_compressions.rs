@@ -1,4 +1,5 @@
 //! Compressed files written by `ImageMagick` 7.1.2 (MIFF `compression=LZMA` and `BZip`) decode to the same pixels as their Zip twins.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "miff")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

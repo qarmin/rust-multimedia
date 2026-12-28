@@ -1,4 +1,5 @@
 //! The tests of the whole library, as one program, because linking the library into one for each file takes minutes.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)] // clippy.toml allows them in tests, but clippy finds only those of the workspace root
 
 mod captions;
 mod check;

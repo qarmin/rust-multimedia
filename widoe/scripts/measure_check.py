@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WIDOE = Path(os.environ["WIDOE_BIN"]) if os.environ.get("WIDOE_BIN") else ROOT / "target" / "release" / "widoe"
+WIDOE = Path(os.environ["WIDOE_BIN"]) if os.environ.get("WIDOE_BIN") else ROOT.parent / "target" / "release" / "widoe"
 INTERVAL = 0.02
 KIB = 1024
 # exit code of `widoe check` when a file is damaged

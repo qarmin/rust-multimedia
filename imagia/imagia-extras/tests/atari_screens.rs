@@ -1,4 +1,5 @@
 //! Atari ST screen formats on files assembled from the hardware description.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(all(feature = "degas", feature = "neochrome"))]
 #![allow(clippy::unwrap_used)]
 

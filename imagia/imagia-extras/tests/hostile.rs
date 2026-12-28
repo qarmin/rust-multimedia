@@ -1,4 +1,5 @@
 //! Damaged versions of every corpus file and of every encoder's output (truncated at every eighth, bytes flipped, header zeroed) decode to an error or to an image, never to a panic or an allocation beyond the limits.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![allow(clippy::unwrap_used)]
 
 use imagia::{Limits, Result};

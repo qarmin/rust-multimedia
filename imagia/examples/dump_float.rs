@@ -1,5 +1,6 @@
 //! Writes the float decode of a file for comparing with other tools: `dump_float <input> <output>`, a text line
 //! `width height channels` and then the samples as little-endian `f32`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used)]
 use std::io::Write as _;
 

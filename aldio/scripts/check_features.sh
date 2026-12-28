@@ -29,7 +29,7 @@ if [[ -z "${WORKER}" ]]; then
     done
     exit "${failed}"
 fi
-export CARGO_TARGET_DIR="target/features/${WORKER}"
+export CARGO_TARGET_DIR="../target/features/${WORKER}"
 failed=0
 count=0
 

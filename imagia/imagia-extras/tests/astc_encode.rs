@@ -1,4 +1,5 @@
 //! `Encode::Astc`: written `.astc` files decode with our decoder to something close to the source.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "astc")]
 #![allow(clippy::unwrap_used)]
 

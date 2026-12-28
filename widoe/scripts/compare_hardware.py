@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT / "target" / "hardware" / "release" / "widoe"))
+WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT.parent / "target" / "hardware" / "release" / "widoe"))
 TIMEOUT_SECONDS = 300
 JOBS = 3
 # what ffmpeg made of the samples of tests/corpus, and what conformance streams bring with them

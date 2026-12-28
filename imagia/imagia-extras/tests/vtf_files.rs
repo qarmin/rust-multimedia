@@ -1,6 +1,7 @@
 //! VTF files decode to what srctools reads (frame 0, first face, largest mip, as RGBA PNG next to each file): five
 //! samples of srctools' tests (DXT1, BGRA4444, ARGB8888 stored as G, B, A, R, BGR888 bluescreen, A8) and cube maps
 //! (7 faces before 7.5, 6 in 7.5) and multi-frame files written by srctools (`tmp/scratch/python/vtf/testdata.py`).
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "vtf")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

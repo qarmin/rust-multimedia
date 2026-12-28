@@ -1,6 +1,7 @@
 //! Decodes one encapsulated DICOM frame with `imagia::dicom::decode_frame` and writes its samples as little-endian
 //! u16: `dicom_frame <transfer syntax uid> <columns> <rows> <bits stored> <samples per pixel> <photometric> <frame>
 //! <out.raw> [planar configuration 1]`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used)]
 use imagia::{
     ColorType,

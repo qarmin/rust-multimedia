@@ -1,7 +1,7 @@
 [project]
-name = "aldio-tools"
+name = "rust-multimedia-tools"
 version = "0.0.0"
-description = "Python helper scripts of aldio"
+description = "Python helper scripts of aldio, imagia and widoe"
 requires-python = ">=3.13"
 dependencies = []
 
@@ -63,11 +63,14 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004"]
+"**/tests/**" = ["S101", "PLR2004"]
 
 [tool.pyrefly]
 python-version = "3.13"
-search-path = ["scripts"]
+# scripts import their neighbours
+search-path = ["aldio/scripts", "imagia/scripts", "widoe/scripts", "widoe/scripts/codes"]
+# optional modules of imagia scripts, installed only where these are run
+ignore-missing-imports = ["*"]
 project-includes = ["."]
 project-excludes = ["**/.venv", "**/target", "**/tmp", "**/vendor", "**/references", "**/targets"]
 

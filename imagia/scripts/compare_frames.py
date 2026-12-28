@@ -7,7 +7,7 @@ import sys
 from PIL import Image, ImageSequence
 
 for path in sys.argv[1:]:
-    out = subprocess.run(["target/debug/examples/dump_frames", path], capture_output=True)
+    out = subprocess.run(["../target/debug/examples/dump_frames", path], capture_output=True)
     if out.returncode:
         print("FAIL", path, out.stderr.decode()[-200:])
         continue

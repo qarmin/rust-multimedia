@@ -12,6 +12,8 @@
 //! # }
 //! ```
 
+#![deny(unsafe_code)] // only memory maps and `simd/`, each with an `expect`
+#![warn(unreachable_pub)]
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 #![cfg_attr(
     not(all(

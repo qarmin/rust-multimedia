@@ -34,7 +34,7 @@ RUSTFLAGS="-D warnings" run "std: all" check --features "$ALL,dicom-object,catch
 
 mapfile -t files < <(find tests scripts/svg_fuzz_seeds -type f -not -name '*.rs' -not -name '*.tsv' -not -name '*.txt' | sort)
 example=corpus_digest
-built=${CARGO_TARGET_DIR:-target}
+built=${CARGO_TARGET_DIR:-../target}
 native() { "$built"/release/examples/$example "${files[@]}" >"$OUT/native.txt"; }
 # Node 22 crashes when a garbage collection starts inside a fast call of its WASI functions
 in_node() {

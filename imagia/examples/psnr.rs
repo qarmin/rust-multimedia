@@ -1,4 +1,5 @@
 //! Prints the PSNR in dB between two images of the same size: `psnr <a> <b>`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 use imagia::Decode;
 

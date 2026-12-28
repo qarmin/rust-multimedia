@@ -1,5 +1,6 @@
 //! Writes files of the EXR, DDS, PNG and TIFF writers into `<dir>` for `scripts/verify_writers_python.py`: every file `<name>` gets `<name>.ours` (our decode as raw little-endian samples) and a line in `manifest.tsv` (name, sample type, width, height, channels).
 //! `export_writers decode <dir>` only decodes the files already in `<dir>` the same way (EXR as float, the rest as bytes), `decode-float <dir>` decodes all of them as float.
+#![allow(clippy::indexing_slicing)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

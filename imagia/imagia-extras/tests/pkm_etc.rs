@@ -1,6 +1,7 @@
 //! PKM files with ETC1, ETC2 and EAC textures (from etcpak or random blocks) decode to the same samples as
 //! texture2ddecoder (stored as RGBA in `.t2d`, transparent punch-through pixels as black); EAC 11-bit values are
 //! compared through their top 8 bits, which is all texture2ddecoder returns.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "pkm")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

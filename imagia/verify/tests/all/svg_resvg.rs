@@ -30,7 +30,13 @@ const UNSUPPORTED: &[&str] = &[
 ];
 const FONTS_DIR: &str = "tmp/resvg-src/crates/resvg/tests/fonts";
 const FONT_EXTENSIONS: &[&str] = &["ttf", "ttc", "otf", "otc"];
-const GENERIC_FAMILIES: [&str; 5] = ["Noto Serif", "Noto Sans", "Yellowtail", "Sedgwick Ave Display", "Noto Mono"];
+const GENERIC_FAMILIES: [&str; 5] = [
+    "Noto Serif",
+    "Noto Sans",
+    "Yellowtail",
+    "Sedgwick Ave Display",
+    "Noto Mono",
+];
 /// resvg 0.51 (crates.io) differs from its own reference images here: it makes an overlap of a clipped child and
 /// an earlier child of a clip path a hole, the reference image of the repository shows the union.
 const RESVG_CRATE_BUGS: &[&str] = &[
@@ -90,7 +96,11 @@ fn font_paths() -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| FONT_EXTENSIONS.contains(&e)))
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| FONT_EXTENSIONS.contains(&e))
+        })
         .collect();
     paths.sort();
     paths
@@ -133,7 +143,10 @@ fn resvg_render(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         ..resvg::usvg::Resolvers::default()
     };
     let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default(), &resolvers).ok()?;
-    let (width, height) = ((tree.size().width().ceil() as u32).max(1), (tree.size().height().ceil() as u32).max(1));
+    let (width, height) = (
+        (tree.size().width().ceil() as u32).max(1),
+        (tree.size().height().ceil() as u32).max(1),
+    );
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
     resvg::render(&tree, resvg::tiny_skia::Transform::default(), &mut pixmap.as_mut());
     Some((width, height, pixmap.take()))

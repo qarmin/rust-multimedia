@@ -1,4 +1,5 @@
 //! All integration tests in one binary (each file of `tests/` would otherwise link the whole crate again).
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::allow_attributes)] // clippy.toml allows them in tests, but clippy finds only those of the workspace root
 
 #[cfg(all(feature = "gif", feature = "png", feature = "webp"))]
 mod animation;

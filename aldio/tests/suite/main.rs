@@ -1,4 +1,5 @@
 //! One program for all tests with files, so that they are linked once.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)] // clippy.toml allows them in tests, but clippy finds only those of the workspace root
 #![cfg(all(
     feature = "containers",
     feature = "codecs",

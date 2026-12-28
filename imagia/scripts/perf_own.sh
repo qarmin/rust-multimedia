@@ -5,7 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 C=${1:-tmp/perf_corpus}
 BIN=bench/target/release/perf_own
-[ -x "$BIN" ] || BIN=target/release/perf_own
 REPS=5
 OUT=$(mktemp -d tmp/test_out/perf.XXXXXX 2>/dev/null || { mkdir -p tmp/test_out; mktemp -d tmp/test_out/perf.XXXXXX; })
 trap 'rm -rf "$OUT"' EXIT

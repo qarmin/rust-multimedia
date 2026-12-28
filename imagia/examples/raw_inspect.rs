@@ -1,6 +1,7 @@
 //! Dumps what the own raw decoder reads from a file in the format of `scripts/libraw_dump.c`, for
 //! `scripts/verify_raw_libraw.py`: `raw_inspect <file> <mosaic.pgm> [developed.ppm [linear|srgb]]`.
 //! Output goes only to the paths given (below `tmp/` when run by the script).
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{fmt::Write as _, io::Write as _};

@@ -23,7 +23,7 @@ COMBINATIONS=(
 
 # several at once, each with a target directory of its own, as cargo locks it
 JOBS="${JOBS:-6}"
-TARGET="${CARGO_TARGET_DIR:-target/features}"
+TARGET="${CARGO_TARGET_DIR:-../target/features}"
 
 check() {
     local features="$1" output

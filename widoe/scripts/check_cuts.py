@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT / "target" / "release" / "widoe"))
+WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT.parent / "target" / "release" / "widoe"))
 SCRATCH = ROOT / "tmp" / "test_out"
 JOBS = 4
 LONGEST_SECONDS = 300.0

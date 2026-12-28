@@ -1,4 +1,5 @@
 //! Every file of `tests/corpus` decodes through imagia after `register_all` to the size, channels and bit depth of `manifest.tsv`.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 
 use imagia_extras::{Format, default_options, fits, register_all};
 

@@ -1,4 +1,5 @@
 //! Encodes with the optimised or trellis JPEG encoder: `jpeg_probe <input> <quality> <output.jpg> [trellis|progressive|progressive-trellis]`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used)]
 use imagia::{Decode, Encode, Subsampling};
 

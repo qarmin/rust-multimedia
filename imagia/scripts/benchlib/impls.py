@@ -700,7 +700,7 @@ _versions = {}
 
 
 def crate_versions() -> dict[str, str]:
-    text = (ROOT / "Cargo.lock").read_text()
+    text = (ROOT / "bench" / "Cargo.lock").read_text()
     return dict(re.findall(r'name = "([^"]+)"\nversion = "([^"]+)"', text))
 
 

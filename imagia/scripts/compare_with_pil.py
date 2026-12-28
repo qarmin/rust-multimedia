@@ -15,7 +15,7 @@ for f in sorted(glob.glob("tests/corpus/*/*")):
     folder = f.split("/")[2]
     if folder not in FOLDERS or f.endswith((".pfm", ".tsv")):
         continue
-    run = subprocess.run(["target/debug/examples/dump_raw", f], capture_output=True)
+    run = subprocess.run(["../target/debug/examples/dump_raw", f], capture_output=True)
     if run.returncode:
         print("SKIP (does not decode)", f)
         continue

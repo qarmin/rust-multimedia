@@ -105,7 +105,7 @@ def ways(widoe: str, video: Path, output: Path) -> dict[str, tuple[list[list[str
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--widoe", default=str(ROOT / "target/release/widoe"))
+    parser.add_argument("--widoe", default=str(ROOT.parent / "target/release/widoe"))
     parser.add_argument("--output", type=Path, default=ROOT / "docs/results/PICTURES.md")
     parser.add_argument("videos", nargs="*", type=Path)
     arguments = parser.parse_args()

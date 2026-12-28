@@ -804,7 +804,6 @@ dependencies = [
  "parking_lot",
  "paste",
  "roxmltree",
- "simd-adler32",
  "skrifa",
  "spin",
  "static_assertions",

@@ -1,4 +1,5 @@
 //! What imagia's `info`, `frame_count`, `decode_float`, `Decode::frames` and `decode` make of the formats of this crate after `register_all`.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![allow(clippy::unwrap_used)]
 
 use imagia::{ColorType, Decode, Format, Image};
