@@ -1,17 +1,15 @@
-# Publishes binaries to the rolling "Nightly" release on every push to master. Save as .github/workflows/nightly.yml.
+# Publishes binaries to the rolling "Nightly" release with the programs of all projects on every push to main.
 # Needs the secret PAT_REPOSITORY (token that may write contents) and the repository variable HAVE_PAT_REPOSITORY_TOKEN=1; without them (forks) the binaries stay workflow artifacts.
 # Linux binaries are linked by cargo-zigbuild against an old glibc so they run on older distros; Windows and macOS build natively.
 name: Nightly
 
 on:
   push:
-    branches: [master, main]
+    branches: [main]
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_VERSION: "1.99.0"
-  BIN_NAME: imagia
   HAVE_PAT: ${{ vars.HAVE_PAT_REPOSITORY_TOKEN == '1' }}
 
 concurrency:
@@ -33,11 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Rust toolchain
-        shell: bash
-        run: |
-          rustup default $RUST_VERSION
-          rustup target add ${{ matrix.out }}
+      - uses: ./.github/actions/rust
+        with:
+          targets: ${{ matrix.out }}
 
       - name: Zig and cargo-zigbuild
         if: ${{ matrix.zig }}
@@ -46,17 +42,14 @@ jobs:
           ln -sf ~/.cargo/zig-x86_64-linux-0.16.0/zig ~/.cargo/bin/zig
           cargo install cargo-zigbuild --locked
 
-
       - name: Build
         shell: bash
         run: |
-          if [ "${{ matrix.zig }}" = "true" ]; then
-            cargo zigbuild --release --target ${{ matrix.target }} -p imagia-cli --bin $BIN_NAME
-          else
-            cargo build --release --target ${{ matrix.target }} -p imagia-cli --bin $BIN_NAME
-          fi
+          cargo ${{ matrix.zig && 'zigbuild' || 'build' }} --release --locked --target ${{ matrix.target }} -p aldio-cli -p imagia-cli -p widoe-cli
           mkdir dist
-          cp target/${{ matrix.out }}/release/$BIN_NAME${{ matrix.ext }} dist/${{ matrix.name }}_$BIN_NAME${{ matrix.ext }}
+          for name in aldio imagia widoe; do
+              cp "target/${{ matrix.out }}/release/${name}${{ matrix.ext }}" "dist/${{ matrix.name }}_${name}${{ matrix.ext }}"
+          done
 
       - uses: actions/upload-artifact@v6
         with:
@@ -86,9 +79,9 @@ jobs:
       - name: Build OpenJPH, libjpeg-turbo and zstd against glibc 2.28
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake zstd binutils
-          bash scripts/build_external_tools_portable.sh x86_64
+          bash imagia/scripts/build_external_tools_portable.sh x86_64
           mkdir dist
-          cp tmp/tools/imagia-external-tools-x86_64.tar.zst dist/
+          cp imagia/tmp/tools/imagia-external-tools-x86_64.tar.zst dist/
 
       - uses: actions/upload-artifact@v6
         with:

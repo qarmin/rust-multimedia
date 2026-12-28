@@ -1,122 +1,115 @@
-name: CI
+name: imagia
 
 on:
-  push:
-  pull_request:
-  workflow_dispatch:
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.head.repo.full_name != github.repository && github.event.pull_request.number || github.run_id) || github.ref_name }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+defaults:
+  run:
+    working-directory: imagia
 
 jobs:
-  quality:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+  clippy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
-      - name: Setup rust
-        run: |
-          rustup default stable
-          rustup component add clippy rustfmt
-
-      - name: Check the format
-        run: cargo fmt --all --check
-
-      - name: Run clippy
-        run: |
-          cargo clippy --all-targets --all-features -- -D warnings
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy -p imagia-extras --all-targets -- -D warnings
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy,rustfmt
+          workspaces: |
+            .
+            imagia/bench
+            imagia/verify
+      # the whole workspace is checked with every feature by the job `quality`
+      - run: cargo clippy -p imagia -p imagia-extras --all-targets --locked -- -D warnings
+      - run: |
+          for crate in bench verify; do
+              cargo fmt --manifest-path "$crate/Cargo.toml" -- --check
+              cargo clippy --manifest-path "$crate/Cargo.toml" --all-targets --locked -- -D warnings
+          done
 
   test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
       - uses: taiki-e/install-action@nextest
-      - name: Run tests
-        run: cargo nextest run --cargo-profile release-checked --all-features --no-fail-fast
+      - run: cargo nextest run -p imagia -p imagia-cli -p imagia-extras --cargo-profile release-checked --all-features --no-fail-fast --locked
 
   test-std-threads:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
       - uses: taiki-e/install-action@nextest
       - name: Run the thread tests without rayon
         run: cargo nextest run --cargo-profile release-checked --features common,professional,raw,metadata,resize,catch-panics --lib --test all --no-fail-fast -E 'test(threading) | test(threads)'
 
   verify:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+        with:
+          workspaces: imagia/verify
       - uses: taiki-e/install-action@nextest
       - name: Compare with the reference crates
         run: cargo nextest run --release --manifest-path verify/Cargo.toml --no-fail-fast
 
   external-tests:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: extractions/setup-just@v2
-      - uses: taiki-e/install-action@nextest
+      - uses: ./.github/actions/rust
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,nextest
       - name: Install the external programs
         run: bash scripts/install_external_tools.sh
       - name: Compare with the external programs
         run: just external-tests
 
   features:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
+      - uses: ./.github/actions/rust
       - uses: taiki-e/install-action@cargo-hack
       - name: Check every feature alone and the pairs of light features, with and without std
         run: bash scripts/check_features.sh
 
   no-std:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Setup rust
-        run: rustup default stable
+      - uses: ./.github/actions/rust
+      - uses: taiki-e/install-action@nextest
       - name: Build every no_std capable format alone and together without std (host and bare metal)
         run: bash scripts/check_no_std.sh
-
       - name: Build every format of imagia-extras alone
         run: bash scripts/check_extras_features.sh
-      - uses: taiki-e/install-action@nextest
       - name: Run the no_std round trips (libm, hashbrown, spin and cpuid detection instead of std)
         run: cargo nextest run --cargo-profile release-checked --no-default-features --features jpeg,png,gif,webp,tiff,bmp,qoi,jxl,heif --test no_std --no-fail-fast
       - name: Test the libm maths against std
         run: cargo test --no-default-features --features png --lib fmath
 
   wasm:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Setup rust
-        run: rustup default stable
       - name: Build every format for WebAssembly and compare its results with the native build
         run: bash scripts/check_wasm.sh
 
   no-c-dependencies:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: extractions/setup-just@v2
+      - uses: ./.github/actions/rust
+      - uses: taiki-e/install-action@just
       - run: just check-no-c

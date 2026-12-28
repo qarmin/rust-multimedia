@@ -1,0 +1,44 @@
+name: widoe
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: widoe
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+      - run: cargo test -p widoe -p widoe-cli --all-features --locked
+
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy
+      - run: scripts/check_features.sh
+
+  player:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy,rustfmt
+          workspaces: widoe/player
+      - run: cargo fmt --manifest-path player/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path player/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path player/Cargo.toml --locked
