@@ -20,7 +20,6 @@ exclude = [
     "/cli",
     "/benchmark-results",
     "/patches",
-    "/.github",
     "/justfile",
     "/tests/corpus",
     "/tests/corpus_broken",

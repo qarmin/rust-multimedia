@@ -1,7 +1,16 @@
-/target
+# of the workspace and of the crates outside of it (bench/, fuzz/, verify/, player/)
+target/
 core.[0-9]*
-/tmp
-/binaries
+tmp/
+/binaries/
+**/fuzz/corpus/
+**/fuzz/artifacts/
+**/fuzz/svg_only/corpus/
+**/fuzz/svg_only/artifacts/
+/imagia/fuzz/Cargo.lock
+/imagia/fuzz/svg_only/Cargo.lock
+# specifications and foreign sources for reading, never distributed
+/imagia/references/
 __pycache__/
 .venv/
 .ruff_cache/

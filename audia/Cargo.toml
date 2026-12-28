@@ -10,7 +10,7 @@ license = "MIT AND BSD-3-Clause" # BSD only for tables of some codecs, see LICEN
 authors.workspace = true
 repository.workspace = true
 rust-version = "1.94"
-exclude = ["/tmp", "/scripts", "/fuzz", "/bench", "/cli", "/.gitattributes", "/justfile", "/tests", "/pyproject.toml", "/uv.lock"]
+exclude = ["/tmp", "/scripts", "/fuzz", "/bench", "/cli", "/justfile", "/tests"]
 
 [package.metadata.docs.rs]
 all-features = true

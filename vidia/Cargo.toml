@@ -10,7 +10,7 @@ license = "MIT AND BSD-2-Clause AND BSD-3-Clause"
 authors.workspace = true
 repository.workspace = true
 rust-version = "1.97"
-exclude = ["/tmp", "/scripts", "/fuzz", "/player", "/cli", "/.github", "/.gitattributes", "/justfile", "/tests", "/pyproject.toml", "/uv.lock"]
+exclude = ["/tmp", "/scripts", "/fuzz", "/player", "/cli", "/justfile", "/tests"]
 
 [package.metadata.docs.rs]
 all-features = true

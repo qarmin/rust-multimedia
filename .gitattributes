@@ -1,2 +1,2 @@
 # digests are compared line by line, so checkouts on Windows must not change them
-tests/corpus/** -text
+*/tests/corpus/** -text
