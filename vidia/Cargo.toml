@@ -1,0 +1,199 @@
+[package]
+name = "vidia"
+description = "Pure-Rust video demuxing, decoding, integrity checking, repair and similarity search: every container and codec behind its own feature, no C/C++ dependencies"
+readme = "README.md"
+keywords = ["video", "h264", "mp4", "repair", "decoder"]
+categories = ["multimedia::video"]
+version = "0.1.0"
+edition.workspace = true
+license = "MIT AND BSD-2-Clause AND BSD-3-Clause"
+authors.workspace = true
+repository.workspace = true
+rust-version = "1.97"
+exclude = ["/tmp", "/scripts", "/fuzz", "/player", "/cli", "/.github", "/.gitattributes", "/justfile", "/tests", "/pyproject.toml", "/uv.lock"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["containers", "codecs", "check", "repair", "edit", "transcode", "smart-cut", "similar", "quality", "encode", "mmap"]
+
+# opening files by path as memory maps
+mmap = ["dep:memmap2"]
+
+# --- groups ---
+containers = ["mp4", "mkv", "avi", "mpegts", "mpegps", "flv", "ogg", "ivf", "asf", "mxf"]
+codecs = ["h264", "hevc", "av1", "vp9", "vp8", "mpeg4", "h263", "msmpeg4", "mpeg2", "vc1", "theora", "ffv1", "prores", "dnxhd", "dv", "mjpeg", "sound"]
+
+# --- containers (demuxers and the structural checks and repairs that belong to them) ---
+# ISO-BMFF family: MP4, MOV, M4V, 3GP
+mp4 = []
+# Matroska and WebM
+mkv = ["dep:crc32fast", "dep:miniz_oxide"]
+# RIFF AVI with OpenDML
+avi = []
+# MPEG transport streams: TS, M2TS, MTS
+mpegts = []
+# MPEG program streams: MPG, VOB
+mpegps = []
+# Flash Video with the codecs of Enhanced RTMP
+flv = []
+# Ogg and OGM
+ogg = []
+# IVF, the container of the VP8, VP9 and AV1 reference tools
+ivf = []
+# ASF: WMV and WMA files
+asf = []
+# MXF of studios and professional cameras, only read
+mxf = []
+
+# --- codecs (decoders) ---
+# H.264 / AVC: 8 and 10 bit 4:2:0 and 4:2:2, interlaced and lossless included
+h264 = []
+# HEVC / H.265: 8 to 12 bit monochrome, 4:2:0, 4:2:2 and 4:4:4
+hevc = []
+# AV1, all profiles, film grain included
+av1 = ["dep:atomig", "dep:bitflags", "dep:cfg-if", "dep:parking_lot", "dep:paste", "dep:static_assertions", "dep:strum", "dep:to_method", "dep:zerocopy"]
+# VP9, all profiles
+vp9 = ["dep:wide"]
+# VP8
+vp8 = ["dep:wide"]
+# MPEG-4 Part 2 (DivX, Xvid): Simple and Advanced Simple profiles
+mpeg4 = []
+# Baseline H.263 of old phones (3GP) and the variant of Sorenson in Flash videos
+h263 = ["mpeg4"]
+# MPEG-4 of Microsoft from before the standard: MPG4, MP42, MP43 (DivX 3), WMV1, WMV2
+msmpeg4 = ["mpeg4", "dep:wide"]
+# MPEG-2 (H.262) without scalability, and MPEG-1
+mpeg2 = []
+# VC-1 and WMV3 (Windows Media Video 9), all profiles
+vc1 = []
+# Theora
+theora = ["dep:wide"]
+# FFV1, versions 0, 1 and 3
+ffv1 = []
+# Apple ProRes 422 and 4444
+prores = []
+# DNxHD and DNxHR (VC-3)
+dnxhd = []
+# DV of 25 and 50 Mbit/s, and DVCPRO; without a container as well
+dv = []
+# Motion JPEG, decoded by imagia
+mjpeg = ["imagia/jpeg"]
+# decoding by the graphics card through drivers opened at run time (VA-API on Linux, NVIDIA on Linux and Windows, Direct3D 11 on Windows, VideoToolbox on macOS; Media Foundation on Windows only encodes), only for those who ask for it; not in any group, as it brings `unsafe` code and the drivers of others
+hardware = ["dep:libloading", "dep:windows", "encoding", "h264", "hevc", "av1", "vp9"]
+# packets of AAC, AC-3 and FLAC are checked, not decoded; only of use together with `check`
+sound = []
+
+# --- encoders and muxers ---
+# every encoder and muxer; new files are made from decoded frames, nothing is read from the old ones
+encode = ["encode-mjpeg", "encode-h264", "encode-vp8", "encode-hevc", "encode-av1", "encode-mpeg4", "encode-mpeg2", "encode-ffv1", "encode-vp9", "mux-mp4", "mux-avi", "mux-mkv", "mux-ivf"]
+# encoding of H.264, HEVC and AV1 by the graphics card, with the encoders of the library where it cannot; in no group, like `hardware`
+encode-hardware = ["hardware", "encode-h264", "encode-hevc", "encode-av1"]
+# baseline JPEG pictures, 8 bit 4:2:0
+encode-mjpeg = ["encoding"]
+# MPEG-4 Part 2 (DivX, Xvid style) Simple Profile: I and P pictures, half sample motion
+encode-mpeg4 = ["encoding"]
+# MPEG-2 Main Profile, progressive frames: I and P pictures, half sample motion
+encode-mpeg2 = ["encoding"]
+# lossless FFV1 version 1 with the range coder, 8 bit 4:2:0
+encode-ffv1 = ["encoding"]
+# VP9 profile 0, 8 bit 4:2:0
+encode-vp9 = ["encoding"]
+# H.264 Baseline with CAVLC: I and P pictures, 8 bit 4:2:0
+encode-h264 = ["encoding"]
+# VP8 key and predicted frames
+encode-vp8 = ["encoding", "vp8"]
+# HEVC Main profile with CABAC
+encode-hevc = ["encoding", "hevc"]
+# AV1 key and predicted frames
+encode-av1 = ["encoding"]
+# MP4 with the movie box at the end of the file
+mux-mp4 = ["encoding"]
+# AVI with the index at the end of the file
+mux-avi = ["encoding"]
+# Matroska with cues
+mux-mkv = ["encoding"]
+# IVF
+mux-ivf = ["encoding"]
+
+# --- tools ---
+# verdict about a file: container structure, then every frame decoded
+check = []
+# candidate based repair, needs `check` to score the candidates
+repair = ["check", "rewrite"]
+# cutting without encoding again
+edit = ["rewrite"]
+# cutting into a file of another container, MP4 or Matroska
+convert = ["edit", "mux-mp4", "mux-mkv"]
+# encoding the video of a file again, all else is copied; needs decoders and encoders
+transcode = ["convert"]
+# cutting H.264 anywhere: only the pictures up to the next key picture are encoded again
+smart-cut = ["transcode", "h264", "encode-h264", "hevc", "encode-hevc"]
+# writing packets into a new file of the same container, what `repair` and `edit` share
+rewrite = []
+# perceptual signatures and grouping of similar videos
+similar = []
+# PSNR and SSIM of a video next to its original
+quality = []
+# storing signatures: serde for the types of `similar`
+serde = ["dep:serde"]
+
+# --- internal ---
+# what all encoders and muxers share
+encoding = ["dep:wide"]
+
+[dependencies]
+imagia = { path = "../imagia", version = "0.4.1", default-features = false, features = ["std"] }
+crc32fast = { version = "1.5.6", optional = true }
+memchr = "2.8.4"
+thiserror = "2.0.24"
+# vectors of the interpolation, transforms and filters that the compiler does not vectorize well by itself
+wide = { version = "1.8.0", default-features = false, optional = true }
+memmap2 = { version = "0.9.12", optional = true }
+miniz_oxide = { version = "0.9.1", optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+# dependencies of the vendored rav1d (feature `av1`)
+atomig = { version = "0.4.3", features = ["derive"], optional = true }
+bitflags = { version = "2.13.2", optional = true }
+cfg-if = { version = "1.0.5", optional = true }
+parking_lot = { version = "0.13.0", optional = true }
+paste = { version = "1.0.15", optional = true }
+static_assertions = { version = "1.1.0", optional = true }
+strum = { version = "0.28.0", features = ["derive"], optional = true }
+to_method = { version = "1.1.0", optional = true }
+zerocopy = { version = "0.8.66", features = ["derive"], optional = true }
+
+# feature `hardware`: drivers are opened at run time
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+libloading = { version = "0.9.1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101.0", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[[example]]
+name = "check"
+required-features = ["check", "mmap"]
+
+[[example]]
+name = "frames"
+required-features = ["mmap"]
+
+[[example]]
+name = "repair"
+required-features = ["repair", "mmap"]
+
+[[example]]
+name = "stop"
+required-features = ["check", "repair", "transcode", "mmap"]
+
+[dev-dependencies]
+md-5 = "0.11.0"
+serde_json = "1.0.157"

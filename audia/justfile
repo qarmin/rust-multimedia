@@ -1,0 +1,71 @@
+# Recipes of audia only. `just <recipe>` here, `just audia <recipe>` from the root; what the projects share (fix, lint, doctor, binaries, ...) is in the justfile of the root and is found from here as well.
+set fallback
+set export
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# Long recipes run through it, so their duration lands in tmp/logs/timings.tsv.
+timed := source_directory() / "../scripts/timed.sh"
+
+## run
+
+# debug
+[group('run')]
+run *args:
+    cargo run -p audia-cli --bin audia {{ args }}
+
+# release
+[group('run')]
+runr *args:
+    cargo run --release -p audia-cli --bin audia {{ args }}
+
+## test
+
+[group('test')]
+test *args:
+    "{{ timed }}" test cargo test -p audia -p audia-cli --all-features --all-targets {{ args }}
+
+# writes tests/corpus with ffmpeg; arguments select samples by a part of their name
+[group('test')]
+samples *args:
+    uv run scripts/make_samples.py {{ args }}
+
+# compares the native samples of lossless files or directories with ffmpeg
+[group('test')]
+compare *args:
+    uv run scripts/compare_decoding.py {{ args }}
+
+# decodes a large generated corpus with audia and ffmpeg, writes docs/results/FORMATS.md; arguments select formats
+[group('test')]
+corpus *args:
+    "{{ timed }}" corpus uv run scripts/measure_formats.py {{ args }}
+
+# damages files of the large corpus, measures check and repair, writes docs/results/DAMAGE.md; arguments select formats
+[group('test')]
+damage *args:
+    "{{ timed }}" damage uv run scripts/measure_damage.py {{ args }}
+
+# compares fingerprints of the same and of different sound next to rusty-chromaprint, writes docs/results/SIMILAR.md; music in tmp/similar/originals takes part
+[group('test')]
+similar:
+    "{{ timed }}" similar uv run scripts/measure_similar.py
+
+# decodes long files of every codec with audia and Symphonia, writes docs/results/SPEED.md; nothing else should run meanwhile
+[group('test')]
+benchmark:
+    "{{ timed }}" benchmark uv run scripts/benchmark.py
+
+# makes files of 800 MB and more in tmp/cancel (up to 10 GB at a time), measures how fast every operation on them stops, writes docs/results/CANCEL.md; arguments select files
+[group('test')]
+cancel *args:
+    "{{ timed }}" cancel uv run scripts/measure_cancel.py {{ args }}
+
+# fuzzes a target of fuzz/ (read, stream, decode, check, repair, cut, tags) for a time in seconds; needs cargo-fuzz
+[group('test')]
+fuzz target seconds="60":
+    cargo run -q --manifest-path fuzz/Cargo.toml --example seeds
+    cargo +nightly fuzz run {{ target }} -- -max_total_time={{ seconds }} -rss_limit_mb=2048 -timeout=20
+
+# clippy for each feature alone, for combinations that share code and for a target without `std`
+[group('test')]
+features:
+    "{{ timed }}" features scripts/check_features.sh

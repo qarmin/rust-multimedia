@@ -1,18 +1,18 @@
 set export
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Recipes of a single project: `just aldio corpus`, `just imagia bench-fast`, `just widoe play VIDEO`, or the same without the name of the project inside its directory.
-mod aldio
+# Recipes of a single project: `just audia corpus`, `just imagia bench-fast`, `just vidia play VIDEO`, or the same without the name of the project inside its directory.
+mod audia
 mod imagia
-mod widoe
+mod vidia
 
 # Long recipes run through it, so their duration lands in tmp/logs/timings.tsv.
 timed := justfile_directory() / "scripts/timed.sh"
 
-PROJECTS := "aldio imagia widoe"
+PROJECTS := "audia imagia vidia"
 
 # Crates outside of the workspace that are checked as well.
-STANDALONE := "aldio/bench imagia/bench imagia/verify widoe/player"
+STANDALONE := "audia/bench imagia/bench imagia/verify vidia/player"
 
 default:
     @just --list --list-submodules
@@ -66,14 +66,14 @@ lint-python:
 
 ## test
 
-# tests of all projects; `just widoe test` for one of them
+# tests of all projects; `just vidia test` for one of them
 [group('test')]
 test:
     for project in ${PROJECTS}; do "{{ just_executable() }}" "${project}" test; done
 
 ## run
 
-# program of a project in debug: just run widoe check video.mp4
+# program of a project in debug: just run vidia check video.mp4
 [group('run')]
 [no-cd]
 [positional-arguments]
@@ -112,8 +112,8 @@ binaries:
 _binaries:
     rm -rf binaries
     mkdir binaries
-    cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28 -p aldio-cli -p imagia-cli -p widoe-cli
-    cargo build --release --target x86_64-pc-windows-gnu -p aldio-cli -p imagia-cli -p widoe-cli
+    cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28 -p audia-cli -p imagia-cli -p vidia-cli
+    cargo build --release --target x86_64-pc-windows-gnu -p audia-cli -p imagia-cli -p vidia-cli
     for project in ${PROJECTS}; do cp "target/x86_64-unknown-linux-gnu/release/${project}" "binaries/linux_${project}"; cp "target/x86_64-pc-windows-gnu/release/${project}.exe" "binaries/windows_${project}.exe"; done
 
 ## install

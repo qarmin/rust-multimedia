@@ -1,0 +1,189 @@
+#![expect(
+    clippy::indexing_slicing,
+    reason = "a key of a JSON object is assigned, never an index"
+)]
+
+use std::{
+    error::Error,
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use serde_json::{Value, json};
+use vidia::{
+    Limits, MappedFile,
+    check::{CheckOptions, check},
+    repair::{Outcome, Reference, RepairOptions, repair},
+};
+
+use crate::{
+    shared::{ReplaceArgs, ThreadArgs},
+    watch::Watch,
+    with_causes,
+};
+
+/// Shares of the time that a file takes; the rest is for checking the new file.
+const REPAIR_SHARE: f64 = 0.7;
+const WRITE_SHARE: f64 = 0.1;
+
+const EXIT_UNRECOVERABLE: u8 = 1;
+const EXIT_FAILED: u8 = 2;
+const EXIT_UNSUPPORTED: u8 = 3;
+
+/// Exit code: 0 when every file is intact or was repaired, 1 when nothing of one could be recovered, 2 when one cannot be
+/// read or written, 3 when one is unsupported; the lowest of them wins over the others
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// Directory for the repaired files, by default that of each damaged file
+    #[arg(long, short)]
+    output: Option<PathBuf>,
+    #[command(flatten)]
+    replace: ReplaceArgs,
+    /// Keep pictures that decode with errors: less is missing, but damage is visible
+    #[arg(long)]
+    keep_damaged: bool,
+    /// Intact file from the same camera or program, for files that lost the description of their video
+    #[arg(long)]
+    reference: Option<PathBuf>,
+    /// Check the new file as well
+    #[arg(long)]
+    verify: bool,
+    /// One JSON object for each file and line
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    threads: ThreadArgs,
+}
+
+/// What happened to one file.
+struct Done {
+    code: Option<u8>,
+    result: &'static str,
+    details: Value,
+}
+
+fn reference(path: Option<&Path>) -> Result<Option<Reference>, Box<dyn Error>> {
+    path.map(|path| Ok(Reference::new(&MappedFile::open(path)?, Limits::default())?))
+        .transpose()
+}
+
+pub(crate) fn run(args: &Args) -> Result<ExitCode, Box<dyn Error>> {
+    let watch = Watch::start();
+    let options = RepairOptions {
+        threads: args.threads.get(),
+        keep_damaged: args.keep_damaged,
+        reference: reference(args.reference.as_deref())?,
+        ..RepairOptions::default()
+    };
+    let mut out = io::stdout().lock();
+    let mut status = None;
+    for (index, path) in args.files.iter().enumerate() {
+        let options = RepairOptions {
+            control: watch.file(index, args.files.len()),
+            ..options.clone()
+        };
+        let done = repair_file(path, args, &options).unwrap_or_else(|error| Done {
+            code: Some(EXIT_FAILED),
+            result: "failed",
+            details: json!({ "reason": with_causes(&*error) }),
+        });
+        watch.control.check()?;
+        let _quiet = watch.pause();
+        status = [status, done.code].into_iter().flatten().min();
+        write_result(&mut out, path, &done, args.json)?;
+    }
+    Ok(status.map_or(ExitCode::SUCCESS, ExitCode::from))
+}
+
+fn repair_file(path: &Path, args: &Args, options: &RepairOptions) -> Result<Done, Box<dyn Error>> {
+    let data = MappedFile::open(path)?;
+    let control = &options.control;
+    let options = &RepairOptions {
+        control: control.part(REPAIR_SHARE),
+        ..options.clone()
+    };
+    Ok(match repair(&data, options)? {
+        Outcome::Intact => Done {
+            code: None,
+            result: "intact",
+            details: json!({}),
+        },
+        Outcome::Unsupported(reason) => Done {
+            code: Some(EXIT_UNSUPPORTED),
+            result: "unsupported",
+            details: json!({ "reason": reason }),
+        },
+        Outcome::Unrecoverable(reason) => Done {
+            code: Some(EXIT_UNRECOVERABLE),
+            result: "unrecoverable",
+            details: json!({ "reason": reason }),
+        },
+        Outcome::Repaired(repaired) => {
+            if let Some(folder) = &args.output {
+                fs::create_dir_all(folder)?;
+            }
+            let target = target_of(path, args.output.as_deref());
+            repaired
+                .output
+                .save(&target, args.replace.existing(), &control.part(WRITE_SHARE))?;
+            let mut details = json!({
+                "output": target,
+                "method": repaired.method.to_string(),
+                "frames_kept": repaired.frames_kept,
+                "frames_lost": repaired.frames_lost,
+                "other_packets": repaired.other_packets,
+                "sound_lost": repaired.sound_lost,
+                "decodes_cleanly": repaired.verified,
+            });
+            if args.verify {
+                let options = CheckOptions {
+                    threads: options.threads.clone(),
+                    control: control.part(1.0 - REPAIR_SHARE - WRITE_SHARE),
+                    ..CheckOptions::default()
+                };
+                let report = check(&MappedFile::open(&target)?, &options)?;
+                details["verdict"] = json!(report.verdict.to_string());
+            }
+            Done {
+                code: None,
+                result: "repaired",
+                details,
+            }
+        }
+    })
+}
+
+fn target_of(path: &Path, directory: Option<&Path>) -> PathBuf {
+    let mut name = path.file_stem().map(OsString::from).unwrap_or_default();
+    name.push(".repaired");
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    directory.map_or_else(|| path.with_file_name(&name), |directory| directory.join(&name))
+}
+
+fn write_result(out: &mut impl Write, path: &Path, done: &Done, as_json: bool) -> io::Result<()> {
+    if as_json {
+        let mut line = json!({ "path": path, "result": done.result });
+        if let (Some(line), Some(details)) = (line.as_object_mut(), done.details.as_object()) {
+            line.extend(details.clone());
+        }
+        return writeln!(out, "{line}");
+    }
+    writeln!(out, "{}: {}", path.display(), done.result)?;
+    for (name, value) in done.details.as_object().into_iter().flatten() {
+        let text = match value {
+            Value::Null => "all of it, if there was any".to_owned(),
+            Value::String(text) => text.clone(),
+            _ => value.to_string(),
+        };
+        writeln!(out, "  {}: {text}", name.replace('_', " "))?;
+    }
+    Ok(())
+}

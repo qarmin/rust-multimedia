@@ -1,23 +1,23 @@
 [workspace]
 resolver = "3"
 members = [
-    "aldio",
-    "aldio/cli",
+    "audia",
+    "audia/cli",
     "imagia",
     "imagia/cli",
     "imagia/imagia-extras",
-    "widoe",
-    "widoe/cli",
+    "vidia",
+    "vidia/cli",
 ]
 # Workspaces of their own: they need nightly, a window toolkit or the competing crates they compare with, which would end up in the shared lock file
 exclude = [
-    "aldio/bench",
-    "aldio/fuzz",
+    "audia/bench",
+    "audia/fuzz",
     "imagia/bench",
     "imagia/fuzz",
     "imagia/verify",
-    "widoe/fuzz",
-    "widoe/player",
+    "vidia/fuzz",
+    "vidia/player",
 ]
 
 [workspace.package]
