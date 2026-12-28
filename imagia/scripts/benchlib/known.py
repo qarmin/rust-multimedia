@@ -32,7 +32,7 @@ def diff(impl: str, fmt: str, file: str, reason: str) -> Rule:
     return Rule("diff", impl, fmt, file, reason)
 
 
-ENABLED = True
+ENABLED: bool = True
 
 RULES = [
     skip("bmptopnm", "bmp", r"embedded-(jpeg|png)", "BMP with an embedded JPEG or PNG is not supported by Netpbm"),

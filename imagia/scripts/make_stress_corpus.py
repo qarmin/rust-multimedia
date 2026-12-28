@@ -18,8 +18,8 @@ PHOTO = ROOT / "tmp" / "bench_corpus" / "png" / "src00-2048x1536-explicit-rgb8.p
 JPEG_DIR = ROOT / "tmp" / "bench_corpus" / "jpeg"
 
 
-def run(cmd: list, **kw: object) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+def run(cmd: list) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True)
 
 
 def magick(*args: str | float | Path) -> None:
@@ -164,7 +164,7 @@ def jxl_cases() -> list:
     c = []
     rgb = "rgb600x400.png"
 
-    def add(name: str, src: str, *args: str | float | Path) -> None:
+    def add(name: str, src: str | Path, *args: str | float | Path) -> None:
         c.append((name, src, list(args)))
 
     for d in (0.3, 0.5, 1, 2, 4, 8, 15, 25):
@@ -586,10 +586,8 @@ def jp2_file(
     )
 
 
-def raw_codestream(png: Path | str, *args: str | float | Path, cache: Path | None = None) -> bytes:
+def raw_codestream(png: Path | str, *args: str | float | Path) -> bytes:
     """Lossless codestream of `png` made by opj_compress (JP2 wrappers are written by hand around it)."""
-    if cache is None:
-        cache = []
     out = SRC / (Path(png).stem + ".cs.j2k")
     r = run(["opj_compress", "-i", str(png), "-o", str(out), *map(str, args)])
     if r.returncode:

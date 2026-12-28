@@ -357,7 +357,7 @@ def free_code(codes: Codes) -> str:
 
 
 def main() -> int:
-    vectors = h263.vectors(h263.table(Path(sys.argv[1]).read_text(encoding="utf-8"), 14))
+    vectors = h263.vectors(h263.table(Path(sys.argv[1]).read_text(encoding="utf-8"), "14"))
     found = find_all({**vectors})
     found["VECTOR_CODES"] = {code: part for code, part in vectors.items() if abs(part) <= REACH}
     names = dict.fromkeys(("INTRA_TYPES", "PREDICTED_TYPES", "BIDIRECTIONAL_TYPES"), NAMES)
