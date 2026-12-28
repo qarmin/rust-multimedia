@@ -54,3 +54,8 @@
 - Status: to report (not reported). A `wasm32-wasip1` module can crash the process with a segmentation fault: `uvwasi_fd_write` allocates through `NgLibMemoryManager`, which may start a garbage collection inside a V8 fast API call, and the stack walk fails (`InnerPointerToCodeCache::GetCacheEntry`).
 - Minimal example: none; `node scripts/check_wasm.mjs` with the wasip1 build of `examples/corpus_digest.rs` and `tests/corpus/tiff/src00-61x37-rgb12-packed.tif` crashed every time.
 - Workaround: `--no-turbo-fast-api-calls` in `scripts/check_wasm.sh`.
+
+## pydicom 3.0.2 (reference in `scripts/verify_dicom_display.py` only)
+
+- Status: to report (not reported). In Explicit VR Big Endian files `apply_color_lut` reads palette tables of OW words as little endian, segments of 8 bits without swapping the words, and `pixel_array` takes the words of single bits (Bits Allocated 1, OW) as bytes; `dcm2img` of DCMTK agrees with us on tables and single bits. `apply_modality_lut` subtracts the first mapped value in the type of the samples, so signed bytes overflow. Tables with an odd number of 8 bit entries are refused because of their padding byte. The offset of an indirect segment of 16 bit entries is used as a number of values instead of bytes.
+- Workaround: the script gives pydicom little endian copies, wider samples and an even number of entries.

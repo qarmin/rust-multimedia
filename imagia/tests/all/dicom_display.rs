@@ -5,12 +5,17 @@ use dicom_core::{DataElement, PrimitiveValue, Tag, VR, value::DataSetSequence};
 use dicom_dictionary_std::tags::{
     BITS_ALLOCATED, BITS_STORED, BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
     COLUMNS, GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA, GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, HIGH_BIT, LUT_DATA,
-    LUT_DESCRIPTOR, MODALITY_LUT_SEQUENCE, PHOTOMETRIC_INTERPRETATION, PIXEL_DATA, PIXEL_REPRESENTATION,
-    PLANAR_CONFIGURATION, RED_PALETTE_COLOR_LOOKUP_TABLE_DATA, RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, ROWS,
-    SAMPLES_PER_PIXEL, WINDOW_CENTER, WINDOW_WIDTH,
+    LUT_DESCRIPTOR, MODALITY_LUT_SEQUENCE, NUMBER_OF_FRAMES, PHOTOMETRIC_INTERPRETATION, PIXEL_DATA,
+    PIXEL_REPRESENTATION, PLANAR_CONFIGURATION, RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+    RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, ROWS, SAMPLES_PER_PIXEL, SEGMENTED_BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+    SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA, SEGMENTED_RED_PALETTE_COLOR_LOOKUP_TABLE_DATA, WINDOW_CENTER,
+    WINDOW_WIDTH,
 };
 use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
-use imagia::dicom_rs::display::{display_frame, display_settings, windows};
+use imagia::{
+    Error,
+    dicom_rs::display::{decode_object_frame, display_frame, display_settings, windows},
+};
 
 const EXPLICIT_VR_LE: &str = "1.2.840.10008.1.2.1";
 const EXPLICIT_VR_BE: &str = "1.2.840.10008.1.2.2";
@@ -109,6 +114,96 @@ fn big_endian_pixel_data_is_swapped_and_windowed() {
     let image = display_frame(&file(EXPLICIT_VR_BE, obj), 0).unwrap();
     assert_eq!(image.bits(), 8);
     assert_eq!(image.samples_u16(), vec![0, 128, 255]);
+}
+
+/// The dataset written to a file and parsed again, which is how words of a big endian file come to host order.
+fn reread(obj: &DefaultDicomObject) -> DefaultDicomObject {
+    let mut bytes = Vec::new();
+    obj.write_all(&mut bytes).unwrap();
+    dicom_object::from_reader(bytes.as_slice()).unwrap()
+}
+
+#[test]
+fn words_of_a_parsed_big_endian_file_are_not_swapped_again() {
+    let samples = [0, 300, 2048, 4095];
+    let mut obj = gray(12, &samples, EXPLICIT_VR_BE);
+    obj.put(DataElement::new(PIXEL_DATA, VR::OW, u16s(&samples)));
+    let obj = reread(&file(EXPLICIT_VR_BE, obj));
+    assert_eq!(decode_object_frame(&obj, 0).unwrap().samples_u16(), samples);
+}
+
+#[test]
+fn bits_above_the_stored_ones_are_cleared() {
+    let mut obj = gray(12, &[0xF800, 0x8064, 0x07FF], EXPLICIT_VR_LE);
+    obj.put(us(PIXEL_REPRESENTATION, 1));
+    let image = decode_object_frame(&file(EXPLICIT_VR_LE, obj), 0).unwrap();
+    assert_eq!(image.bits(), 12);
+    assert_eq!(image.samples_u16(), vec![0x800, 0x064, 0x7FF]);
+}
+
+#[test]
+fn frames_of_single_bits_follow_each_other_without_padding() {
+    let mut obj = dataset(&Spec {
+        columns: 5,
+        rows: 1,
+        samples: 1,
+        bits: 1,
+        photometric: "MONOCHROME2",
+        pixels: vec![0b0110_1001, 0b0010_1010],
+    });
+    obj.put(us(BITS_ALLOCATED, 1));
+    obj.put(DataElement::new(NUMBER_OF_FRAMES, VR::IS, PrimitiveValue::from("3")));
+    let obj = file(EXPLICIT_VR_LE, obj);
+    let frames = [0, 1, 2].map(|index| decode_object_frame(&obj, index).unwrap().samples_u16());
+    assert_eq!(frames, [vec![1, 0, 0, 1, 0], vec![1, 1, 0, 0, 1], vec![0, 1, 0, 1, 0]]);
+}
+
+#[test]
+fn more_than_sixteen_bits_are_refused() {
+    let mut obj = dataset(&Spec {
+        columns: 1,
+        rows: 1,
+        samples: 1,
+        bits: 32,
+        photometric: "MONOCHROME2",
+        pixels: vec![1, 2, 3, 4],
+    });
+    obj.put(us(BITS_ALLOCATED, 32));
+    let error = decode_object_frame(&file(EXPLICIT_VR_LE, obj), 0).unwrap_err();
+    assert!(matches!(error, Error::Unsupported { .. }), "{error}");
+}
+
+#[test]
+fn segmented_palettes_are_expanded() {
+    let mut obj = dataset(&Spec {
+        columns: 4,
+        rows: 1,
+        samples: 1,
+        bits: 8,
+        photometric: "PALETTE COLOR",
+        pixels: vec![0, 1, 3, 9],
+    });
+    // one value 10, then a line of three entries up to 40; the bytes are packed in words
+    let segments = u16s(&[0x0100, 0x010A, 0x2803]);
+    for (descriptor, data) in [
+        (
+            RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            SEGMENTED_RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+        ),
+        (
+            GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+        ),
+        (
+            BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
+            SEGMENTED_BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+        ),
+    ] {
+        obj.put(DataElement::new(descriptor, VR::US, u16s(&[4, 0, 8])));
+        obj.put(DataElement::new(data, VR::OW, segments.clone()));
+    }
+    let image = display_frame(&file(EXPLICIT_VR_LE, obj), 0).unwrap();
+    assert_eq!(image.samples_u16(), [10, 20, 40, 40].map(|v| [v; 3]).concat());
 }
 
 #[test]

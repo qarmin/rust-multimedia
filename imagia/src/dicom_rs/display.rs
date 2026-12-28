@@ -2,13 +2,16 @@
 //! the Modality LUT, VOI LUT and palette read from the dataset. [`display_frame`] does all of it; the parts are public
 //! so that a viewer can decode once and change the window with [`window::to_8bit`](crate::dicom::window::to_8bit).
 
-use dicom_core::Tag;
+use alloc::borrow::Cow;
+
+use dicom_core::{PrimitiveValue, Tag};
 use dicom_dictionary_std::tags::{
     BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
     GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA, GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, LUT_DATA, LUT_DESCRIPTOR,
-    MODALITY_LUT_SEQUENCE, PIXEL_REPRESENTATION, PLANAR_CONFIGURATION, RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-    RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, RESCALE_INTERCEPT, RESCALE_SLOPE, VOILUT_FUNCTION, VOILUT_SEQUENCE,
-    WINDOW_CENTER, WINDOW_WIDTH,
+    MODALITY_LUT_SEQUENCE, PIXEL_DATA, PIXEL_REPRESENTATION, PLANAR_CONFIGURATION, RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+    RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, RESCALE_INTERCEPT, RESCALE_SLOPE,
+    SEGMENTED_BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+    SEGMENTED_RED_PALETTE_COLOR_LOOKUP_TABLE_DATA, VOILUT_FUNCTION, VOILUT_SEQUENCE, WINDOW_CENTER, WINDOW_WIDTH,
 };
 use dicom_encoding::adapters::PixelDataObject;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
@@ -18,14 +21,13 @@ use crate::{
     ColorType, Error, Image, Result,
     dicom::{
         FrameShape, Photometric, TransferSyntax, decode_frame,
-        palette::Palette,
+        palette::{Palette, expand_segments},
         window::{Display, Lut, Modality, Rescale, Voi, VoiFunction, Window, to_8bit},
     },
 };
 
 const SIGNED_PIXEL_REPRESENTATION: i32 = 1;
 const PLANAR_BY_PLANE: i32 = 1;
-const LUT_DESCRIPTOR_VALUES: usize = 3;
 
 fn integer(obj: &InMemDicomObject, tag: Tag) -> Option<i32> {
     obj.get(tag)?.value().to_int::<i32>().ok()
@@ -46,32 +48,63 @@ fn number(obj: &InMemDicomObject, tag: Tag) -> Option<f64> {
     numbers(obj, tag).first().copied()
 }
 
-fn lut(descriptor: Option<Vec<i32>>, data: Option<Vec<u16>>) -> Option<Lut> {
-    let descriptor = descriptor.filter(|d| d.len() == LUT_DESCRIPTOR_VALUES)?;
-    let bits = u8::try_from(descriptor[2]).ok()?;
-    let data = data.filter(|d| !d.is_empty())?;
-    let entries = Palette::entries(descriptor[0] as u16);
-    // entries of 8 bits are stored two to a word, the first one in the low byte (PS3.3 C.7.6.3.1.6)
+struct LutDescriptor {
+    entries: usize,
+    first: i32,
+    bits: u8,
+}
+
+fn lut_descriptor(obj: &InMemDicomObject, tag: Tag) -> Option<LutDescriptor> {
+    let values = obj.get(tag)?.value().to_multi_int::<i32>().ok()?;
+    let &[entries, first, bits] = values.as_slice() else {
+        return None;
+    };
+    Some(LutDescriptor {
+        entries: Palette::entries(entries as u16),
+        first,
+        bits: u8::try_from(bits).ok()?,
+    })
+}
+
+fn words(obj: &InMemDicomObject, tag: Tag) -> Option<Vec<u16>> {
+    let data = obj.get(tag)?.value().to_multi_int::<u16>().ok()?;
+    (!data.is_empty()).then_some(data)
+}
+
+/// Values of 8 bits are stored two to a word, the first one in the low byte (PS3.3 C.7.6.3.1.6).
+fn unpacked(words: &[u16]) -> impl Iterator<Item = u16> {
+    words.iter().flat_map(|word| word.to_le_bytes().map(u16::from))
+}
+
+fn lut_from(obj: &InMemDicomObject, descriptor: Tag, data: Tag) -> Option<Lut> {
+    let LutDescriptor { entries, first, bits } = lut_descriptor(obj, descriptor)?;
+    let data = words(obj, data)?;
     let packed = bits <= 8 && entries > 1 && data.len() == entries.div_ceil(2);
     Some(Lut {
-        first: descriptor[1],
+        first,
         bits,
         data: if packed {
-            data.iter()
-                .flat_map(|word| word.to_le_bytes().map(u16::from))
-                .take(entries)
-                .collect()
+            unpacked(&data).take(entries).collect()
         } else {
             data
         },
     })
 }
 
-fn lut_from(obj: &InMemDicomObject, descriptor: Tag, data: Tag) -> Option<Lut> {
-    lut(
-        obj.get(descriptor)?.value().to_multi_int::<i32>().ok(),
-        obj.get(data)?.value().to_multi_int::<u16>().ok(),
-    )
+/// One colour of the palette, from its table or else from its segments.
+fn palette_lut(obj: &InMemDicomObject, descriptor: Tag, data: Tag, segments: Tag) -> Result<Lut> {
+    if let Some(lut) = lut_from(obj, descriptor, data) {
+        return Ok(lut);
+    }
+    let missing = || Error::corrupt("dicom", "PALETTE COLOR without its lookup tables");
+    let LutDescriptor { entries, first, bits } = lut_descriptor(obj, descriptor).ok_or_else(missing)?;
+    let segments = words(obj, segments).ok_or_else(missing)?;
+    let data = if bits <= 8 {
+        expand_segments(&unpacked(&segments).collect::<Vec<_>>(), false, entries)?
+    } else {
+        expand_segments(&segments, true, entries)?
+    };
+    Ok(Lut { first, bits, data })
 }
 
 fn sequence_lut(obj: &InMemDicomObject, sequence: Tag) -> Option<Lut> {
@@ -99,23 +132,26 @@ pub fn windows(obj: &DefaultDicomObject) -> Vec<Window> {
         .collect()
 }
 
-/// The palette of a PALETTE COLOR dataset, `None` when a table is missing.
-pub fn palette(obj: &DefaultDicomObject) -> Option<Palette> {
-    Some(Palette {
-        red: lut_from(
+/// The palette of a PALETTE COLOR dataset, stored as tables or as segments.
+pub fn palette(obj: &DefaultDicomObject) -> Result<Palette> {
+    Ok(Palette {
+        red: palette_lut(
             obj,
             RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
             RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            SEGMENTED_RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
         )?,
-        green: lut_from(
+        green: palette_lut(
             obj,
             GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
             GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
         )?,
-        blue: lut_from(
+        blue: palette_lut(
             obj,
             BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
             BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+            SEGMENTED_BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
         )?,
     })
 }
@@ -150,15 +186,50 @@ fn frame_shape(obj: &DefaultDicomObject) -> Result<FrameShape> {
     Ok(frame)
 }
 
+fn pixels_are_bytes(obj: &DefaultDicomObject) -> bool {
+    obj.get(PIXEL_DATA)
+        .is_some_and(|e| matches!(e.value().primitive(), Some(PrimitiveValue::U8(_))))
+}
+
+/// Frames of single bits follow each other without padding: `data` starts at the byte that holds the first pixel of
+/// frame `index`, the result has that pixel in its lowest bit.
+fn align_bits<'a>(data: Cow<'a, [u8]>, index: u32, shape: &FrameShape) -> Cow<'a, [u8]> {
+    let pixels = u64::from(shape.width) * u64::from(shape.height);
+    let shift = u64::from(index) % 8 * (pixels % 8) % 8;
+    if shift == 0 {
+        return data;
+    }
+    let following = data.iter().skip(1).copied().chain([0]);
+    let mut aligned: Vec<u8> = data
+        .iter()
+        .zip(following)
+        .map(|(&low, high)| (u16::from_le_bytes([low, high]) >> shift) as u8)
+        .collect();
+    aligned.truncate(pixels.div_ceil(8) as usize);
+    Cow::Owned(aligned)
+}
+
 /// Frame `index` as the codecs return it: stored values, unsigned, Planar Configuration 1 interleaved, no
 /// windowing and no palette.
 pub fn decode_object_frame(obj: &DefaultDicomObject, index: u32) -> Result<Image> {
     let uid = obj.transfer_syntax_uid();
     let ts = TransferSyntax::from_uid(uid).ok_or_else(|| Error::unsupported("dicom", uid))?;
+    // words are already in host order in the parsed dataset, only a value kept as bytes is still as in the file
+    let ts = if ts == TransferSyntax::ExplicitVrBigEndian && !pixels_are_bytes(obj) {
+        TransferSyntax::ExplicitVrLittleEndian
+    } else {
+        ts
+    };
     let data = obj
         .frame_pixel_data(index)
         .ok_or_else(|| Error::InvalidArgument(format!("no frame {index}")))?;
-    crate::error::guard("dicom", || decode_frame(ts, &data, frame_shape(obj)?))
+    let shape = frame_shape(obj)?;
+    let data = if obj.bits_allocated() == Some(1) {
+        align_bits(data, index, &shape)
+    } else {
+        data
+    };
+    crate::error::guard("dicom", || decode_frame(ts, &data, shape))
 }
 
 /// Frame `index` for display with the dataset's own settings ([`display_settings`]).
@@ -174,8 +245,7 @@ pub fn display_frame_with(obj: &DefaultDicomObject, index: u32, display: &Displa
         return Ok(image);
     }
     if display.photometric == Photometric::PaletteColor {
-        let palette = palette(obj).ok_or_else(|| Error::corrupt("dicom", "PALETTE COLOR without its lookup tables"))?;
-        return palette.apply(&image);
+        return palette(obj)?.apply(&image);
     }
     let shown_as_stored = image.bits() <= 8
         && !display.signed

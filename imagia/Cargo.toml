@@ -204,6 +204,11 @@ path = "examples/dicom_frame.rs"
 required-features = ["jpeg", "jpeg-lossless", "jpeg-ls", "jpeg2000", "htj2k", "rle"]
 
 [[example]]
+name = "dicom_display"
+path = "examples/dicom_display.rs"
+required-features = ["dicom-object"]
+
+[[example]]
 name = "readme"
 path = "examples/readme.rs"
 required-features = ["common", "professional", "raw", "metadata"]

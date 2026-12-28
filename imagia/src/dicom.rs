@@ -9,6 +9,8 @@ use crate::{ColorType, Encode, Error, Format, Image, Result, prelude::*};
 pub mod palette;
 pub mod window;
 
+const MAX_BITS_STORED: u8 = 16;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransferSyntax {
     ImplicitVrLittleEndian,
@@ -216,6 +218,11 @@ impl TransferSyntax {
         )
     }
 
+    /// Native frames, also wrapped or deflated, and RLE keep every allocated bit.
+    fn stores_whole_words(self) -> bool {
+        matches!(self.format(), None | Some(Format::Rle))
+    }
+
     /// The image format of one encapsulated frame.
     pub const fn format(self) -> Option<Format> {
         Some(match self {
@@ -357,11 +364,29 @@ impl FrameShape {
     }
 }
 
-/// Decodes one frame. Native frames must have Bits Allocated 8 or 16 (a frame twice as long as Bits Stored asks for has 16); Explicit VR Big Endian samples are swapped.
+/// Decodes one frame. Native frames must have Bits Allocated 1, 8 or 16 (a frame twice as long as Bits Stored asks for
+/// has 16, one of single bits an eighth of its samples in bytes and its first pixel in the lowest bit); Explicit VR Big Endian samples are swapped.
 /// A stream whose own precision is above Bits Stored (writers often put P = 16) comes back with
 /// `bits_stored` when every sample fits. Signed JPEG 2000 and HTJ2K components come back as two's complement in
-/// Bits Stored bits, as the other codecs store signed data.
+/// Bits Stored bits, as the other codecs store signed data; so do native and RLE frames, whose bits above Bits
+/// Stored (a repeated sign, an overlay of older files) are cleared.
 pub fn decode_frame(ts: TransferSyntax, frame: &[u8], shape: FrameShape) -> Result<Image> {
+    let image = decode_frame_unmasked(ts, frame, shape)?;
+    if ts.stores_whole_words() {
+        keep_stored_bits(image, shape.bits_stored)
+    } else {
+        Ok(image)
+    }
+}
+
+/// [`decode_frame`] with the bits above Bits Stored of a native or RLE frame as they are in the file.
+pub(crate) fn decode_frame_unmasked(ts: TransferSyntax, frame: &[u8], shape: FrameShape) -> Result<Image> {
+    if shape.bits_stored > MAX_BITS_STORED {
+        return Err(Error::unsupported(
+            "dicom",
+            format!("{} bits stored", shape.bits_stored),
+        ));
+    }
     let image = match ts {
         TransferSyntax::ImplicitVrLittleEndian
         | TransferSyntax::ExplicitVrLittleEndian
@@ -463,7 +488,24 @@ fn subsampled_len(shape: FrameShape) -> Result<usize> {
     })
 }
 
+/// A gray frame of single bits as bytes, `None` for any other frame.
+fn unpack_bits(frame: &[u8], shape: FrameShape) -> Result<Option<Vec<u8>>> {
+    let pixels = frame_len(shape, 1)?;
+    let packed = pixels.div_ceil(8);
+    let is_packed = shape.bits_stored == 1
+        && shape.color == ColorType::Gray
+        && (packed..=packed.next_multiple_of(2)).contains(&frame.len())
+        && frame.len() < pixels;
+    Ok(is_packed.then(|| {
+        let bits = frame.iter().flat_map(|byte| (0..8).map(move |bit| byte >> bit & 1));
+        bits.take(pixels).collect()
+    }))
+}
+
 fn decode_native(frame: &[u8], shape: FrameShape) -> Result<Image> {
+    if let Some(bits) = unpack_bits(frame, shape)? {
+        return Image::from_u8(shape.width, shape.height, ColorType::Gray, bits).map(|image| retag(image, 1));
+    }
     if shape.color == ColorType::Rgb && shape.photometric.is_subsampled() {
         return decode_native_subsampled(frame, shape);
     }
@@ -718,6 +760,15 @@ fn trim_padding(frame: &[u8]) -> &[u8] {
         [rest @ .., 0xFF, 0xD9, 0] => &frame[..rest.len() + 2],
         _ => frame,
     }
+}
+
+fn keep_stored_bits(image: Image, bits_stored: u8) -> Result<Image> {
+    if bits_stored >= image.bits() || bits_stored == 0 {
+        return Ok(image);
+    }
+    let max = crate::max_value(bits_stored);
+    let samples = image.samples_u16().iter().map(|&s| s & max).collect();
+    Image::from_samples(image.width(), image.height(), bits_stored, image.color(), samples)
 }
 
 fn retag(image: Image, bits_stored: u8) -> Image {

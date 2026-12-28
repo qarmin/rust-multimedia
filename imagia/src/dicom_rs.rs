@@ -24,7 +24,7 @@ use dicom_encoding::adapters::{
 
 use crate::{
     ColorType, Image,
-    dicom::{FrameShape, Photometric, TransferSyntax, decode_frame, encode_frame},
+    dicom::{FrameShape, Photometric, TransferSyntax, decode_frame, decode_frame_unmasked, encode_frame},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -88,7 +88,8 @@ impl PixelDataReader for Adapter {
     fn decode_frame(&self, src: &dyn PixelDataObject, frame: u32, dst: &mut Vec<u8>) -> DecodeResult<()> {
         let shape = shape(src).map_err(|name| decode_err(format!("missing or unsupported {name}")))?;
         let data = src.frame_pixel_data(frame).ok_or(DecodeError::FrameRangeOutOfBounds)?;
-        let image = crate::error::guard("dicom-rs", || decode_frame(self.ts, &data, shape)).map_err(decode_err)?;
+        let image =
+            crate::error::guard("dicom-rs", || decode_frame_unmasked(self.ts, &data, shape)).map_err(decode_err)?;
         native(
             &image,
             src.bits_allocated()
