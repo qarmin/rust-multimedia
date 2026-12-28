@@ -77,6 +77,26 @@ fn surplus_byte_behind_the_last_slice_is_no_damage() {
     assert_eq!(verdict_of(&data).verdict, Verdict::Damaged);
 }
 
+/// The encoder of YouTube ends the data of a slice up to 6 bits late.
+#[cfg(feature = "h264")]
+#[test]
+fn surplus_bits_behind_the_arithmetic_code_are_no_damage() {
+    const LATE_END: u8 = 0x80;
+    let data = read("bare/slices.h264");
+    let starts = data.windows(3).enumerate().filter(|(_, bytes)| *bytes == [0, 0, 1]);
+    let starts: Vec<_> = starts.map(|(at, _)| at).collect();
+    let mut late = 0;
+    for &end in starts.iter().skip(starts.len() / 2) {
+        let whole = data[..end].strip_suffix(&[0]).unwrap_or(&data[..end]);
+        if verdict_of(whole).verdict != Verdict::Intact {
+            continue;
+        }
+        late += usize::from(verdict_of(&[whole, &[LATE_END]].concat()).verdict == Verdict::Intact);
+        assert_eq!(verdict_of(&[whole, &[0, LATE_END]].concat()).verdict, Verdict::Damaged);
+    }
+    assert!(late > 0);
+}
+
 #[test]
 fn damaged_picture_is_reported_at_its_place() {
     let mut data = read(SAMPLE);

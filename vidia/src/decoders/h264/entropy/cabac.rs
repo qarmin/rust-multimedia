@@ -346,11 +346,13 @@ impl Entropy for Cabac<'_> {
     }
 
     fn finish(&self) -> Result<()> {
-        // the last bit that the engine took is the one that ends the data, but x264 fills its byte up before it ends it
+        /// The encoder of YouTube writes 4 to 6 bits more than the arithmetic decoder takes, x264 fills up the byte.
+        const MOST_EXTRA_BITS: usize = 7;
+        // the last bit that the engine took is the one that ends the data
         let (last, end) = (self.engine.position() - 1, self.end);
         if last > end {
             Err(Fault::Truncated)
-        } else if last / 8 < end / 8 {
+        } else if end - last > MOST_EXTRA_BITS {
             Err(Fault::SurplusData)
         } else {
             Ok(())
