@@ -1,0 +1,9 @@
+{
+  "container": "mpegts",
+  "codec": "ac3",
+  "sample_rate": 48000,
+  "channels": 1,
+  "format": "f32",
+  "samples": 10752,
+  "problems": 0
+}

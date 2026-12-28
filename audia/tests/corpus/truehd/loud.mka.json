@@ -1,0 +1,10 @@
+{
+  "container": "matroska",
+  "codec": "truehd",
+  "sample_rate": 48000,
+  "channels": 1,
+  "format": "s24",
+  "samples": 1440,
+  "md5": "76ecb9e8039348f95657d18fa4dca595",
+  "problems": 0
+}

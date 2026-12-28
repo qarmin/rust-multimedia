@@ -1,0 +1,29 @@
+[package]
+name = "vidia-cli"
+description = "Command line for vidia: probe, check, repair and compare video files"
+readme = "README.md"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+authors.workspace = true
+repository.workspace = true
+rust-version = "1.97"
+
+[[bin]]
+name = "vidia"
+path = "src/main.rs"
+
+[features]
+# decoding and encoding by the graphics card (`decode --hardware`, `encode --hardware`, `hardware`)
+hardware = ["vidia/encode-hardware"]
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+ctrlc = "3.5.4"
+imagia = { path = "../../imagia", version = "0.4.1", default-features = false, features = ["std", "jpeg", "png"] }
+md-5 = "0.11.0"
+serde_json = "1.0.157"
+vidia = { path = "..", version = "0.1.0" }
+
+[lints]
+workspace = true

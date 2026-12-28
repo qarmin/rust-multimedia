@@ -1,0 +1,10 @@
+{
+  "container": "avi",
+  "codec": "adpcm_ms",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 8144,
+  "md5": "98a202c551eaf23f5d7b61396749ba99",
+  "problems": 0
+}

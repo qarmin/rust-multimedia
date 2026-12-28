@@ -1,0 +1,10 @@
+{
+  "container": "mpegts",
+  "codec": "pcm_s24be",
+  "sample_rate": 48000,
+  "channels": 6,
+  "format": "s24",
+  "samples": 2520,
+  "md5": "cd6343ce5fde912561fe5ba6a2737961",
+  "problems": 0
+}

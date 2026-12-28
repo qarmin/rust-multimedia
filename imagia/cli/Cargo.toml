@@ -1,0 +1,31 @@
+[package]
+name = "imagia-cli"
+description = "Command line front end of imagia: convert, inspect, export to every format, round-trip check and a portable benchmark"
+readme = "README.md"
+keywords = ["image", "convert", "cli", "benchmark", "decoder"]
+categories = ["multimedia::images", "command-line-utilities"]
+version = "0.4.1"
+edition.workspace = true
+license = "MIT"
+authors.workspace = true
+repository.workspace = true
+rust-version = "1.96"
+
+[[bin]]
+name = "imagia"
+path = "src/main.rs"
+
+[features]
+default = ["common", "professional", "raw"]
+common = ["imagia/common", "svg"]
+svg = ["imagia/svg"]
+professional = ["imagia/professional"]
+raw = ["imagia/raw"]
+
+[dependencies]
+imagia = { path = "..", version = "0.4.1", features = ["jpeg", "resize", "metadata", "catch-panics"] }
+clap = { version = "4.6", features = ["derive"] }
+thiserror = "2.0.21"
+
+[lints]
+workspace = true

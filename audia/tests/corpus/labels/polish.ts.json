@@ -1,0 +1,9 @@
+{
+  "container": "mpegts",
+  "codec": "aac",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "f32",
+  "samples": 3072,
+  "problems": 0
+}

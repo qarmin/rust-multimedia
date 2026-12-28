@@ -1,0 +1,10 @@
+{
+  "container": "caf",
+  "codec": "adpcm_ms",
+  "sample_rate": 16000,
+  "channels": 2,
+  "format": "s16",
+  "samples": 3416,
+  "md5": "31ee19f07b5212198237b534a26cc915",
+  "problems": 0
+}

@@ -1,0 +1,266 @@
+//! MP4 files that lost their movie box: the pictures are found by what they look like, and a new index is made for them.
+//!
+//! The parameter sets come from what is left of a sample description, from the stream itself, from an intact file of
+//! the same source, or are guessed.
+
+mod recognizer;
+mod scan;
+mod sets;
+
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+};
+
+use recognizer::Recognizer;
+use scan::Picture;
+use sets::ParameterSets;
+
+use super::{Reference, RepairOptions};
+use crate::{
+    codecs,
+    containers::mp4::bare::{BareDemuxer, BareSample, SampleEntry},
+    error::{Error, Result},
+    media::{Orientation, Packet, TimeBase, Track, VideoCodec, VideoTrack},
+};
+
+/// Data in which candidates for the parameter sets are tried.
+const TRIAL_BYTES: usize = 32 << 20;
+const TRIAL_PICTURES: usize = 40;
+/// Different sets in one file that are worth a trial.
+const MAX_CANDIDATES: usize = 16;
+const DEFAULT_FRAME_TIME: TimeBase = TimeBase::new(1, 25);
+const PLAUSIBLE_RATES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
+
+struct Source {
+    sets: ParameterSets,
+    frame_time: TimeBase,
+}
+
+/// Finds the pictures of the video in a file without a usable index.
+pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<BareDemuxer<'a>>> {
+    let Some(source) = find_source(data, options)? else {
+        return Ok(None);
+    };
+    let Some(mut demuxer) = demuxer(data, data, &source, options)? else {
+        return Ok(None);
+    };
+    // pictures predicted from nothing decode without an error, but show nothing
+    if !demuxer.pictures.iter().any(|picture| picture.is_key) {
+        return Ok(None);
+    }
+    find_order(&mut demuxer, options)?;
+    Ok(Some(demuxer.demuxer))
+}
+
+/// The stream of a track whose parameter sets are known.
+pub(super) struct Stream(Recognizer);
+
+impl Stream {
+    pub(super) fn new(track: &Track) -> Option<Self> {
+        let sets = ParameterSets::from_config(track.video()?.codec, &track.codec_config)?;
+        Recognizer::new(&sets).map(Self)
+    }
+
+    /// Pictures that begin at a `likely` place need no other proof.
+    pub(super) fn pictures(&self, data: &[u8], likely: &[usize], options: &RepairOptions) -> Result<Vec<Range<usize>>> {
+        let pictures = scan::pictures(data, &self.0, likely, options.limits, options.control.flag())?;
+        Ok(pictures.into_iter().map(|picture| picture.range).collect())
+    }
+}
+
+/// The candidate with which most pictures decode.
+fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
+    let trial = data.get(..TRIAL_BYTES).unwrap_or(data);
+    let mut known: Vec<ParameterSets> = Vec::new();
+    for sets in sets::in_boxes(data, options.control.flag()).chain(sets::in_stream(trial, options.control.flag())) {
+        if known.len() < MAX_CANDIDATES && !known.contains(&sets) {
+            known.push(sets);
+        }
+    }
+    let given = options.reference.as_ref().and_then(Reference::source);
+    let found = known.into_iter().map(|sets| Source {
+        frame_time: sets
+            .frame_time()
+            .filter(|&frame_time| is_plausible(frame_time))
+            .unwrap_or(DEFAULT_FRAME_TIME),
+        sets,
+    });
+    let mut best = None;
+    for source in found.chain(given) {
+        let score = decodable(trial, &source, options)?;
+        if score > best.as_ref().map_or(0, |(score, _)| *score) {
+            best = Some((score, source));
+        }
+    }
+    #[cfg(feature = "h264")]
+    if best.is_none() {
+        best = guessed(data, options)?.map(|source| (0, source));
+    }
+    Ok(best.map(|(_, source)| source))
+}
+
+#[cfg(feature = "h264")]
+fn guessed(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
+    let helpers = options.threads.borrow_all();
+    let sets = crate::decoders::h264::guess(data, helpers.with_own(), options.control.flag())?
+        .and_then(|units| ParameterSets::new(VideoCodec::H264, units.into()));
+    Ok(sets.map(|sets| Source {
+        sets,
+        frame_time: options
+            .reference
+            .as_ref()
+            .map_or(DEFAULT_FRAME_TIME, |reference| reference.frame_time),
+    }))
+}
+
+fn is_plausible(frame_time: TimeBase) -> bool {
+    let seconds = frame_time.seconds(1);
+    seconds > 0.0 && PLAUSIBLE_RATES.contains(&seconds.recip())
+}
+
+/// Pictures at the start of the data that decode with these sets.
+fn decodable(trial: &[u8], source: &Source, options: &RepairOptions) -> Result<usize> {
+    let Some(found) = demuxer(trial, trial, source, options)? else {
+        return Ok(0);
+    };
+    let Some(mut decoder) = found.decoder(options) else {
+        return Ok(0);
+    };
+    decoder.only_check();
+    let first = found.pictures.iter().position(|picture| picture.is_key).unwrap_or(0);
+    let mut count = 0;
+    for index in first..found.pictures.len().min(first + TRIAL_PICTURES) {
+        options.control.check()?;
+        if let Some(packet) = found.demuxer.packet(index) {
+            count += usize::from(decoder.send(&packet).is_ok());
+            while decoder.skip() {}
+        }
+    }
+    Ok(count)
+}
+
+struct Found<'a> {
+    demuxer: BareDemuxer<'a>,
+    pictures: Vec<Picture>,
+}
+
+impl Found<'_> {
+    fn decoder(&self, options: &RepairOptions) -> Option<Box<dyn codecs::VideoDecoder + Send>> {
+        codecs::open(self.demuxer.track()?, options.limits, options.control.flag()).ok()
+    }
+}
+
+fn demuxer<'a>(data: &'a [u8], scanned: &[u8], source: &Source, options: &RepairOptions) -> Result<Option<Found<'a>>> {
+    let (Some(recognizer), Some(config), Some((width, height))) = (
+        Recognizer::new(&source.sets),
+        source.sets.config(),
+        source.sets.picture_size(),
+    ) else {
+        return Ok(None);
+    };
+    let pictures = scan::pictures(scanned, &recognizer, &[], options.limits, options.control.flag())?;
+    if pictures.is_empty() {
+        return Ok(None);
+    }
+    let samples = pictures.iter().map(|picture| BareSample {
+        range: picture.range.clone(),
+        key: picture.is_key,
+        rank: None,
+    });
+    let video = VideoTrack {
+        codec: source.sets.codec,
+        width,
+        height,
+        orientation: Orientation::UPRIGHT,
+        pixel_aspect: None,
+        color: Default::default(),
+        hdr: Default::default(),
+        scanning: None,
+    };
+    let entry = match source.sets.codec {
+        VideoCodec::Hevc => SampleEntry::Hevc,
+        _ => SampleEntry::H264,
+    };
+    Ok(Some(Found {
+        demuxer: BareDemuxer::new(data, video, entry, config, source.frame_time, samples.collect()),
+        pictures,
+    }))
+}
+
+/// Decodes everything once to learn the order in which the pictures are shown, which only the decoder knows.
+fn find_order(found: &mut Found<'_>, options: &RepairOptions) -> Result<()> {
+    let starts = found
+        .pictures
+        .iter()
+        .enumerate()
+        .filter(|(_, picture)| picture.restarts);
+    let mut bounds: Vec<_> = [0].into_iter().chain(starts.map(|(index, _)| index)).collect();
+    bounds.dedup();
+    bounds.push(found.pictures.len());
+    let next = AtomicUsize::new(0);
+    let shared = &*found;
+    let work = || {
+        let mut orders = Vec::new();
+        while let Some(&[start, end]) = bounds
+            .get(next.fetch_add(1, Ordering::Relaxed)..)
+            .and_then(<[_]>::first_chunk)
+        {
+            orders.push((start, order_of(shared, start..end, options)?));
+        }
+        Ok::<_, Error>(orders)
+    };
+    let helpers = options.threads.borrow_all();
+    let orders = thread::scope(|scope| {
+        let workers: Vec<_> = (0..helpers.count).map(|_| scope.spawn(work)).collect();
+        let mut orders = work()?;
+        for worker in workers {
+            orders.extend(worker.join().map_err(|_| Error::Cancelled)??);
+        }
+        Ok::<_, Error>(orders)
+    })?;
+    let samples = found.demuxer.samples_mut();
+    for (start, order) in orders {
+        for (rank, index) in (start..).zip(order) {
+            if let Some(sample) = samples.get_mut(index) {
+                sample.rank = u32::try_from(rank).ok();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Indexes of the pictures of one part in the order the decoder shows them.
+fn order_of(found: &Found<'_>, part: Range<usize>, options: &RepairOptions) -> Result<Vec<usize>> {
+    let Some(mut decoder) = found.decoder(options) else {
+        return Ok(Vec::new());
+    };
+    let mut order = Vec::new();
+    for index in part {
+        options.control.check()?;
+        let Some(packet) = found.demuxer.packet(index) else {
+            continue;
+        };
+        let _damage_is_judged_later = decoder.send(&Packet {
+            pts: i64::try_from(index).ok(),
+            ..packet
+        });
+        order.extend(std::iter::from_fn(|| decoder.receive()).filter_map(|frame| frame.pts));
+    }
+    let _damage_is_judged_later = decoder.flush();
+    order.extend(std::iter::from_fn(|| decoder.receive()).filter_map(|frame| frame.pts));
+    Ok(order
+        .into_iter()
+        .filter_map(|index| usize::try_from(index).ok())
+        .collect())
+}
+
+impl Reference {
+    fn source(&self) -> Option<Source> {
+        Some(Source {
+            sets: ParameterSets::from_config(self.codec, &self.config)?,
+            frame_time: self.frame_time,
+        })
+    }
+}

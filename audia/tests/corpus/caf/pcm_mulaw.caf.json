@@ -1,0 +1,10 @@
+{
+  "container": "caf",
+  "codec": "pcm_mulaw",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 1600,
+  "md5": "e2b8b2ba22d132901219c869a2203540",
+  "problems": 0
+}

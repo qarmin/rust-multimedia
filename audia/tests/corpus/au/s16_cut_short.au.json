@@ -1,0 +1,10 @@
+{
+  "container": "au",
+  "codec": "pcm_s16be",
+  "sample_rate": 16000,
+  "channels": 2,
+  "format": "s16",
+  "samples": 2130,
+  "md5": "42bd1d167c38a271a0a61709b48f26ac",
+  "problems": 1
+}

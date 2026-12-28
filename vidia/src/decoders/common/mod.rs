@@ -1,0 +1,41 @@
+//! What the decoders share: the types that containers and decoders exchange, errors, limits, and the readers and transforms that several codecs need.
+
+#![allow(
+    clippy::allow_attributes,
+    clippy::new_without_default,
+    reason = "the parts were internal modules of one crate and keep their form"
+)]
+
+pub mod accelerated;
+pub mod bit_reader;
+pub mod blocks;
+pub mod bool_decoder;
+pub mod bytes;
+pub mod checksum;
+mod colors;
+mod decoder;
+pub mod dv;
+pub mod error;
+pub mod float_transform;
+mod hdr;
+pub mod interrupt;
+pub mod limits;
+pub mod links;
+pub mod media;
+pub mod nal;
+pub mod names;
+mod orientation;
+pub mod parallel;
+pub mod reader;
+mod resize;
+pub mod rgb;
+mod scale;
+mod scanning;
+pub mod simd;
+pub mod stream_units;
+pub mod windows_media;
+
+pub use colors::ColorChange;
+pub use decoder::VideoDecoder;
+pub use resize::Scaler;
+pub(crate) use simd::with_avx2;

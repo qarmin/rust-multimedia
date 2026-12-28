@@ -1,0 +1,9 @@
+{
+  "container": "wav",
+  "codec": "adpcm_ima_wav",
+  "sample_rate": 16000,
+  "channels": 2,
+  "format": "s16",
+  "samples": 3084,
+  "problems": 0
+}

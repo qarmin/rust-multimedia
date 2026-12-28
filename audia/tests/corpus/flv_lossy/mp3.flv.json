@@ -1,0 +1,9 @@
+{
+  "container": "flv",
+  "codec": "mp3",
+  "sample_rate": 22050,
+  "channels": 1,
+  "format": "f32",
+  "samples": 12672,
+  "problems": 0
+}

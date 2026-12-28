@@ -1,0 +1,134 @@
+# Third-party code
+
+Every vendored, ported or copied component with its version, origin, location in this repository and licence, followed by the full licence texts. Cargo dependencies are not listed, they keep the licence in their own package.
+
+| component | where | kind | licence |
+|---|---|---|---|
+| rav1d, https://github.com/memorysafety/rav1d, commit 2e7216c20ac2a75de204d6c8d7268b75a45959b4 | `vendor/rav1d/` | vendored with the patches of imagia, changes listed in `vendor/README.md` | BSD-2-Clause |
+| dav1d-rs (inside rav1d), https://github.com/rust-av/dav1d-rs, commit 94b1deaa1e25bf29c77bb5cc8a08ddaf7663eede | `vendor/rav1d/rust_api.rs` | vendored | MIT |
+| AVX2 kernels for rav1d | `src/decoders/av1/simd/` | adapted in imagia from the scalar code of rav1d | BSD-2-Clause |
+| rav1d, as above | `src/encoders/av1/engine/`: `cdf.rs`, `tables.rs` | default probabilities, scans, steps of the quantiser and filters copied | BSD-2-Clause |
+| rav1d, as above | `src/encoders/av1/engine/itx_1d.rs` | inverse transforms, adapted to eight lines at a time | BSD-2-Clause |
+| rav1d, as above | `src/encoders/av1/engine/`: `candidates.rs`, `cdef.rs`, `coef.rs`, `palette.rs` | the list of motion vector candidates and the search of a direction adapted from its code; contexts of coefficients and palettes follow it | BSD-2-Clause |
+| libva 2.23 (VA-API 1.23), https://github.com/intel/libva, headers `va.h`, `va_dec_*.h` and `va_enc_*.h`, read through the output of bindgen | `src/hw/vaapi/ffi.rs` | the structures and constants in use, written by `scripts/extract_bindings.py` | MIT |
+| Video Codec SDK 13.0 of NVIDIA as in nv-codec-headers n13.0.19.0, https://github.com/FFmpeg/nv-codec-headers, headers `dynlink_cuda.h`, `dynlink_cuviddec.h` and `nvEncodeAPI.h`, read through the output of bindgen | `src/hw/nvidia/ffi.rs` | the structures and constants in use, written by `scripts/extract_bindings.py` | MIT |
+| RFC 6386, https://www.rfc-editor.org/rfc/rfc6386 | `src/decoders/vp8/tables.rs`, used by `src/encoders/vp8` too | tables of probabilities, quantizers and filters copied; `scripts/codes/rfc6386.py` compares them with the text | Revised BSD (code components of IETF documents) |
+| RFC 9043, https://www.rfc-editor.org/rfc/rfc9043 | `src/decoders/ffv1/coder.rs`, `src/decoders/ffv1/golomb.rs`, `src/encoders/ffv1/range.rs` | tables of state transitions and run lengths copied | Revised BSD (code components of IETF documents) |
+
+# Licence texts
+
+## rav1d and its AVX2 kernels
+
+Copyright © 2018-2019, VideoLAN and dav1d authors
+Copyright © 2023-2024, VideoLAN, dav1d authors, and Internet Security Research Group
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## dav1d-rs
+
+MIT License
+
+Copyright (c) 2018 Luca Barbato
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## RFC 6386 and RFC 9043
+
+Copyright (c) 2011 IETF Trust and the persons identified as authors of the code (RFC 6386). All rights reserved.
+
+Copyright (c) 2021 IETF Trust and the persons identified as authors of the code (RFC 9043). All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+- Neither the name of Internet Society, IETF or IETF Trust, nor the names of specific contributors, may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## libva
+
+Copyright (c) 2007-2021 Intel Corporation. All Rights Reserved.
+Copyright (C) 2009 Splitted-Desktop Systems. All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sub license, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice (including the
+next paragraph) shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+IN NO EVENT SHALL INTEL AND/OR ITS SUPPLIERS BE LIABLE FOR
+ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Headers of the Video Codec SDK
+
+Copyright (c) 2010-2024 NVIDIA Corporation
+Copyright (c) 2016 (`dynlink_cuda.h`, which names no holder)
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the software, and to permit persons to whom the
+software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.

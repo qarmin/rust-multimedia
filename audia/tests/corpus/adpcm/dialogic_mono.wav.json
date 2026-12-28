@@ -1,0 +1,10 @@
+{
+  "container": "wav",
+  "codec": "adpcm_ima_oki",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 2048,
+  "md5": "89beb6911b96f5784a7406d6158ffd43",
+  "problems": 0
+}

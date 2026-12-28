@@ -1,0 +1,10 @@
+{
+  "container": "avi",
+  "codec": "pcm_u8",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s8",
+  "samples": 4000,
+  "md5": "592d79b2d06e8dc79947891499981529",
+  "problems": 0
+}

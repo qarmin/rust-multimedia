@@ -1,0 +1,71 @@
+//! What the search for lost streams needs to know of their NAL units, in terms that H.264 and HEVC share.
+
+/// Length fields of this size are the only ones that are searched for.
+pub const LENGTH_BYTES: usize = 4;
+/// Slice headers fit, even those with a table of weights.
+pub const HEADER_BYTES: usize = 1024;
+/// Pictures that follow each other in decoding order are not shown further apart than this.
+const MAX_ORDER_STEP: u32 = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice {
+    /// Holds the first block of a picture.
+    pub is_first: bool,
+    pub is_key: bool,
+    /// Nothing after this picture refers to anything before it.
+    pub restarts: bool,
+    /// `frame_num` of H.264, which counts reference pictures, or the low bits of the picture order count of HEVC.
+    pub number: u32,
+    pub modulus: u32,
+    pub is_counter: bool,
+    /// For a field, whether it is the bottom one.
+    pub bottom_field: Option<bool>,
+}
+
+impl Slice {
+    /// Whether this slice may come right after `before` in the stream.
+    pub const fn continues(&self, before: &Self) -> bool {
+        let ahead = (self.number + self.modulus - before.number % before.modulus) % self.modulus;
+        let is_near = if self.is_counter {
+            ahead <= 1
+        } else {
+            ahead <= MAX_ORDER_STEP || self.modulus - ahead <= MAX_ORDER_STEP
+        };
+        self.restarts || is_near
+    }
+
+    /// The other field of the same frame.
+    pub fn completes(&self, first: &Self) -> bool {
+        let parities = self.bottom_field.zip(first.bottom_field);
+        self.is_first && self.number == first.number && parities.is_some_and(|(second, first)| second != first)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    Slice(Slice),
+    /// Belongs to the picture after it: parameter sets, delimiter, supplemental information.
+    Before,
+    /// Belongs to the picture in front of it.
+    After,
+}
+
+/// The unit with a length field at `start`.
+pub fn unit_at(data: &[u8], start: usize) -> Option<&[u8]> {
+    let rest = data.get(start..)?;
+    let length = u32::from_be_bytes(*rest.first_chunk::<LENGTH_BYTES>()?) as usize;
+    rest.get(LENGTH_BYTES..LENGTH_BYTES.checked_add(length)?)
+}
+
+/// Size of the messages of supplemental information has to match the unit.
+pub fn is_message(payload: &[u8], length: usize) -> bool {
+    let kind = payload.iter().take_while(|&&byte| byte == u8::MAX).count();
+    let mut size = 0;
+    for &byte in payload.iter().skip(kind + 1) {
+        size += usize::from(byte);
+        if byte != u8::MAX {
+            return size > 0 && size < length;
+        }
+    }
+    false
+}

@@ -1,0 +1,77 @@
+# A pull request runs the jobs of the projects it changes, a push to main and a manual run everything.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      audia: ${{ steps.projects.outputs.audia }}
+      imagia: ${{ steps.projects.outputs.imagia }}
+      vidia: ${{ steps.projects.outputs.vidia }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      # the checkout of a pull request is its merge with main, whose first parent is main
+      - id: projects
+        run: scripts/changed_projects.sh ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }} >> "$GITHUB_OUTPUT"
+
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy,rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - run: |
+          uv sync --locked
+          uv run ruff format --check
+          uv run ruff check
+          uv run pyrefly check
+
+  audia:
+    needs: changes
+    if: needs.changes.outputs.audia == 'true'
+    uses: ./.github/workflows/audia.yml
+
+  imagia:
+    needs: changes
+    if: needs.changes.outputs.imagia == 'true'
+    uses: ./.github/workflows/imagia.yml
+
+  vidia:
+    needs: changes
+    if: needs.changes.outputs.vidia == 'true'
+    uses: ./.github/workflows/vidia.yml
+
+  # The only check to require in the protection of main: projects that were skipped count as passed.
+  passed:
+    if: always()
+    needs: [changes, quality, python, audia, imagia, vidia]
+    runs-on: ubuntu-latest
+    steps:
+      - run: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}

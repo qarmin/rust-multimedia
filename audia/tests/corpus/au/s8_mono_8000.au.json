@@ -1,0 +1,10 @@
+{
+  "container": "au",
+  "codec": "pcm_s8",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s8",
+  "samples": 1600,
+  "md5": "2b8884506ab39a11c49fb46646d656fb",
+  "problems": 0
+}

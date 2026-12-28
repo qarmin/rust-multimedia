@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Decodes every image file below the given roots with examples/survey (deduplicated by content) and writes a TSV report. Files that decode although `Decode::check` calls them damaged are listed at the end: among files of unknown origin they are the candidates for false alarms.
+
+Usage: python3 -I scripts/survey_tree.py OUT.tsv ROOT [ROOT...]
+Build first: cargo build --release --example survey --features common,professional,raw
+"""
+
+import hashlib
+import os
+import queue
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+EXT = {
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+    "tif",
+    "tiff",
+    "jxl",
+    "jp2",
+    "j2k",
+    "jpf",
+    "exr",
+    "qoi",
+    "ico",
+    "avif",
+    "heic",
+    "heif",
+    "pnm",
+    "ppm",
+    "pgm",
+    "pbm",
+    "pam",
+    "tga",
+    "ras",
+    "hdr",
+    "jls",
+    "dds",
+    "psd",
+}
+SKIP_DIRS = {"target", "node_modules", ".git"}
+MAX_SIZE = 64 << 20
+TIMEOUT = 60
+WORKERS = 16
+BIN = Path(__file__).resolve().parent.parent.parent / "target/release/examples/survey"
+
+
+def collect(roots: list[str]) -> list:
+    seen = {}
+    for root in roots:
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for name in files:
+                if name.rsplit(".", 1)[-1].lower() not in EXT:
+                    continue
+                path = os.path.join(dirpath, name)
+                try:
+                    if os.path.getsize(path) > MAX_SIZE:
+                        continue
+                    digest = hashlib.sha1(Path(path).read_bytes()).digest()
+                except OSError:
+                    continue
+                seen.setdefault(digest, path)
+    return sorted(seen.values())
+
+
+def spawn() -> subprocess.Popen:
+    return subprocess.Popen([str(BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+
+def worker(jobs: queue.Queue, results: list[str]) -> None:
+    proc = spawn()
+    lines = queue.Queue()
+
+    def pump(p: subprocess.Popen) -> None:
+        assert p.stdout is not None  # noqa: S101
+        for line in p.stdout:
+            lines.put(line.rstrip("\n"))
+        lines.put(None)
+
+    threading.Thread(target=pump, args=(proc,), daemon=True).start()
+    while True:
+        try:
+            path = jobs.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            assert proc.stdin is not None  # noqa: S101
+            proc.stdin.write(path + "\n")
+            proc.stdin.flush()
+            line = lines.get(timeout=TIMEOUT)
+            results.append(line if line is not None else f"{path}\tCRASH")
+        except queue.Empty:
+            results.append(f"{path}\tTIMEOUT")
+            line = None
+        except BrokenPipeError:
+            results.append(f"{path}\tCRASH")
+            line = None
+        if line is None:
+            proc.kill()
+            proc.wait()
+            proc = spawn()
+            lines = queue.Queue()
+            threading.Thread(target=pump, args=(proc,), daemon=True).start()
+    if proc.stdin is not None:
+        proc.stdin.close()
+
+
+def main() -> None:
+    out, roots = sys.argv[1], sys.argv[2:]
+    files = collect(roots)
+    print(f"{len(files)} unique files", file=sys.stderr)
+    jobs = queue.Queue()
+    for f in files:
+        jobs.put(f)
+    results = []
+    threads = [threading.Thread(target=worker, args=(jobs, results)) for _ in range(WORKERS)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    Path(out).write_text("\n".join(sorted(results)) + "\n")
+    kinds = {}
+    for r in results:
+        k = r.split("\t")[1] if "\t" in r else "?"
+        kinds[k] = kinds.get(k, 0) + 1
+    print(kinds, file=sys.stderr)
+    suspicious = sorted(
+        (r.split("\t")[-1], r.split("\t")[0]) for r in results if "\tOK\t" in r and not r.endswith("\tintact")
+    )
+    print(f"{len(suspicious)} files decode, but `Decode::check` calls them damaged:", file=sys.stderr)
+    for reason, path in suspicious:
+        print(f"  {reason}\t{path}", file=sys.stderr)
+
+
+main()

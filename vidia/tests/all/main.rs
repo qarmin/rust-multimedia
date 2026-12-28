@@ -1,0 +1,27 @@
+//! The tests of the whole library, as one program, because linking the library into one for each file takes minutes.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)] // clippy.toml allows them in tests, but clippy finds only those of the workspace root
+
+mod captions;
+mod check;
+mod colors;
+mod control;
+mod corpus;
+mod crop;
+mod edit;
+mod encode;
+mod encrypted;
+mod index_times;
+mod late_start;
+mod mp4_of_gstreamer;
+mod mux_sound;
+mod ogg;
+mod pictures;
+mod remux;
+mod repair;
+mod shape;
+mod similar;
+mod slice_order;
+mod smart;
+mod support;
+mod transcode;
+mod unfinished;

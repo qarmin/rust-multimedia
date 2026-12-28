@@ -1,0 +1,9 @@
+{
+  "container": "matroska",
+  "codec": "eac3",
+  "sample_rate": 48000,
+  "channels": 6,
+  "format": "f32",
+  "samples": 7424,
+  "problems": 0
+}

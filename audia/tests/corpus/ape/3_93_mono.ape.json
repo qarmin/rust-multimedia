@@ -1,0 +1,10 @@
+{
+  "container": "ape",
+  "codec": "ape",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 3200,
+  "md5": "3f9f421537b7f4153665d2e81749d437",
+  "problems": 0
+}

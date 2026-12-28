@@ -1,0 +1,9 @@
+{
+  "container": "sbc",
+  "codec": "sbc",
+  "sample_rate": 48000,
+  "channels": 2,
+  "format": "f32",
+  "samples": 9600,
+  "problems": 0
+}

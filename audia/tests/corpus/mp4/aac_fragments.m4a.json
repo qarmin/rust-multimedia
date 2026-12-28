@@ -1,0 +1,9 @@
+{
+  "container": "mp4",
+  "codec": "aac",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "f32",
+  "samples": 25024,
+  "problems": 0
+}

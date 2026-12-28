@@ -1,0 +1,10 @@
+{
+  "container": "mlp",
+  "codec": "mlp",
+  "sample_rate": 48000,
+  "channels": 6,
+  "format": "s24",
+  "samples": 2400,
+  "md5": "c1fdcf78fa7419284fae9836cf24d437",
+  "problems": 0
+}

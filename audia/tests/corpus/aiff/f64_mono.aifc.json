@@ -1,0 +1,10 @@
+{
+  "container": "aiff",
+  "codec": "pcm_f64be",
+  "sample_rate": 44100,
+  "channels": 1,
+  "format": "f64",
+  "samples": 4410,
+  "md5": "86b548f46d4d2e2f1f94d2e870fc1002",
+  "problems": 0
+}
