@@ -64,6 +64,8 @@ The library also builds without the standard library: `default-features = false,
 
 ## Quick start
 
+In a clone of the repository, inside `audia/`:
+
 ```sh
 just run info music.wav                                     # container, codec, format, length
 just run info --json music.wav other.wav                    # the same, one JSON object for each file

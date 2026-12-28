@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compares imagia and librsvg (rsvg-convert) against resvg 0.51 (tmp/resvg051-target) for every suite SVG outside text/. Setup in docs/TODO.md (SVG section): needs tmp/librsvg-target and tmp/imagia_cmp.
 # Output: tmp/test_out/rsvg_cmp/result.tsv (file, ours_bad, librsvg_bad; fraction of pixels differing by >16% in any channel, -1 = failed to render)
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
 SUITE=$ROOT/tmp/resvg-src/crates/resvg/tests/tests
 OUT=$ROOT/tmp/test_out/rsvg_cmp

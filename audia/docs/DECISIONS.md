@@ -5,7 +5,7 @@
 - Pure-Rust audio library under MIT, broader than Symphonia: demuxing, decoding, integrity checking, repair, tags (read and write), hashing and similarity search. Sister project of imagia (pictures) and vidia (video). Intended first user: czkawka, which today combines symphonia, lofty and rusty-chromaprint.
 - Ready-made operations on whole files (is it intact, repair it, what is in it) are first-class, both as one library function and as one command of the `audia` program. Working on packets is the level for advanced users.
 - One crate plus `cli/`, every container, codec and tool behind its own feature. Why: one place to patch, and an application picks what it compiles.
-- Minimal Rust is 1.94 (`rust-version`, `clippy.toml`), older than the usual stable minus 3. Why: czkawka follows the `rustc` of Debian Sid, today 1.94.1, and a library that asks for more cannot be built by its first user. TODO decision: whether the usual rule wins once czkawka has moved on.
+- Minimal Rust is 1.94 (`rust-version`), older than the usual stable minus 3. Why: czkawka follows the `rustc` of Debian Sid, today 1.94.1, and a library that asks for more cannot be built by its first user. TODO decision: whether the usual rule wins once czkawka has moved on.
 - One release on crates.io, only when every format of `TODO.md` is finished. Why: until then the API may change freely.
 
 ## Licensing and sources

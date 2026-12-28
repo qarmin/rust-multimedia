@@ -63,6 +63,8 @@ The tools are the features `check`, `repair`, `edit`, `convert`, `transcode`, `s
 
 ## Quick start
 
+In a clone of the repository, inside `vidia/`:
+
 ```sh
 just play video.mp4                                # watch it, without sound
 just run probe video.mp4

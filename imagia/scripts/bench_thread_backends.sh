@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compares the scoped std threads with the rayon backend on the parallel paths for several thread counts (needs
-# `cargo`, run from the repository root); prints one table, ms (median of 5), lower is better.
+# `cargo`, run from `imagia/`); prints one table, ms (median of 5), lower is better.
 set -euo pipefail
 counts=${COUNTS:-"1 2 4 8 $(nproc)"}
 out=$(mktemp tmp/thread_bench.XXXXXX)

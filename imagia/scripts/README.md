@@ -1,6 +1,6 @@
 # Scripts
 
-Everything here is run from the repository root. Python scripts run with `python3 -I`. Generated files are committed unless noted.
+Everything here is run from `imagia/`, the directory of the project. Python scripts run with `python3 -I`. Generated files are committed unless noted.
 
 ## Test corpus
 

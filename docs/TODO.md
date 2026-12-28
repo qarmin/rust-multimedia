@@ -8,3 +8,7 @@
 ## Shared code
 
 - Fixes of the vendored rav1d made in one project and missing in the other, see "TODO decision" in [DECISIONS.md](DECISIONS.md).
+
+## Publishing
+
+- The packages of `audia-cli` and `vidia-cli` contain no README and no licence files, unlike `imagia-cli`.

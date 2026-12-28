@@ -22,7 +22,7 @@ Without an image, `export-all`, `roundtrip` and `bench` use a photo built into t
 
 ## Installing on another machine
 
-From the repository: `just install` installs locally, `just install 192.168.1.50` (or `user@host`) builds for the architecture found over ssh (x86_64, aarch64, armv7) against glibc 2.28 with `cargo zigbuild` and copies the binary to `~/.cargo/bin/imagia` there; both build a release without debug symbols. `just test-perf 192.168.1.50 [bench flags]` does the same and runs `imagia bench` there at once, printing the report and saving it in `tmp/bench/cli/`. `just cli-qemu-armv7` runs the armv7 build under `qemu-arm`.
+In `imagia/` of the repository: `just install` installs locally, `just install 192.168.1.50` (or `user@host`) builds for the architecture found over ssh (x86_64, aarch64, armv7) against glibc 2.28 with `cargo zigbuild` and copies the binary to `~/.cargo/bin/imagia` there; both build a release without debug symbols. `just test-perf 192.168.1.50 [bench flags]` does the same and runs `imagia bench` there at once, printing the report and saving it in `tmp/bench/cli/`. `just cli-qemu-armv7` runs the armv7 build under `qemu-arm`.
 
 ## Features
 

@@ -202,8 +202,9 @@ pub fn to_dynamic(img: Image) -> DynamicImage {
 
 - `src/` - the crate: `codecs/<format>/`, `ops/`, `simd/`
 - `cli/` - the `imagia` command (`imagia-cli`): convert, info, export to every format, round-trip check, a portable benchmark (`cli/README.md`)
-- `vendor/rav1d/`, `patches/rav1d/` - vendored AV1 decoder and our changes to it
-- `tests/`, `fuzz/`, `bench/`, `scripts/`, `justfile` - tests (`just test`), cargo-fuzz targets, the benchmark system (`just bench-fast`, `docs/results/BENCHMARKS.md`) and helper scripts
+- `imagia-extras/` - rare formats as a crate of their own (`imagia-extras/README.md`)
+- `vendor/`, `patches/` - vendored AV1 decoder (rav1d), AV1 encoder (rav1e) and `fdeflate`, and our changes to them
+- `tests/`, `verify/`, `fuzz/`, `bench/`, `scripts/`, `justfile` - tests (`just test`), comparison with other decoders (`just test-verify`), cargo-fuzz targets, the benchmark system (`just bench-fast`, `docs/results/BENCHMARKS.md`) and helper scripts
 - `LICENSE_MIT_CODE` (MIT, our own code), `LICENSE_THIRD_PARTY` (origin, licence and licence text of everything else), `LICENSE_CC_BY_4_TEST_FILES` (the test data and where each family comes from)
 
 ## Tests

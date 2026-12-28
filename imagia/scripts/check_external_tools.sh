@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lists the external programs the comparison tests need (`just external-tests`) and fails when one is missing.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 export PATH="$PWD/tmp/tools/ljt/bin:$PWD/tmp/tools/bin:$PATH"
 tools="exiftool magick convert zstd opj_decompress oiiotool cjpeg djpeg jpegtran webpmux anim_dump heif-enc heif-dec avifenc avifgainmaputil tiffinfo tiffcp ffmpeg ffprobe djxl cjxl dcm2pnm ojph_compress python3"
 missing=0

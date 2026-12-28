@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image, ImageSequence
 
 ROOT = Path(__file__).resolve().parent.parent
-ENCODE = ROOT / "target" / "rdebug" / "examples" / "encode_frames"
+ENCODE = ROOT.parent / "target" / "rdebug" / "examples" / "encode_frames"
 W, H = 48, 32
 FORMATS = [("gif", "gif"), ("apng", "png"), ("webp", "webp")]
 # FFmpeg's WebP decoder refuses animated files

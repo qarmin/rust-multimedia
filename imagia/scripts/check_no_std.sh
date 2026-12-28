@@ -6,7 +6,7 @@
 # Format features imply `alloc` and the features that need `std` imply it, so no feature set may be refused; only a
 # build with no feature at all is.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 NO_STD_FEATURES="jpeg png gif webp tiff bmp ico tga qoi pnm hdr exr dds jxl icns jpeg-lossless jpeg-ls jpeg2000 htj2k rle dpx psd heif metadata zstd"
 BARE_TARGET=aarch64-unknown-none
