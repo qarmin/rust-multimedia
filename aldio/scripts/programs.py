@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-ALDIO = ROOT / "target" / "release" / "aldio"
+ALDIO = ROOT.parent / "target" / "release" / "aldio"
 TIMEOUT_SECONDS = 120
 EXIT_GOOD, EXIT_DAMAGED, EXIT_UNSUPPORTED = 0, 1, 2
 

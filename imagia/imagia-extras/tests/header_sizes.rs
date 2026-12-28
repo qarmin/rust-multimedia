@@ -1,4 +1,5 @@
 //! Text headers with sizes beyond `u32`: refused as over the limits instead of being cut to their low 32 bits.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(all(feature = "fits", feature = "xbm", feature = "xpm"))]
 #![allow(clippy::unwrap_used)]
 

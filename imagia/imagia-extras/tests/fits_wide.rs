@@ -1,4 +1,5 @@
 //! FITS with 32 and 64-bit integers keeps the 16 most significant bits.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "fits")]
 #![allow(clippy::unwrap_used)]
 

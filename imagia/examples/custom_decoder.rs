@@ -4,6 +4,7 @@
 //! A decoder gets every input that imagia is asked to decode and answers with `None` to ignore it. `Some(Ok(image))`
 //! takes the picture, `Some(Err(error))` claims it and fails, so a damaged file of the own format is reported instead of
 //! being passed on as unknown data.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 use std::sync::Arc;
 

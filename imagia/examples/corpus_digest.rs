@@ -1,7 +1,7 @@
 //! One line per file and operation with a digest of the pixels or bytes, to compare a WebAssembly build with a native
 //! one (`just check-wasm`): `corpus_digest <file>...`. On `wasm32-unknown-unknown`, where a program has no arguments
 //! and no files, `scripts/check_wasm.mjs` calls `digest_alloc` and `digest_file` instead.
-
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::fmt::Write as _;

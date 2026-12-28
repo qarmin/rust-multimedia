@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WIDOE = ROOT / "target" / "release" / "widoe"
+WIDOE = ROOT.parent / "target" / "release" / "widoe"
 CORPUS = ROOT / "tests" / "corpus"
 SCRATCH = ROOT / "tmp" / "recovery"
 RESULT = ROOT / "docs" / "results" / "RECOVERY.md"

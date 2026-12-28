@@ -1,4 +1,5 @@
 //! Every corpus file is detected as the format of its directory, and files of imagia's own formats are not claimed.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![allow(clippy::unwrap_used)]
 
 use imagia_extras::Format;

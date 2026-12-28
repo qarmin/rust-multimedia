@@ -15,7 +15,7 @@ from . import known
 from .impls import DECODE_REF, ROOT, version_of
 from .plan import TMP, Item, size_of
 
-BIN = ROOT / "target" / "release" / "bench_item"
+BIN = ROOT / "bench" / "target" / "release" / "bench_item"
 WORK = TMP / "test_out" / "bench_work"
 SINGLE_THREAD_ENV = {"RAYON_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MAGICK_THREAD_LIMIT": "1"}
 
@@ -178,6 +178,9 @@ def run_rust(cfg: Config, item: Item, core: int | None) -> dict:
 def run_tool(cfg: Config, item: Item, core: int | None, slot: int) -> dict:
     row = base_row(cfg, item)
     impl, t = item.impl, item.threads
+    if impl.build is None:
+        msg = f"{impl.name} is not an external tool"
+        raise ValueError(msg)
     workdir = WORK / f"slot{slot}"
     workdir.mkdir(parents=True, exist_ok=True)
     out = workdir / f"out.{impl.out_ext}"
@@ -249,7 +252,7 @@ def run_tool(cfg: Config, item: Item, core: int | None, slot: int) -> dict:
     return row
 
 
-def run_item(cfg: Config, item: Item, core: int | None, slot: int) -> dict:
+def run_item(cfg: Config, item: Item, core: int | None, slot: int) -> dict | None:
     if not item.impl.available():
         row = base_row(cfg, item)
         row.update(

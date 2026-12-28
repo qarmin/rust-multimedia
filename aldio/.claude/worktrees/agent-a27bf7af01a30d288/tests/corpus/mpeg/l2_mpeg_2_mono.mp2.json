@@ -1,9 +1,0 @@
-{
-  "container": "mp3",
-  "codec": "mp2",
-  "sample_rate": 16000,
-  "channels": 1,
-  "format": "f32",
-  "samples": 3456,
-  "problems": 0
-}

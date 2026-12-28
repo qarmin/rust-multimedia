@@ -1,6 +1,6 @@
 # aldio
 
-Pure-Rust audio library in one crate: it reads containers, decodes the codecs inside them, checks whether files are intact, repairs damaged ones, cuts out parts, reads and writes tags, computes hashes and finds similar files. No C or C++ code and no external programs at run time. Every container and codec sits behind its own cargo feature. It is the audio counterpart of [imagia](https://github.com/qarmin/imagia) (pictures) and [widoe](https://github.com/qarmin/widoe) (video).
+Pure-Rust audio library in one crate: it reads containers, decodes the codecs inside them, checks whether files are intact, repairs damaged ones, cuts out parts, reads and writes tags, computes hashes and finds similar files. No C or C++ code and no external programs at run time. Every container and codec sits behind its own cargo feature. It is the audio counterpart of [imagia](https://github.com/qarmin/rust-multimedia/tree/main/imagia) (pictures) and [widoe](https://github.com/qarmin/rust-multimedia/tree/main/widoe) (video).
 
 The project is at an early stage and not on crates.io yet: [`docs/TODO.md`](docs/TODO.md) lists what is missing.
 

@@ -1,5 +1,5 @@
 """Builds docs/results/FORMATS_MATRIX.md: one table per format, one row per file variant of tests/corpus, one column per decoder
-(with the version from Cargo.lock), each cell the result of that decoder on that file compared with imagia.
+(with the version from bench/Cargo.lock), each cell the result of that decoder on that file compared with imagia.
 
 Also writes docs/results/FORMATS_MATRIX.tsv (folder, variant, decoder, cell; cells of both test sizes merged as `a / b`) and compares it with the
 previous one: a regression (a cell that was `yes...` is now `no`, or a decoder differs from imagia on a lossless format) is printed
@@ -34,7 +34,7 @@ CRATE_OF = {
 
 
 def versions() -> dict[str, str]:
-    lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
+    lock = tomllib.loads((ROOT / "bench" / "Cargo.lock").read_text())
     found = {}
     for pkg in lock["package"]:
         name, version, source = pkg["name"], pkg["version"], pkg.get("source", "")
@@ -110,7 +110,9 @@ def main() -> None:
             "run",
             "--release",
             "-q",
-            "-p",
+            "--manifest-path",
+            "bench/Cargo.toml",
+            "--bin",
             "imagia-bench",
             "--",
             "matrix",

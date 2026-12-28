@@ -1,4 +1,6 @@
 //! Decoders and encoders of rare image formats for [imagia](https://crates.io/crates/imagia): PCX, SGI, Sun, XPM, FITS, NRRD, MIFF, retro computer formats and more. Every format has its own cargo feature and module (`pcx::decode`, `pcx::encode`); [`register_all`] teaches imagia's `decode` the formats of the enabled features.
+// Codec code indexes by design, and `#[expect]` is unfulfilled for some feature sets.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 
 #[cfg(any(feature = "miff", feature = "nrrd"))]
 mod compress;

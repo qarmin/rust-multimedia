@@ -1,8 +1,0 @@
-/target
-/bench/target
-core.[0-9]*
-/tmp
-/binaries
-__pycache__/
-.venv/
-.ruff_cache/

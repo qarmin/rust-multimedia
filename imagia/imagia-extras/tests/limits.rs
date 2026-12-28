@@ -1,4 +1,5 @@
 //! `Limits` reach the decoders of this crate: a picture beyond them is refused before its pixels are allocated.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;

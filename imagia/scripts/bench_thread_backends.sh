@@ -7,9 +7,9 @@ out=$(mktemp tmp/thread_bench.XXXXXX)
 trap 'rm -f "$out"' EXIT
 features="png,jpeg2000,jxl,dds,resize"
 cargo build -q --release --example thread_backend_bench --features "$features"
-cp target/release/examples/thread_backend_bench "$out.std"
+cp ../target/release/examples/thread_backend_bench "$out.std"
 cargo build -q --release --example thread_backend_bench --features "$features,rayon"
-cp target/release/examples/thread_backend_bench "$out.rayon"
+cp ../target/release/examples/thread_backend_bench "$out.rayon"
 for n in $counts; do
     "$out.std" "$n" >> "$out"
     RAYON_NUM_THREADS=$n "$out.rayon" "$n" >> "$out"

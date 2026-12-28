@@ -1,6 +1,6 @@
 # widoe
 
-Pure-Rust video library in one crate: it reads containers (MP4, MKV, AVI, ...), decodes the video codecs inside them, says whether a file is intact, repairs damaged files, cuts videos without encoding them again and finds similar videos. No C or C++ code and no `ffmpeg` at run time. Every container and codec sits behind its own cargo feature. It is the video counterpart of [imagia](https://github.com/qarmin/imagia).
+Pure-Rust video library in one crate: it reads containers (MP4, MKV, AVI, ...), decodes the video codecs inside them, says whether a file is intact, repairs damaged files, cuts videos without encoding them again and finds similar videos. No C or C++ code and no `ffmpeg` at run time. Every container and codec sits behind its own cargo feature. It is the video counterpart of [imagia](https://github.com/qarmin/rust-multimedia/tree/main/imagia).
 
 The project is at an early stage: [`docs/TODO.md`](docs/TODO.md) lists what is missing, [`docs/COMPARISONS.md`](docs/COMPARISONS.md) compares it with FFmpeg.
 

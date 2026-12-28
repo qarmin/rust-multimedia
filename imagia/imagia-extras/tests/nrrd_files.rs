@@ -2,6 +2,7 @@
 //! floats, channel kinds, volumes) and hand-made ascii and hex twins decode to the samples pynrrd reads (`.ref`: a
 //! line `width height channels kind`, then the first slice as u8, u16 or f32; signed integers shifted by half their
 //! range, 32 and 64-bit ones in their top 16 bits; `tmp/scratch/python/nrrd/testdata.py`).
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "nrrd")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

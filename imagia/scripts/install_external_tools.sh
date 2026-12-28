@@ -12,7 +12,7 @@ fetch_portable_tools() {
     local archive=tmp/tools/imagia-external-tools-x86_64.tar.zst
     [ "$(uname -m)" = x86_64 ] || return 1
     mkdir -p tmp/tools/portable-x86_64
-    curl -fsSL -o "$archive" https://github.com/qarmin/imagia/releases/download/Nightly/imagia-external-tools-x86_64.tar.zst || return 1
+    curl -fsSL -o "$archive" https://github.com/qarmin/rust-multimedia/releases/download/Nightly/imagia-external-tools-x86_64.tar.zst || return 1
     tar -C tmp/tools/portable-x86_64 --zstd -xf "$archive" || return 1
     mkdir -p tmp/tools/openjph-build/src/apps/ojph_expand tmp/tools/ljt/bin
     ln -sf "$PWD/tmp/tools/portable-x86_64/bin/ojph_expand" tmp/tools/openjph-build/src/apps/ojph_expand/ojph_expand

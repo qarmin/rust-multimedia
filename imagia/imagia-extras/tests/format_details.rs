@@ -1,4 +1,5 @@
 //! Format details checked on hand-built files and encoder outputs: PGX byte orders and signed samples, XWD masks and colour maps, MIFF compressions it must refuse, XPM names and transparency, PCX and SGI runs.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(all(
     feature = "pgx",
     feature = "xwd",

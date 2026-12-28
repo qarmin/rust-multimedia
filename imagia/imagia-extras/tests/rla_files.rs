@@ -2,6 +2,7 @@
 //! to `OpenImageIO`'s float read (`.f32`: a line `width height channels`, then little-endian f32), and two Softimage PIC
 //! files written by this crate from the maintainer's photo decode to its 8-bit read (`.u8`, the same layout with bytes)
 //! (`tmp/scratch/python/oiio/testdata.py`).
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(all(feature = "rla", feature = "softimage"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

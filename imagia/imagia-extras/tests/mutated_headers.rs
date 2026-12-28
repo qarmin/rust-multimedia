@@ -1,4 +1,5 @@
 //! Header fields that once overflowed or sized a buffer on their own: an error, whatever the build's overflow checks.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(all(feature = "ktx", feature = "vtf", feature = "xwd", feature = "pcx", feature = "nrrd"))]
 #![allow(clippy::unwrap_used)]
 

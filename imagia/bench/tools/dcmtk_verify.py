@@ -98,8 +98,10 @@ def main() -> int:
     same: dict[str, list[str]] = {}
     for native in sorted(dump.glob("*.native")):
         base = native.stem
-        w, h, b, c = re.match(r"\d+_(\d+)x(\d+)_(\d+)b_(\d+)c", base).groups()
-        w, h, b, c = int(w), int(h), int(b), int(c)
+        named = re.match(r"\d+_(\d+)x(\d+)_(\d+)b_(\d+)c", base)
+        if named is None:
+            sys.exit(f"unexpected name of a dump: {native.name}")
+        w, h, b, c = map(int, named.groups())
         raw = native.read_bytes()
         native_dcm = work / f"{base}.native.dcm"
         dataset(w, h, b, c, ExplicitVRLittleEndian, raw).save_as(native_dcm, enforce_file_format=True)

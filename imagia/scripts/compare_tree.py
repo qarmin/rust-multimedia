@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-BIN = Path(__file__).resolve().parent.parent / "target/release/examples/dump_png"
+BIN = Path(__file__).resolve().parent.parent.parent / "target/release/examples/dump_png"
 TIMEOUT = 120
 HEIF_PREFIX = Path(__file__).resolve().parent.parent / "tmp/tools/prefix"
 

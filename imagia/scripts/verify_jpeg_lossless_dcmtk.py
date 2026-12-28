@@ -13,7 +13,7 @@ import numpy as np
 import pydicom
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EX = f"{R}/target/rdebug/examples"
+EX = f"{R}/../target/rdebug/examples"
 W = f"{R}/tmp/scratch/lossless_dcmtk"
 os.makedirs(W, exist_ok=True)
 sys.path.insert(0, f"{R}/scripts")

@@ -69,7 +69,7 @@ def baseline_of(impls: dict) -> tuple:
 
 def section(title: str, rows: list[dict]) -> tuple[list[str], list]:
     """Returns (lines, rows without any timed result): those are reported at the end of the document, not here."""
-    groups = defaultdict(list)
+    groups: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
         groups[(r["implementation"], r["kind"], r["mt_capable"], int(r["threads_requested"]))].append(r)
     times = {
@@ -79,11 +79,8 @@ def section(title: str, rows: list[dict]) -> tuple[list[str], list]:
     no_result = [r for k, rs in groups.items() if not times[k] for r in rs]
     shown = sorted((k for k in groups if times[k]), key=lambda k: (k[3], k[1] not in OURS, k[0]))
     base_name, base = baseline_of({k: times[k] for k in shown})
-    base_sizes = (
-        sizes_of(groups[next((k for k in shown if k[0] == base_name and k[3] == 1 and times[k] == base), None)])
-        if base_name
-        else {}
-    )
+    base_key = next((k for k in shown if k[0] == base_name and k[3] == 1 and times[k] == base), None)
+    base_sizes = sizes_of(groups[base_key]) if base_key else {}
     out = [f"### {title}", ""]
     if not shown:
         return [*out, "No implementation produced a result.", ""], no_result

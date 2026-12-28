@@ -10,7 +10,7 @@ use std::{
 
 use widoe::{
     Cancel, Limits, MappedFile, VideoReader,
-    media::{Frame, PixelAspect, Orientation, VideoCodec},
+    media::{Frame, Orientation, PixelAspect, VideoCodec},
 };
 use zelazo::video::VideoFrame;
 

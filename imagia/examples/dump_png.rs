@@ -1,4 +1,5 @@
 //! Writes the decoded pixels as an 8 or 16-bit PNG with the samples scaled to the full range of the container: `dump_png <input> <output.png>`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used)]
 use imagia::{Decode, Image, Pixels};
 

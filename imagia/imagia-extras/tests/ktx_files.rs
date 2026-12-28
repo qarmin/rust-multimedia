@@ -2,6 +2,7 @@
 //! to the samples of texture2ddecoder (`.t2d`, RGBA, transparent punch-through pixels black); 16-bit EAC is compared
 //! in its top 8 bits, signed EAC through texture2ddecoder's `(v + 1023) >> 3`. Uncompressed files with bottom-up
 //! rows and half floats are checked against the samples they were written from (`tmp/scratch/python/ktx/testdata.py`).
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg(feature = "ktx")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

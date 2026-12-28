@@ -51,7 +51,9 @@ fn svg_animation_against_gtk() {
         let name = test.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (mut input, mut time) = (None, 0.0);
         for line in text.lines() {
-            let Some((key, value)) = line.split_once(':') else { continue };
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
             let value = value.trim();
             match key.trim() {
                 "input" => input = std::fs::read(dir.join(value)).ok(),
@@ -60,13 +62,19 @@ fn svg_animation_against_gtk() {
                     let Some(input) = &input else { continue };
                     let output = std::fs::read(dir.join(value)).unwrap_or_default();
                     let gtk_only = GTK_ONLY.iter().any(|m| String::from_utf8_lossy(input).contains(m));
-                    let (Some(ours), Some(theirs)) = (render(input, Some(time / MS_PER_SECOND)), render(&output, None)) else {
+                    let (Some(ours), Some(theirs)) = (render(input, Some(time / MS_PER_SECOND)), render(&output, None))
+                    else {
                         skipped += 1;
                         continue;
                     };
                     if gtk_only || ours.0 != theirs.0 || ours.1 != theirs.1 {
                         skipped += 1;
-                        writeln!(table, "{name}\t{time}\tskipped\t{}", if gtk_only { "gtk only" } else { "size" }).unwrap();
+                        writeln!(
+                            table,
+                            "{name}\t{time}\tskipped\t{}",
+                            if gtk_only { "gtk only" } else { "size" }
+                        )
+                        .unwrap();
                         continue;
                     }
                     let bad = differing(&ours.2, &theirs.2);

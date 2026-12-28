@@ -321,7 +321,7 @@
 - Inner loops that gain from it are compiled twice, the second time for AVX2 and BMI2, and the choice is made while running. Why: AAC, Vorbis and FLAC get 10 to 45 % faster, and few users build for their own processor. Only shuffles and arithmetic of the transform are written with instructions of the processor, because the compiler does not find them; everything else is the same safe code.
 - Both builds give the same samples, bit for bit. That is why multiplication and addition are not fused (FMA), although the processors could: hashes of decoded sound must not depend on the processor.
 - TODO decision: `simd` is one of the default features. An application that wants no `unsafe` at all has to leave it out, as well as `mmap`.
-- Order of work for a codec: correct, measured, then optimised. Target: not slower than Symphonia for every codec both have. Symphonia is only a dependency of `bench/`, which is outside of the workspace and never published, and only used through its public interface; its code is not read, not even to find out why it is faster.
+- Order of work for a codec: correct, measured, then optimised. Target: not slower than Symphonia for every codec both have. Symphonia is only a dependency of `bench/`, which is a workspace of its own and never published, and only used through its public interface; its code is not read, not even to find out why it is faster.
 - One file is read by one thread by default, because scanning a collection runs many files side by side.
 - Input is hostile: no panic, no endless loop, no unbounded allocation.
 

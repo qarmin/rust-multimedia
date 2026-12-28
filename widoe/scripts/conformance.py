@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import IO
 
 ROOT = Path(__file__).resolve().parent.parent
-WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT / "target" / "release" / "widoe"))
+WIDOE = Path(os.environ.get("WIDOE_BINARY", ROOT.parent / "target" / "release" / "widoe"))
 CACHE = ROOT / "tmp" / "conformance"
 TABLE = ROOT / "tests" / "conformance.tsv"
 SERVER = "https://www.itu.int/wftp3/av-arch"

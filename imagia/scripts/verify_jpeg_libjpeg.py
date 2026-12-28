@@ -30,13 +30,15 @@ def main() -> None:
                         if os.path.exists(p(f)):
                             os.remove(p(f))
                     subprocess.run(
-                        ["target/release/examples/encode_to", p("in.png"), mode, p("o.jpg")], capture_output=True
+                        ["../target/release/examples/encode_to", p("in.png"), mode, p("o.jpg")], capture_output=True
                     )
                     if not os.path.exists(p("o.jpg")):
                         print(os.path.basename(src), mode, "ENCODE FAILED")
                         continue
                     subprocess.run(["djpeg", "-ppm", "-outfile", p("ref.ppm"), p("o.jpg")], capture_output=True)
-                    subprocess.run(["target/release/examples/dump_png", p("o.jpg"), p("ours.png")], capture_output=True)
+                    subprocess.run(
+                        ["../target/release/examples/dump_png", p("o.jpg"), p("ours.png")], capture_output=True
+                    )
                     if not os.path.exists(p("ref.ppm")) or not os.path.exists(p("ours.png")):
                         print(
                             os.path.basename(src),

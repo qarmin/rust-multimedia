@@ -3,7 +3,7 @@
 
 Usage: uv run --no-project --with pydicom --with numpy --with pylibjpeg --with pylibjpeg-libjpeg
     --with pylibjpeg-openjpeg --with pylibjpeg-rle python3 -I scripts/verify_dicom_pydicom.py
-    target/release/examples/dicom_frame WORKDIR DIR...
+    ../target/release/examples/dicom_frame WORKDIR DIR...
 With `--dcmtk` first, only the JPEG syntaxes are checked and the reference is DCMTK's `dcmdjpeg` (libijg) instead of
 pydicom's handlers.
 DIR: pydicom's own `data/test_files` and a clone of github.com/pydicom/pydicom-data (`data_store/data`).

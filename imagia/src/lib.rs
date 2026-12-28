@@ -18,6 +18,8 @@
 //! | `catch-panics` | a panic inside a codec becomes `Error::Panic` instead of unwinding (off by default; the size limits are always on, `Limits::none()` removes them) |
 //!
 //! A tour of the API is in `examples/readme.rs`.
+// Codec code indexes by design, and `#[expect]` is unfulfilled for some feature sets.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 // keeps the `no_std` subset of the crate buildable: paths that exist in `core` or `alloc` must not go through `std`

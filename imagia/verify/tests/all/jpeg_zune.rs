@@ -20,8 +20,10 @@ fn photo(w: u32, h: u32, channels: usize, seed: u32) -> Vec<u8> {
 }
 
 fn zune(jpeg: &[u8], scale: Scale, gray: bool) -> Vec<u8> {
-    use zune_core::colorspace::ColorSpace;
-    use zune_core::options::{DecoderOptions, JpegScale};
+    use zune_core::{
+        colorspace::ColorSpace,
+        options::{DecoderOptions, JpegScale},
+    };
     let scale = match scale {
         Scale::Full => None,
         Scale::Half => Some(JpegScale::Half),

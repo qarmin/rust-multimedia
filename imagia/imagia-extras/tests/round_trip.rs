@@ -1,4 +1,5 @@
 //! Every format encodes some picture and reads it back with the same size.
+#![allow(clippy::indexing_slicing, clippy::allow_attributes)]
 #![allow(clippy::unwrap_used)]
 
 use imagia::{ColorType, Image, Pixels};

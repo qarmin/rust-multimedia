@@ -48,7 +48,7 @@ SKIP_DIRS = {"target", "node_modules", ".git"}
 MAX_SIZE = 64 << 20
 TIMEOUT = 60
 WORKERS = 16
-BIN = Path(__file__).resolve().parent.parent / "target/release/examples/survey"
+BIN = Path(__file__).resolve().parent.parent.parent / "target/release/examples/survey"
 
 
 def collect(roots: list[str]) -> list:
@@ -74,11 +74,12 @@ def spawn() -> subprocess.Popen:
     return subprocess.Popen([str(BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 
 
-def worker(jobs: queue.Queue, results: queue.Queue) -> None:
+def worker(jobs: queue.Queue, results: list[str]) -> None:
     proc = spawn()
     lines = queue.Queue()
 
     def pump(p: subprocess.Popen) -> None:
+        assert p.stdout is not None  # noqa: S101
         for line in p.stdout:
             lines.put(line.rstrip("\n"))
         lines.put(None)
@@ -90,6 +91,7 @@ def worker(jobs: queue.Queue, results: queue.Queue) -> None:
         except queue.Empty:
             break
         try:
+            assert proc.stdin is not None  # noqa: S101
             proc.stdin.write(path + "\n")
             proc.stdin.flush()
             line = lines.get(timeout=TIMEOUT)
@@ -106,7 +108,8 @@ def worker(jobs: queue.Queue, results: queue.Queue) -> None:
             proc = spawn()
             lines = queue.Queue()
             threading.Thread(target=pump, args=(proc,), daemon=True).start()
-    proc.stdin.close()
+    if proc.stdin is not None:
+        proc.stdin.close()
 
 
 def main() -> None:

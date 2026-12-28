@@ -1,4 +1,5 @@
 //! Re-encodes every frame of an animation: `encode_frames <input> <gif|apng|webp|webpl|jxl|jxlwp|jxll|avif> <output>`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use imagia::{Decode, Encode, encode_frames};
 

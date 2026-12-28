@@ -1,9 +1,0 @@
-{
-  "container": "matroska",
-  "codec": "opus",
-  "sample_rate": 48000,
-  "channels": 2,
-  "format": "f32",
-  "samples": 19200,
-  "problems": 0
-}

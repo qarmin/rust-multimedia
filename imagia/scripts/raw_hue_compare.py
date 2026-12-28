@@ -16,7 +16,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = ROOT + "/tmp/tools/bin/libraw_dump"
-INS = ROOT + "/target/release/examples/raw_inspect"
+INS = ROOT + "/../target/release/examples/raw_inspect"
 RAWLER_DUMP = ROOT + "/verify/target/release/examples/rawler_dump"
 W = ROOT + "/tmp/test_out/hue"
 os.makedirs(W, exist_ok=True)

@@ -1,9 +1,0 @@
-{
-  "container": "eac3",
-  "codec": "eac3",
-  "sample_rate": 48000,
-  "channels": 6,
-  "format": "f32",
-  "samples": 7680,
-  "problems": 0
-}

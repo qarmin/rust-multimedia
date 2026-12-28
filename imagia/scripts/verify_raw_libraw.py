@@ -28,7 +28,7 @@ import sys as _sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIBRAW = os.path.join(ROOT, "tmp/tools/bin/libraw_dump")
-INSPECT = os.path.join(ROOT, "target/release/examples/raw_inspect")
+INSPECT = os.path.join(ROOT, "../target/release/examples/raw_inspect")
 RAWLER_DUMP = os.path.join(ROOT, "verify/target/release/examples/rawler_dump")
 WORK = os.path.join(ROOT, "tmp/test_out/raw_verify", str(os.getpid()))
 
@@ -94,7 +94,7 @@ def unflip(w: int, h: int, samples: list[int], flip: int) -> tuple:
             else:
                 rx, ry = y, ow - 1 - x
             src, dst = (ry * w + rx) * 3, (y * ow + x) * 3
-            out[dst : dst + 3] = samples[src : src + 3]
+            out[dst : dst + 3] = array.array("H", samples[src : src + 3])
     return ow, oh, out
 
 

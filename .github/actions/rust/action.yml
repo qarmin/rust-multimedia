@@ -1,0 +1,30 @@
+name: Rust toolchain
+description: The one place with the Rust version of all workflows, together with the build cache
+
+inputs:
+  components:
+    description: Components of rustup, separated by commas
+    default: ""
+  targets:
+    description: Targets of rustup, separated by commas
+    default: ""
+  workspaces:
+    description: Workspaces whose target directories are cached, one per line
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RUST_VERSION: "1.100.1"
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal ${COMPONENTS:+--component "$COMPONENTS"} ${TARGETS:+--target "$TARGETS"}
+        rustup default "$RUST_VERSION"
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.workspaces }}
+        # pull requests read the cache of main and do not push it out with their own
+        save-if: ${{ github.ref == 'refs/heads/main' }}

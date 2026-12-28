@@ -14,7 +14,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-DEFAULT_BINARY = Path(__file__).resolve().parent.parent / "target" / "release" / "widoe"
+DEFAULT_BINARY = Path(__file__).resolve().parent.parent.parent / "target" / "release" / "widoe"
 WIDOE = Path(os.environ.get("WIDOE_BINARY", DEFAULT_BINARY))
 TIMEOUT_SECONDS = 300
 # what ffmpeg made of the samples of tests/corpus, kept next to them

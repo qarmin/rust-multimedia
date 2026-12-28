@@ -1,4 +1,5 @@
 //! Writes the decoded pixels as PNG for comparing with other tools: `dump_decoded <input> <output.png>`.
+#![allow(clippy::indexing_slicing)]
 #![allow(clippy::unwrap_used)]
 use imagia::Decode;
 

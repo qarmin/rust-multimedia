@@ -27,7 +27,7 @@ for n, r in sorted(pairs.items()):
         continue
     if os.path.exists("OUT"):
         os.remove("OUT")
-    subprocess.run(["target/release/examples/dump_png", sp[0], "OUT"], capture_output=True)
+    subprocess.run(["../target/release/examples/dump_png", sp[0], "OUT"], capture_output=True)
     if not os.path.exists("OUT"):
         print(n, "OURS FAILS")
         continue

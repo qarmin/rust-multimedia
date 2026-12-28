@@ -1,9 +1,0 @@
-{
-  "container": "aac",
-  "codec": "aac",
-  "sample_rate": 48000,
-  "channels": 6,
-  "format": "f32",
-  "samples": 9216,
-  "problems": 0
-}

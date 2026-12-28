@@ -2,6 +2,8 @@
 
 Pure-Rust image decoding and encoding with metadata handling in one crate, an alternative to image-rs with more codecs and per-call control (threads, limits). No C/C++ dependencies. `README.md` has the goals and usage.
 
+Part of the rust-multimedia workspace: manifests, lints, `justfile`, CI and target directory shared by the projects are described in `../CLAUDE.md`.
+
 ## Where things are
 
 - `src/` the library (`codecs/`, `decode.rs`, `encode.rs`, `meta/`, `icc/`, `dicom/`), `cli/` the `imagia` binary, `imagia-extras/` the rare formats removed from imagia in 0.3 as a separate crate (decoders and encoders, one feature per format, `register_all`), `bench/` benchmark harness against other implementations, `verify/` verification against reference tools, `fuzz/` fuzz targets, `tests/` integration tests, `examples/`, `vendor/` and `patches/` vendored third party code (patched, not linted), `references/` and `corpuss/` reference sources and test files, `scripts/` Python and shell helpers.
