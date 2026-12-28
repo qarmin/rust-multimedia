@@ -29,7 +29,6 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - FLAC in CAF: files of Apple; ffmpeg writes senseless lengths, which are replaced by those of the frames
 - `COMT` of AIFF: comments that belong to a mark are shown and removed like all others
 - `earlier_clipping`: the rule was only tried with made up tones, never with real music
-- speed: not measured is the repair of a large damaged MP3, which reads the file three times more
 - Opus in MPEG-TS: seeking and stopping are not tested
 - Opus in MP4: files whose tables are lost (`salvage/ruler.rs`), fragments
 - Musepack: play a cut and a repaired file with `mpcdec`

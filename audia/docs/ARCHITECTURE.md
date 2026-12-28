@@ -50,7 +50,7 @@ A `Problem` is damage that was passed over. `Problems` keeps the first thousand 
 
 ## Decoder
 
-One packet in, its samples out: a demuxer always hands out whole frames, so there is no draining at the end. For codecs whose packets overlap, the first packet gives no samples. After an error the decoder must accept the next packet. `preroll` tells how much has to be decoded before a place until the output is exact there; the reader seeks that much earlier and drops it. It hands packets that end in front of the wanted place to `prepare`, where a decoder may leave out what nobody hears; only that of Musepack 7 does so.
+One packet in, its samples out: a demuxer always hands out whole frames, so there is no draining at the end. For codecs whose packets overlap, the first packet gives no samples. After an error the decoder must accept the next packet. `preroll` tells how much has to be decoded before a place until the output is exact there; the reader seeks that much earlier and drops it. It hands packets that end in front of the wanted place to `prepare`, where a decoder may leave out what nobody hears; only that of Musepack 7 does so. `check`, and `repair` wherever it only asks whether a packet is good, hand packets to `verify` instead: the decoders of MPEG audio, AAC, AC-3, Vorbis, Opus and Musepack then read a packet to its end but leave out the transforms and filters, because no damage shows there. `tests/suite/verify.rs` compares the errors of both ways.
 
 ## Samples
 

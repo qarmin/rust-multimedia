@@ -80,7 +80,7 @@ impl Rebuilder<'_> {
             new_track: None,
             data: input.take(range.start, len as usize, "a packet of Musepack")?.into(),
         };
-        match self.decoder.decode(&packet, &mut self.buffer) {
+        match self.decoder.verify(&packet, &mut self.buffer) {
             Ok(()) => {
                 self.end_run(!self.has_good_packet && self.options.trim_start);
                 self.parts.push(Part::Copied(range));

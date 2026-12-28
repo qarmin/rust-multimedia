@@ -84,7 +84,7 @@ fn damaged_places(source: &mut dyn Source, control: &Control) -> Result<Vec<Rang
         let place = match demuxer.next_packet() {
             Ok(Some(packet)) => {
                 control.report(packet.offset, size);
-                if decoder.decode(&packet, &mut samples).is_err() {
+                if decoder.verify(&packet, &mut samples).is_err() {
                     end.get_or_insert(packet.offset);
                     is_damaged = true;
                     continue;

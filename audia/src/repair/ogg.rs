@@ -130,7 +130,7 @@ fn write_links(
             let is_good = match link
                 .decoder
                 .as_mut()
-                .map(|decoder| decoder.decode(&packet, &mut samples))
+                .map(|decoder| decoder.verify(&packet, &mut samples))
             {
                 None | Some(Ok(())) => true,
                 Some(Err(error)) if error.is_damage() => false,
@@ -268,7 +268,7 @@ impl<'o> Rebuilder<'o> {
         let decoded = self
             .decoder
             .as_mut()
-            .map(|decoder| decoder.decode(&packet, &mut AudioBuffer::default()));
+            .map(|decoder| decoder.verify(&packet, &mut AudioBuffer::default()));
         decoded.is_some_and(|decoded| decoded.is_ok())
     }
 

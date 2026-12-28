@@ -63,6 +63,11 @@ pub trait Decoder: Send {
         self.decode(packet, out)
     }
 
+    /// Like [`Self::decode`] when it only matters whether the packet is good: the errors are the same and `out` gets the right length, but what it holds means nothing. Sound is only right again behind [`Self::reset`] and [`Self::preroll`]. Decoders of lossy codecs, whose sound tells nothing about damage, can save most of their work here.
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.decode(packet, out)
+    }
+
     /// Fills `out` with the sound that was lost right in front of `packet`, when `packet` has a copy of it, and says whether it did. It is called before [`Self::decode`] of the same packet, and only with [`crate::ReaderOptions::conceal`]. What came before and could not be decoded may have changed the state in any way.
     fn recover(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<bool> {
         let _ = (packet, out);
@@ -86,6 +91,21 @@ pub trait Decoder: Send {
     /// Samples that have to be decoded in front of a place before the output is exact there.
     fn preroll(&self) -> u32 {
         0
+    }
+}
+
+/// Decodes a packet whose sound goes into an MD5, and only verifies all others.
+#[cfg(feature = "check")]
+pub(crate) fn judge(
+    decoder: &mut dyn Decoder,
+    packet: &Packet<'_>,
+    out: &mut AudioBuffer,
+    has_md5: bool,
+) -> Result<()> {
+    if has_md5 {
+        decoder.decode(packet, out)
+    } else {
+        decoder.verify(packet, out)
     }
 }
 

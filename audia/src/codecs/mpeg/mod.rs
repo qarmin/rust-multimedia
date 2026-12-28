@@ -41,6 +41,8 @@ pub(crate) struct MpegDecoder {
     /// Some encoders write wrong checksums, so they only count after a right one was seen.
     has_right_checksums: bool,
     preroll: u32,
+    /// Whether somebody needs the sound and not only the verdict.
+    is_heard: bool,
 }
 
 impl MpegDecoder {
@@ -54,6 +56,7 @@ impl MpegDecoder {
             } else {
                 PREROLL_OF_MPEG_1
             },
+            is_heard: true,
         };
         decoder.reset();
         decoder
@@ -78,13 +81,13 @@ impl MpegDecoder {
         let mut outputs = [planes.next().unwrap_or_default(), planes.next().unwrap_or_default()];
         let outputs = outputs.get_mut(..header.channel_count()).unwrap_or_default();
 
+        let filters = self.is_heard.then_some(&mut self.filters);
         if header.layer == Layer::III {
             let protected = header.side_info_bytes() * 8;
-            let checked = self.check(checksum, data, body, protected);
-            let decoded = self.layer3.decode(header, body, &mut self.filters, outputs);
-            return checked.and(decoded);
+            let decoded = self.layer3.decode(header, body, filters, outputs);
+            return self.check(checksum, data, body, protected).and(decoded);
         }
-        let protected = layer12::decode(header, body, &mut self.filters, outputs)?;
+        let protected = layer12::decode(header, body, filters, outputs)?;
         self.check(checksum, data, body, protected)
     }
 
@@ -108,6 +111,7 @@ pub(crate) fn are_real_frames<'a>(frames: impl Iterator<Item = &'a [u8]>) -> boo
         filters: Default::default(),
         has_right_checksums: false,
         preroll: 0,
+        is_heard: true,
     };
     let mut samples = AudioBuffer::default();
     let mut values: Vec<f32> = Vec::new();
@@ -138,6 +142,13 @@ impl Decoder for MpegDecoder {
     fn decode(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
         self.decode_frame(&packet.data, out)
             .map_err(|fault| Error::damaged(fault, packet.offset))
+    }
+
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.is_heard = false;
+        let result = self.decode(packet, out);
+        self.is_heard = true;
+        result
     }
 
     fn reset(&mut self) {

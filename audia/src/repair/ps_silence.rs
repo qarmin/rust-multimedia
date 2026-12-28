@@ -136,7 +136,7 @@ fn gaps_of(input: &mut Input<'_>, stream: &PsFile, options: &RepairOptions) -> R
             Err(error) => return Err(error),
         };
         options.control.report(packet.offset, size);
-        match decoder.decode(&packet, &mut samples) {
+        match decoder.verify(&packet, &mut samples) {
             Ok(()) => {}
             Err(error) if error.is_damage() => continue,
             Err(error) => return Err(error),

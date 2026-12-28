@@ -53,5 +53,6 @@ mod truehd;
 mod ts_damage;
 mod ts_tables;
 mod undecoded;
+mod verify;
 mod wavpack;
 mod wrong_times;

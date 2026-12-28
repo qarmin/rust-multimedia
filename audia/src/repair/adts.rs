@@ -98,7 +98,7 @@ impl<'w> Rebuilder<'w, '_> {
             {
                 self.track.codec_config = start.to_vec();
             }
-            match self.decoder.decode(&packet, &mut samples) {
+            match self.decoder.verify(&packet, &mut samples) {
                 Ok(()) => {
                     let is_first = self.silent.is_none();
                     let silent = [Ending::Quiet, Ending::Remembered]
@@ -144,7 +144,7 @@ impl<'w> Rebuilder<'w, '_> {
             data: Cow::Borrowed(first.as_deref().unwrap_or(silent)),
         };
         let mut decoder = AacDecoder::new(&self.track)?;
-        Ok(decoder.decode(&packet, &mut AudioBuffer::default()).is_ok())
+        Ok(decoder.verify(&packet, &mut AudioBuffer::default()).is_ok())
     }
 
     /// The first frame of a file may have to list the channels.

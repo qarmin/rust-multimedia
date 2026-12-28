@@ -87,7 +87,7 @@ pub(super) fn write(
         }
         place = packet.offset + packet.data.len() as u64;
         time = packet_time.saturating_add(duration.into());
-        match decoder.decode(&packet, &mut samples) {
+        match decoder.verify(&packet, &mut samples) {
             Ok(()) => {
                 rebuilder.end_run(!rebuilder.has_good_frame && options.trim_start)?;
                 rebuilder.writer.write_frame(&packet.data, duration)?;

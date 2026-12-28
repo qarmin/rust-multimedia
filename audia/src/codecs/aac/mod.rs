@@ -121,6 +121,12 @@ struct State {
     name: Option<Name>,
 }
 
+impl State {
+    fn has_no_bands(&self) -> bool {
+        self.channels.iter().all(|channel| channel.windows.bands == 0)
+    }
+}
+
 pub(crate) struct AacDecoder {
     /// Whether every packet has a header of ADTS.
     has_headers: bool,
@@ -130,6 +136,8 @@ pub(crate) struct AacDecoder {
     has_decoded: bool,
     /// Whether frames are only read, not made to sound.
     is_silent: bool,
+    /// Whether somebody needs the sound and not only the verdict.
+    is_heard: bool,
     layout: Layout,
     wanted: Wanted,
     filterbank: Filterbank,
@@ -175,8 +183,20 @@ impl Layout {
 impl Layout {
     /// Whether the last frame had no bands at all.
     fn is_silent(&self) -> bool {
-        let mut channels = self.states.iter().flat_map(|state| &state.channels);
-        channels.all(|channel| channel.windows.bands == 0)
+        self.states.iter().all(State::has_no_bands)
+    }
+
+    /// What [`AacDecoder::synthesize`] leaves for the next block, without its sound.
+    fn skip_sound(&mut self) {
+        for state in &mut self.states {
+            let is_silent = state.has_no_bands();
+            if !state.is_present {
+                state.channels.iter_mut().for_each(Channel::silence);
+            }
+            if let Some(replicator) = &mut state.replicator {
+                replicator.end_frame(is_silent);
+            }
+        }
     }
 
     /// Forgets the sound of earlier frames.
@@ -228,6 +248,7 @@ impl AacDecoder {
             is_unsupported: false,
             has_decoded: false,
             is_silent: false,
+            is_heard: true,
             filterbank: Filterbank::new(),
         }
     }
@@ -314,7 +335,11 @@ impl AacDecoder {
             if self.is_silent {
                 continue;
             }
-            self.synthesize(&mut planes, block * block_len..(block + 1) * block_len);
+            if self.is_heard {
+                self.synthesize(&mut planes, block * block_len..(block + 1) * block_len);
+            } else {
+                self.layout.skip_sound();
+            }
         }
         Ok(rest.len())
     }
@@ -449,7 +474,7 @@ impl AacDecoder {
         }
         let mut places = layout.places.iter();
         for state in &mut layout.states {
-            let is_silent = state.channels.iter().all(|channel| channel.windows.bands == 0);
+            let is_silent = state.has_no_bands();
             for (index, (channel, overlap)) in state.channels.iter_mut().zip(&mut state.overlaps).enumerate() {
                 if !state.is_present {
                     channel.silence();
@@ -584,6 +609,13 @@ impl Decoder for AacDecoder {
             }
             error
         })
+    }
+
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.is_heard = false;
+        let result = self.decode(packet, out);
+        self.is_heard = true;
+        result
     }
 
     fn reset(&mut self) {

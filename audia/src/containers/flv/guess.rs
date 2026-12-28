@@ -32,7 +32,7 @@ pub(super) fn guess_config(input: &mut Input<'_>, sound: Sound, entries: &[Entry
         let mut good = 0;
         for entry in entries.iter().take(MEASURED) {
             let packet = packet_of(input, &track, entry)?;
-            good += usize::from(decoder.decode(&packet, &mut samples).is_ok());
+            good += usize::from(decoder.verify(&packet, &mut samples).is_ok());
         }
         if good > best.0 {
             best = (good, Some(config.to_vec()));

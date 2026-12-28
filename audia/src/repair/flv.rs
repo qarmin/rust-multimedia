@@ -188,7 +188,7 @@ impl Rebuilder<'_, '_> {
         if packet.time.is_some_and(|time| time > self.expected) {
             decoder.reset();
         }
-        match decoder.decode(packet, &mut self.samples) {
+        match codecs::judge(&mut **decoder, packet, &mut self.samples, self.md5.is_some()) {
             Ok(()) => {
                 if let Some(md5) = &mut self.md5 {
                     self.sound.clear();

@@ -75,6 +75,8 @@ pub(super) struct Silk {
     stereo: Stereo,
     speed: Option<Speed>,
     was_stereo: bool,
+    /// Frames are only read and give no sound.
+    pub(super) is_unheard: bool,
 }
 
 impl Silk {
@@ -130,8 +132,13 @@ impl Silk {
                     ..base
                 };
                 let frame = Frame::read(range, context, &mut state.memory);
-                *sound = Some(state.run(&frame, context));
                 *was_there = true;
+                if !self.is_unheard {
+                    *sound = Some(state.run(&frame, context));
+                }
+            }
+            if self.is_unheard {
+                continue;
             }
             let [middle, side] = sound;
             self.stereo

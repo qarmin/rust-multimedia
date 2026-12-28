@@ -198,7 +198,7 @@ fn aac(input: &Input<'_>, samples: &[Sample]) -> Result<Option<Described>> {
             let mut decoder = codecs::open(&track, input.control())?;
             let mut good = 0;
             for sample in samples {
-                good += usize::from(decoder.decode(&packet_of(sample), &mut out).is_ok());
+                good += usize::from(decoder.verify(&packet_of(sample), &mut out).is_ok());
             }
             if good > best.0 {
                 best = (good, Some((config, parsed)));

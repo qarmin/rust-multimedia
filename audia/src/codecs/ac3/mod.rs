@@ -62,6 +62,8 @@ type Rests = Vec<[f32; BLOCK_SAMPLES]>;
 
 #[derive(Default)]
 pub(crate) struct Ac3Decoder {
+    /// Whether only the verdict matters and nobody needs the sound.
+    is_unheard: bool,
     transform: Transform,
     /// The first program and those with more channels for it.
     streams: Vec<Rests>,
@@ -138,6 +140,9 @@ impl Ac3Decoder {
             // Some encoders let the last values reach into the flags and the checksum behind them, which is right all the same.
             if reader.position() > data.len() * 8 {
                 return Err(CUT);
+            }
+            if self.is_unheard {
+                continue;
             }
             let start = frame.start + block * BLOCK_SAMPLES;
             let spectra = blocks.finish(header, &plan);
@@ -260,6 +265,13 @@ impl Decoder for Ac3Decoder {
                 Fault::Unsupported(what) => Error::unsupported(what).at_offset(offset),
             }
         })
+    }
+
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.is_unheard = true;
+        let result = self.decode(packet, out);
+        self.is_unheard = false;
+        result
     }
 
     fn salvage(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> bool {

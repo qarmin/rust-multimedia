@@ -337,7 +337,7 @@ fn find(
         let Some(Some(stream)) = streams.get_mut(packet.track as usize) else {
             continue;
         };
-        match stream.decoder.decode(&packet, &mut samples) {
+        match stream.decoder.verify(&packet, &mut samples) {
             Ok(()) => {
                 damaged = 0;
                 if let Some(silencer) = &mut stream.silencer {

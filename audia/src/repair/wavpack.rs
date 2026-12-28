@@ -79,7 +79,7 @@ pub(super) fn write(
         options.control.report(packet.offset, size);
         let (offset, packet_time) = (packet.offset, packet.time.unwrap_or_default());
         let duration = packet.duration.unwrap_or_default();
-        let result = decoder.decode(&packet, &mut samples);
+        let result = decoder.verify(&packet, &mut samples);
         let data = packet.data.into_owned();
         while let Some(other) = others.next_if(|other| other.start < offset) {
             rebuilder.copy_other(demuxer.input(), &other)?;
@@ -187,7 +187,7 @@ fn decodes(decoder: &mut dyn Decoder, packet: &[u8], offset: u64, samples: &mut 
         data: packet.into(),
         ..packet_at(offset)
     };
-    decoder.decode(&packet, samples).is_ok()
+    decoder.verify(&packet, samples).is_ok()
 }
 
 impl Rebuilder<'_, '_> {
