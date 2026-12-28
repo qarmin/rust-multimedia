@@ -1,0 +1,10 @@
+{
+  "container": "mp4",
+  "codec": "pcm_f32be",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "f32",
+  "samples": 3200,
+  "md5": "b79607b9e31083cdb06ba8d0abaa50de",
+  "problems": 0
+}

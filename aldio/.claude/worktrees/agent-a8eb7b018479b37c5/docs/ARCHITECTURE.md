@@ -1,0 +1,234 @@
+# Architecture
+
+A workspace of two crates: `aldio` (the root, library) and `aldio-cli` (`cli/`, binary `aldio`), which does all printing.
+
+## Data flow
+
+1. A `Source` lends bytes at an offset.
+2. `containers::open` recognizes the container by its first bytes (`ContainerFormat::detect`) and returns a `Demuxer`, which describes the `Track`s and hands out `Packet`s that borrow from the source.
+3. `codecs::open` returns the `Decoder` of a track, which turns each packet into native samples in an `AudioBuffer`.
+4. `AudioReader` joins them: it trims, fills gaps, seeks, collects problems and converts samples.
+5. The functions of `whole.rs` (`probe`, `decode`) work on whole files on top of that.
+
+`Control` goes through all layers: `Limits` against hostile sizes, a `Cancel` flag, and an optional `Progress` callback.
+
+## Stopping and progress
+
+- `Input` looks at the flag before every read and `Output` before every write, both in pieces of at most `PIECE_BYTES` (256 KiB). Loops without reads look every 2^14 steps (`Cancel::check_step`), copies in memory go through `Cancel::copy`. A new loop whose length comes from the file needs one of these.
+- Sorting cannot be stopped, so the fingerprints use a radix sort and counts of their own.
+- With a slow disk the system holds a program for seconds inside of one small write. `FileSource` therefore lets a thread of its own read (`source/patient.rs`), which also reads ahead, and new files are written by another one (`SlowFile`); whoever waits for them looks at the flag every 5 ms. The threads come from `threads.rs`, which keeps them for some seconds, because starting one takes longer than reading a short file. A source learns whom to ask through `Source::set_cancel`, which `Input` calls. The same holds for bringing a file to the disk and for removing one (`wait_for`, `remove`).
+- Giving back hundreds of megabytes of memory or of a deleted file takes a while as well: `drop_elsewhere` does it in another thread. A file that is removed is kept open until then.
+- `Cancel::from_fn` asks a function instead of a flag. Tests and `bench/src/bin/cancel.rs` use it to count the looks and to measure the time between them, which is the worst delay for a stop at any moment.
+- Every `Step` of the progress has a `Stage` and counts bytes of the file. `Control::part` turns the steps of a pass into those of a part of a stage that never go back, for repairs that read a file several times.
+
+## Source
+
+One method, `read_at(offset, len) -> &[u8]`, that takes `&mut self` and lends its result. Memory and `MappedFile` lend their own bytes, `SeekSource` and `FileSource` lend a window of 64 KiB that grows for longer reads. The result is short only at the end of the source. Demuxers hold the source inside an `Input` (`input.rs`), which polls `Cancel` on every read and turns a short read into a `Truncated` error with the place.
+
+A caller must bound `len` before a read: `Limits::max_packet_bytes` for packets. `SeekSource` never allocates more than the file has left.
+
+## Errors and problems
+
+`Error` is one boxed struct with a kind, a message, an offset and a time; codecs fill in the offset, `AudioReader` adds the time. `Error::is_damage` separates damage from everything that says nothing about the file (`Unsupported`, `Io`, `LimitExceeded`, `Cancelled`).
+
+A `Problem` is damage that was passed over. `Problems` keeps the first thousand and counts the rest, so that a file full of garbage cannot fill the memory.
+
+## Demuxer
+
+- `next_packet` may be called again after an error of damage and goes on behind it. Every call makes progress, so reading until `None` always ends.
+- `Packet::offset` is the place of the data in the source; decoders count the offsets of their errors from it.
+- `Packet::time` is the time of the first decoded sample before trimming, in ticks of `Track::time_base`. The first sample to be played has the time 0, so the delay of an encoder is negative. The demuxer has to make times relative to the start.
+- `Packet::trim` marks samples at both ends that are not to be played: the padding at the end of a file, and delay or padding inside of chained streams.
+- A jump forward in time tells the reader that sound is missing.
+- `Packet::new_track` replaces the description of the track from that packet on (chained streams, changed parameters); its times are in the new time base and continue the old ones.
+- Damage of the structure that does not stop reading, such as a wrong size, goes into `take_problems`.
+- `seek` goes to a packet at or before a time; the packet after it must have a time.
+
+## Decoder
+
+One packet in, its samples out: a demuxer always hands out whole frames, so there is no draining at the end. For codecs whose packets overlap, the first packet gives no samples. After an error the decoder must accept the next packet. `preroll` tells how much has to be decoded before a place until the output is exact there; the reader seeks that much earlier and drops it.
+
+## Samples
+
+`AudioBuffer` holds the native samples of one packet, channel after channel: signed integers in the low bits of `i32` with their real number of bits, `f32` or `f64`. It is reused from packet to packet. `trim` only moves the ends. `write_bytes` gives the canonical form for hashes: interleaved, little endian, integers in the fewest whole bytes, which is also what the MD5 in FLAC files covers. Known channels are in the order of the channel mask of WAV, whatever the codec does.
+
+The trait `Sample` converts to `f32`, `i16` and `i32`, interleaved.
+
+## AudioReader
+
+`reader/timeline.rs` lines up the time of each packet with the sound already handed out and says how much silence is missing in front of it, and how much of it is to be dropped because of trimming or a seek. All of the logic about time is there, with tests of its own. A packet that cannot be decoded becomes silence of its duration. Jumps back, and jumps that would need more silence than `Limits::max_silence` allows, are taken for wrong times and ignored.
+
+## Check
+
+`check.rs` (feature `check`) reads all packets of the file once and decodes those of every track, without the timeline of `AudioReader`: a demuxer has to report missing sound itself. `Findings::add` is the one place that sorts errors into damage and lack of support. When nothing else is wrong, the MD5 that some lossless codecs carry (`codecs::stored_md5`) is compared as well. Damaged tags are found by reading them (`tags::damage_of`) and are listed as problems of their own kind. The command line checks several files at the same time, one thread for each.
+
+## Repair
+
+`repair/mod.rs` (feature `repair`) checks the source, writes a new file with the module of its container and checks that again. A module only decides what happens to damaged sound; whatever writes a file lies next to the demuxer (`flac/writer.rs`, `resize.rs`), so that it can be used without a repair. `Output` (`output.rs`) is the place that is written to, `SeekSource` reads it again.
+
+- Before anything else, `mend/` looks for single wrong bits and bytes. A CRC of 32 bits (pages of Ogg, elements of Matroska) tells which one is wrong, because every place gives another difference. The CRC of 16 bits of a FLAC frame leaves several places, and the MD5 of the whole sound decides. The sum in a block of WavPack leaves a few bits, and the checksum of its samples decides. The rest of the repair reads the file through `Mended`, which replaces the wrong bytes; when nothing else is wrong, the new file is the one that there was before the damage.
+- WAV and its relatives, AIFF, ADX: when a size is wrong, the file is copied up to its last whole block and gets the right ones. Damaged blocks of ADPCM are made silent as in MP4. Frames of MPEG audio and AC-3 in WAV are repaired by the module of their codec (`repair/framed.rs`), and the sizes follow.
+- FLAC: good frames are copied byte by byte. Damaged and missing ones are collected in a `Run` until the next good frame, because only then is it known whether they are at an end that is to be trimmed, and because its header is the model for silent ones. Frames whose place changes get a new number and new checksums (`codecs/flac/rewrite.rs`); a checksum that was wrong stays wrong. The seek table leads to the same times as before. With silence, which is the default, the new file always sounds exactly as the reader plays the damaged one, which `tests/suite/hostile.rs` checks for every damaged sample.
+- MPEG audio: as for FLAC, frames are copied and a `Run` collects damaged ones. `Rebuilder::kept` counts the bytes of sound since the last loss; a frame that reaches further back is made silent. `lost_frames` goes over the headers first: when the Info frame tells how many frames there were, the gaps are filled with as many as are missing, otherwise the length of a gap is only guessed from its bytes. `codecs/mpeg/rewrite.rs` changes frames, `mpeg/writer.rs` writes them and completes the Info frame at the end.
+- AAC in ADTS: good frames are copied, silent ones without any band are written by `codecs/aac/rewrite.rs`. The first frame of the new file gets the list of the channels when only it had one.
+- AC-3 and E-AC-3: as for AAC in ADTS, with silent frames of `codecs/ac3/rewrite.rs`, which keep the description of the last good packet and its length. Both share `run.rs`. `repair/bare.rs` does it for every format whose silent frames can be made from the last good one, SBC as well.
+- WavPack: good packets are copied and get a new place in time when it changes, silent ones are written by `codecs/wavpack/rewrite.rs` with the channels of the last good one. `codecs/wavpack/good_part.rs` makes a shorter packet of the good start of a damaged one, with the same coded sound and a new checksum. `wavpack/writer.rs` puts the length into the first packet at the end.
+- Monkey's Audio: good frames are copied, silent ones are written by `codecs/ape/rewrite.rs`. `ape/writer.rs` turns the words of all frames to their new places, leaves room for the table of offsets and writes it, the header and the MD5 at the end.
+- FLV: good tags are copied, silent packets of `filler.rs` take the place of damaged and lost ones. `flv/writer.rs` corrects the length, the size and the places of pictures in the notes (`onMetaData`).
+- MPEG-TS: the sound is repaired by the module of its codec, which writes into a `TsWriter` (`mpeg_ts/writer.rs`) as if it were a bare file. That one puts the frames into new units with times and a clock, between the packets of the other streams, which are copied from where the old file had them at that time.
+- Ogg: the pages of headers are copied, good packets go into new pages (`ogg/writer.rs`) that end where the old ones did. A `Timing` of its own counts the positions of the new file. Gaps are filled with silent packets of Vorbis (`codecs/vorbis/rewrite.rs`), whose sizes of blocks have to add up to the missing time, with silent frames of FLAC, which are renumbered as in bare FLAC, with packets of Opus whose frames are empty, or with packets of Speex that say that nothing was sent (`codecs/speex/head.rs`). The MD5 and length of FLAC are cleared, because the end of the file is not known when its first page is written.
+- Matroska, MP4 and CAF when that is enough (`in_place.rs`): a damaged packet of AAC, AC-3, ALAC or ADPCM is overwritten by a silent one of the same number of bytes, so that no table changes. Only bytes inside of the sound are touched, because wrong tables may lead anywhere. In Matroska the checksums of clusters are computed anew (`matroska/checksums.rs`).
+- Matroska otherwise (`repair/matroska.rs`): the walk of the demuxer (`MatroskaDemuxer::step`) goes over the old file once. Whole blocks are copied with all that belongs to them, those of pictures as well, and only their time field changes. Damaged packets wait for the next good one, whose time tells how much silence is needed. A block is only judged when it is known what follows it, because missing bytes show there. The packet behind silence is decoded a second time, as a player of the new file hears it. `matroska/writer.rs` puts blocks into new clusters and writes the header, the length, the table of elements and the one for seeking. When the start of the file or the description of the tracks is lost, `matroska/headless/` looks at the first packets of every track, guesses the codec and puts a new start in front of what is left, which is then repaired like any other file.
+- MP4 and CAF with wrong or lost tables (`salvage/`): `mp4/remains.rs` and `caf/remains.rs` read what is left of the description. `Locator` follows the table and, where packets do not fit, looks for the distance by which the rest was moved, or walks from packet to packet without a table; `Ruler` finds the end of a packet by decoding it. `guess.rs` tries descriptions when none is left. `settle` then decodes all packets in their new order, and `Filler` (`repair/filler.rs`, shared with Matroska and FLV) makes silent ones for the lost and damaged. `mp4/writer.rs` copies `moov` with new tables or makes a new one.
+
+## Cut
+
+`cut/` (feature `cut`) copies a part of a file into a new one. `select.rs` is the same for all files of packets: it seeks, picks the packets of one track that contain the part, and those in front of it that the decoder needs, as far as the new file can hide them. A `Sink` for each container tells what can be hidden and writes the packets with the writers that repairs use; afterwards the finished `Part` tells what the tables have to say. PCM is cut inside of packets.
+
+- FLAC (`flac.rs`, `frames.rs`): frames get new numbers, and the length and the MD5 of the new sound are written at the end, for which it is decoded once.
+- WavPack (`wavpack.rs`): whole packets with a new place in time.
+- Monkey's Audio (`ape.rs`): whole frames, with a header that makes players generate the one of the WAV file.
+- MPEG audio (`mpeg.rs`): `MpegWriter::with_gapless` makes an Info frame when there is none that can tell what is not to be played. It cannot name fewer than 529 samples at the start, so a silent frame is put in front when fewer are to be hidden. Frames whose sound begins in lost ones become silent; `unsettled` counts them.
+- Ogg (`ogg.rs`): Opus gets a new pre-skip, Vorbis and Speex a first page whose position is smaller than the length of its packets. The last page ends where the part ends.
+- MP4 (`mp4.rs`) gets an edit list, CAF (`caf.rs`) a new table of packets, Matroska (`matroska.rs`) a `CodecDelay` and a `DiscardPadding`.
+- WAV and its relatives, AIFF, ADX: `resize.rs` copies whole blocks, or takes new sound, and corrects all sizes.
+
+## Tags
+
+`tags/` (feature `tags`) has one module for each kind of tag, which parses it, keeps what it does not understand and writes it again. All of them implement `TagStore`: take a field away, add one, list them. `keys.rs` is the only place that knows how the kinds call a field, `store.rs` applies a `TagEdit` and joins numbers with their totals. `tags/files/` knows where the tags of a container are. An edit gives `Splice`s, bytes that take the place of others; when all of them have the length of what they replace and at most 16 MiB change, `write_file` writes them into the file, otherwise a new file replaces it. The contents of a tag are `Shared` parts of what was read, and what is written consists of `Parts` (`tags/data.rs`), so that large pictures are not copied. In MP4 the offsets of the sound are moved along, in Ogg the pages behind the headers get new numbers when the headers need more pages. In ASF all tags are inside of the first object, whose free room takes up changes; other objects are kept byte for byte at their places. In Matroska the clusters never move: tags and attached files that do not fit go to the end of the segment, their old place becomes free room, and the table at the start (`SeekHead`) gets the new place. When the table gets too long for its own room, the descriptions behind it move into the next free room.
+
+## Fingerprints
+
+`fingerprint/` (feature `fingerprint`): `resample.rs` makes one channel at 11025 Hz, `mod.rs` takes the energies of twelve notes from an FFT for every eighth of a second and mixes neighbours, `classifiers.rs` compares areas of that image and gives a word of 32 bits for each moment. `code.rs` is the short text of Chromaprint. `compare.rs` finds shifts at which many words agree in their upper 20 bits, then looks along each shift for parts where few bits differ. `index.rs` does the first step for many files at once with one table of words and the places where they are. For very long files it collects the shifts of a few files at a time, so that they do not take gigabytes. `examples/similar_files.rs` uses all of it on many threads.
+
+## Analysis
+
+`analyze/` (feature `analyze`): an `Analyzer` takes blocks of any size and hands each channel to `loudness.rs` (power of every 20 ms behind the filters of BS.1770) and `peak.rs` (the wave at three places between two samples, left out where it cannot exceed the peak so far), and whole frames to `levels.rs` (clipping and silence) and `spectrum.rs` (mean energies of all windows, in which an edge is searched at the end). When the rate or the channels change, everything but the collected results starts anew. `analyze` feeds it from an `AudioReader`.
+
+## Containers
+
+### WAV, RF64, Wave64, AIFF and ADX
+
+Their sound is one piece of blocks of the same size. `riff.rs` reads chunk headers, with a size of 32 bits or, for Wave64, 64 bits, and tolerates a missing padding byte. `adx.rs` reads one fixed header; `wav/reader.rs` and `aiff/mod.rs` walk over the chunks. All of them describe the file as a `BlockFile` (`blocks.rs`), from which a `BlockDemuxer` cuts PCM into packets of 4096 samples; blocks of ADPCM and other codecs are handed out one by one. The chunk `fact` tells where the sound ends inside of the last block of ADPCM. A `BlockFile` also lists every number in the headers that depends on the length (`SizeField`), so that `resize.rs` can correct them all for a repair or a cut without knowing the format. `bytes_of_sound` decides for all of them what a missing, unknown or wrong size means. `wav/writer.rs` writes PCM.
+
+`wavpack/` and `tta.rs` walk over the whole file once, note the place of every packet and what is damaged between them, and hand the list to `listed.rs`, which reads the packets and seeks. Nothing decodes TTA, so a healthy file is `Unsupported`, a broken one `Damaged`. A packet of WavPack is all blocks for the same time; the checksum of a block is compared by the decoder, so that a damaged packet keeps its length, and only that of a block without sound by the demuxer. `flv/` does the same for FLV, whose codecs are decoded: `walk.rs` goes over all tags and behind damage searches for the next one that is followed by its own size, which also tells whether a tag with a wrong header is whole. A file whose header is lost is recognized by four such tags in a row, and `guess.rs` tries descriptions of AAC when the one of the file is gone.
+
+`asf/` and `musepack/` are not decoded either. ASF has packets of a fixed size with pieces of all streams, so a packet of the demuxer is one of the file and not a frame of the codec, and its time is only spread evenly. `asf/objects.rs` holds the names of the objects, which the tags use too. Musepack is read while it goes on, without a list: `sv7.rs` follows the lengths between the frames, which begin at any bit of words that are turned around, `sv8.rs` the packets.
+
+`mpeg_ts.rs` finds the first stream of sound of MPEG-TS and lists where its bytes are. `pieces.rs` offers them as a `Source`, which the demuxer of the bare format reads (`mpeg/`, `adts.rs`, `ac3.rs`), also for MPEG audio and AC-3 in WAV; `PiecesDemuxer` turns the places it tells into places in the file. The times of the units of MPEG-TS go along as `Input::told_times`; behind damage, or when packets are missing between two whole frames, `framed/told.rs` takes from them how many frames were lost.
+
+### FLAC
+
+Frames carry no length, so `flac/frames.rs` finds the end of each one: the place where the checksum is right and another header follows. When there is no such place, the frame is decoded to measure it, which tells a damaged frame from foreign bytes behind a good one; a damaged one reaches to the next header that fits the stream. A header is believed when its own checksum is right and, wherever headers are searched, when it also agrees with the format and the numbering of the stream. Numbers of frames and samples are kept as they are in the file (`expected`) and only become times, which start at 0, in a packet. The decoder checks the checksum of the frame, so its damage gets a time and becomes silence.
+
+`ape/`: `header.rs` reads both forms of the header, `mod.rs` the table of offsets. Bytes are stored in words of 32 bits that are turned around, counted from the first frame, so a packet begins and ends with whole words turned back, and its first and last bytes may belong to its neighbours.
+
+The features `flac`, `wavpack` and `ape` hold both the file and the codec, because the demuxer needs the headers and the length of frames.
+
+### MPEG audio and other files of nothing but frames
+
+`framed/` reads files whose frames tell their length in a short header. A format describes its headers in a `Syntax`; `Walker` tells what is at a place: a frame, a tag, damage or the end. A frame is believed when another one or the end follows it, a change of the stream only after several frames. `FramedDemuxer` counts times from the lengths of the frames and keeps an index while it reads, so seeking walks over headers only. `mpeg/` adds the syntax of MPEG audio and the Info, Xing and VBRI frames, which give the length and what an encoder added at both ends. `sbc.rs` only adds a syntax and the search for the start.
+
+### Ogg
+
+`ogg/page.rs` reads pages and finds the next one with a right checksum. `ogg/codec.rs` is all that depends on the codec: which packets are headers, and how many samples a packet has. A `Link` holds the streams that begin together, `Stream` the positions of its first and last sample, which are measured when the file is opened. `OggDemuxer` cuts one page at a time into packets: its position is the end of its last packet, from which the times of all of them follow backwards, so that times are right again behind any damage. After damage and a seek the first packet of Vorbis gives no sound, in the demuxer (`Timing::reset`) as in the decoder.
+
+### MP4
+
+`mp4/boxes.rs` reads headers of boxes, `movie.rs` walks over `moov` and describes the tracks, `entry.rs` the entry of a codec. `tables.rs` joins the tables of samples into runs of equal durations and pieces that follow each other. `fragments.rs` reads `moof` one at a time. Delay and length come from the edit list or, when it has no delay, from `iTunSMPB`. PCM is handed out in packets of many samples. Where the table counts the samples inside of blocks of ADPCM, `SampleTable::group` makes one packet of every block. Packets of all tracks come in the order of their bytes.
+
+### Matroska and WebM
+
+`matroska/ebml.rs` reads headers of elements, `tracks.rs` describes the tracks, `block.rs` splits blocks into packets. `Walk` is a place in the file with all that is needed to go on from there. Times in the file are rounded to milliseconds, so `timing.rs` takes the length of a packet from its first bytes and the demuxer adds them up; the time of a block only counts when it tells of a gap. That is why a seek walks from the last known cluster over all blocks. The checksum of a cluster is compared when it holds nothing but sound. `recovery.rs` finds the next block or cluster behind damage. `chain.rs` recognizes a file without its start by blocks that follow each other. `open.rs` reads what precedes the clusters and passes over damage in it as long as the tracks are described.
+
+### CAF
+
+`caf.rs` reads all chunks when the file is opened. PCM is found by its size, the packets of other codecs through the chunk `pakt`, whose sizes are added up to places. `containers/apple.rs` holds what CAF shares with MP4 and AIFF: configurations of codecs and layouts of channels.
+
+When no signature fits, `containers/lost_start.rs` asks the formats whether the file is the rest of one of theirs (`ogg/seek.rs`, `mpeg_ts/`, `wavpack/`, `flac/search.rs`, and `tails.rs` for those that only their last chunk tells). FLAC, WavPack and MPEG-TS are then read from the first whole frame, with a problem about the start; the others are an error. A repair of Ogg with Opus and of Matroska without headers reads through `prefixed.rs`, new headers in front of the old rest; `ogg/headless.rs` makes those of Opus.
+
+`containers/foreign_tags.rs` skips ID3v2 in front of any format and finds ID3v1 and APEv2 behind it.
+
+## Codecs
+
+### MPEG audio
+
+`codecs/mpeg/`: `header.rs` is shared with the demuxer, `synthesis.rs` is the filter of 32 bands of all layers, `layer12.rs` holds layers I and II, `layer3/` one module for each step of layer III: `side_info`, `scale` (scalefactors), `spectrum` (Huffman codes), `stereo`, `hybrid` (aliases, IMDCT, overlap). Sound of a frame of layer III may begin up to 511 bytes in front of it. The decoder keeps these bytes; after a `reset` a frame that needs more of them is silent without an error. After an error the state goes on as if the frame had been silent. The reader and the check call `reset` after damage between packets, because then the kept bytes do not belong to the next frame.
+
+### AC-3 and E-AC-3
+
+`codecs/ac3/`: `header.rs` knows the length and the loudspeakers of a frame and joins frames for the same time to a `Group`, which is a packet. `plan.rs` reads what holds for a whole frame, and brings both formats into the same form. `block.rs` reads a block with a `Coded` (`coded.rs`) for each channel: `allocation.rs` computes how many bits each line has, `lines.rs` reads the lines, also those of the hybrid transform over six blocks (`vectors.rs`), `joining.rs` takes shared channels apart and `extension.rs` makes the high lines from low ones. `transform.rs` makes samples of them. `describe.rs` writes the boxes of MP4. `tables.rs` and `vectors.rs` are printed by `scripts/ac3_tables.py` from the text of the standard.
+
+Frames of one packet follow each other in a bare file, so `Syntax::LOOK_BYTES` tells the walker of `containers/framed/` how far it has to look to find the end of the last one. MP4 mostly says two channels whatever the sound has; `containers/correction.rs` looks at the first packet and corrects the track, as it does for HE-AAC.
+
+### AAC
+
+`codecs/aac/`: `config.rs` knows the elements of a frame and their loudspeakers, `adts.rs` the header of ADTS. `channel.rs` reads the data of a channel, `stereo.rs` fills in noise and undoes what joins two channels, `shaping.rs` runs the filters over the spectrum, `filterbank.rs` makes samples of it. `src/huffman.rs` holds the lookup that MPEG audio uses too.
+
+HE-AAC lives in `codecs/aac/sbr/`. The core of an element goes through a filter bank with 32 bands (`qmf.rs`), `high.rs` copies low bands up and brings them to the levels that `levels.rs` reads for the bands of `bands.rs` and the times of `grid.rs`, and a filter bank with 64 bands makes the output. For one channel that sounds like two, `parameters.rs` reads how they differ and `stereo.rs` mixes the sound with an echo of it in between. `Replicator` in `mod.rs` holds all of it for one element. `rewrite.rs` describes silence in the high bands: the silent frame in front of a good one ends with the levels of the last good one for 6 ms, because the next frame may only tell how its own ones differ.
+
+Containers count in the rate of the core. `containers/replication.rs` lets `codecs/aac/probe.rs` look at the first frames and then changes the rate and the channels of the track; the decoder compares them with the core and so knows what is wanted.
+
+### ADPCM
+
+`codecs/adpcm/` has a module for each kind. Those of Microsoft and of IMA in WAV start anew in every block. The others go on from the last one: `ima.rs` for QuickTime, `adx.rs`, and the codecs for telephones `g722.rs` and `g726.rs` and `dfpwm.rs` with one bit for each sample, which have no blocks at all (`AdpcmKind::is_stream`), so that `BlockDemuxer` cuts packets of 4096 samples and `preroll` lets them settle after a seek.
+
+### SBC
+
+`codecs/sbc/`: `header.rs` reads the header with its checksum and the levels, shares out the bits and makes silent frames, `filter.rs` turns 4 or 8 bands into sound. The filter remembers ten blocks, which `preroll` covers after a seek.
+
+### Nellymoser
+
+`codecs/nellymoser/`: a packet is a block of 64 bytes for 256 samples in two halves. `share.rs` finds from the levels how many bits each line has, `mod.rs` reads the lines and transforms them with the common `mdct.rs`.
+
+### ALAC
+
+`codecs/alac/`: `residual.rs` reads the adaptive codes of what the prediction left over, `predictor.rs` undoes the prediction, `mod.rs` the elements of a packet, the joined channels and their order.
+
+### WavPack
+
+`codecs/wavpack/`: `block.rs` reads the header of a block and its parts, `numbers.rs` the adaptive codes of what the prediction left over, with the rounding of hybrid files, `logarithm.rs` the logarithms in which levels and weights are stored, `prediction.rs` undoes the prediction, `low_part.rs` adds low bits of integers and rebuilds floating point. The code is generic over one or two channels. No block needs an earlier one. `rewrite.rs` changes headers, writes silent packets and finds the bits that explain a wrong checksum.
+
+### Monkey's Audio
+
+`codecs/ape/`: `numbers.rs` is the range decoder with the adaptive sizes of the numbers, `filter.rs` the long filters, `prediction.rs` the short ones of the versions, `mod.rs` joins the channels and compares the checksum. A frame needs nothing of the ones before it, but lasts up to 27 seconds, so it is decoded in parts of 1024 samples with a look at the flag to stop. The arithmetic is a type: `Usual` with 32 bits, `Wide` with 64 bits for samples of 32 bits, and `Interim` for files with 24 bits that some versions of the program wrote; it is tried when the checksum of a frame is wrong.
+
+### Opus
+
+`codecs/opus/`: `head.rs` parses `OpusHead`, `packet.rs` splits a packet into frames and tells its length without decoding, `range.rs` is the range decoder, which also reads plain bits from the end of a frame. `mod.rs` joins speech and music and the frames where one follows the other.
+
+`silk/` decodes speech in exact integers with the rounding of libopus (`fixed.rs`), because a pure tone makes the smallest difference grow until the sound is another one: `frame.rs` reads the parameters, `lsf.rs` makes the filter, `excitation.rs` reads the pulses, `synthesis.rs` turns them into sound, and `mod.rs` separates left and right. `resample.rs` raises the sample rate to 48 kHz. `silk/tables.rs` is printed by `scripts/opus_tables.py` from the text of RFC 6716.
+
+`celt/` decodes music with `f32`: `levels.rs` reads the levels of the bands, `allocation.rs` shares out the bits exactly as the encoder did, `form.rs` reads the lines of every band, splits bands with many bits, copies lower ones into those without pulses and joins the channels, `pulses.rs` finds a vector of pulses by its number, `synthesis.rs` turns lines into sound and filters it. The transform is `Dct4` with sizes of 120 to 960, for which `fft/fifteen.rs` adds the FFT with fifteen rows. `celt/tables.rs` holds the values of libopus.
+
+The ignored test `test_vectors` compares the state of the range decoder after every packet with the official test vectors and writes the sound next to them; every sample is within one step of 16 bits.
+
+### Speex
+
+`codecs/speex/`: `head.rs` parses the header of Ogg, `mod.rs` walks through the frames and messages of a packet and joins the bands. `narrow.rs` decodes speech up to 4 kHz: `lines.rs` reads the filter, `shapes.rs` the pulses, `enhance.rs` is the comb filter that makes the tone clearer. `high.rs` adds a layer above, once for wide band and twice for ultra wide band, and `filter.rs` joins two bands into one of twice the sample rate. `stereo.rs` spreads one channel over two. `tables.rs` holds the values of libspeex.
+
+### Vorbis
+
+`codecs/vorbis/`: `headers.rs` parses the setup, `codebook.rs` reads codes and vectors, `floor.rs` the coarse shape and `residue.rs` the fine structure of the spectrum. `Modes` tells the length of a packet without decoding it, which Ogg needs. `mdct.rs` is the transform for all codecs with overlapping blocks, computed with the FFT of `fft.rs`.
+
+`simd/` runs inner loops in a build for AVX2 when the processor has it: `dispatch!` calls an `#[inline(always)]` function in the right build, and code that is generic over `Vectors` works with four or eight numbers at once. In such functions closures and `array::from_fn` or `map` cost a lot, because the compiler does not always inline them and then calls a function for every instruction; loops do not have this problem. Look at the profile after a change.
+
+`lanes.rs` computes four numbers at once in plain Rust, `math.rs` has the sine and cosine for tables made at compile time.
+
+## Adding a format
+
+A container needs a variant of `ContainerFormat` with its detection, a `Demuxer` in its own directory and an arm in `containers::open`; a codec needs a variant of `Codec`, a `Decoder` and an arm in `codecs::open`. Both need a cargo feature, samples in `scripts/make_samples.py`, a line in the tests of `tests/suite/corpus.rs` and `hostile.rs`, its settings in `scripts/large_corpus.py`, a codec also a line in `CODECS` of `fuzz/src/lib.rs`, an entry in [SOURCES.md](SOURCES.md) and the tables of `README.md`.
+
+## Tests
+
+`scripts/make_samples.py` (`just samples`) writes `tests/corpus/`: short sounds and, next to each, a JSON file with what ffmpeg reads from it. The tests compare the description, the MD5 of the native samples, reading through a file against memory, and what follows after a seek. `tests/suite/hostile.rs` cuts and corrupts every sample and watches the largest single allocation and the time.
+
+`tests/suite/flac_damage.rs` damages every frame in turn and expects all others to stay as they are. `tests/suite/mpeg_damage.rs` cuts, joins and damages MPEG audio. Lossy samples have the sound that ffmpeg decodes next to them, as FLAC with 16 bits, and have to reach 55 dB. `scripts/compare_decoding.py` compares larger files, such as conformance streams, with ffmpeg and the MD5 inside of FLAC files.
+
+`just corpus` generates hundreds of files with ffmpeg into `tmp/corpus/` (`scripts/large_corpus.py` lists the formats and their settings), compares what aldio and ffmpeg decode and writes [results/FORMATS.md](results/FORMATS.md). `just damage` damages one file of every format, measures who finds it and what a repair gives back, and writes [results/DAMAGE.md](results/DAMAGE.md). Both skip formats that aldio does not read yet and take a part of a name to run only some.
+
+`just benchmark` (`scripts/benchmark.py`) makes one long file of every codec, decodes them with aldio and Symphonia in `bench/` and writes [results/SPEED.md](results/SPEED.md). Nothing else should run at that time.
+
+`just fuzz <target>` runs a target of `fuzz/`: `read` (demuxer, seeking, `AudioReader`), `decode` (packets of any content), `check`, `repair` and `tags`. The seeds are made from the samples by `fuzz/examples/seeds.rs`; `fuzz/src/lib.rs` lists the codecs for `decode`.
+
+`scripts/check_features.sh` (`just features`) runs clippy for each feature alone.

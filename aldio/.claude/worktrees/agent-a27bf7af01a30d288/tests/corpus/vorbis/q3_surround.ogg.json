@@ -1,0 +1,9 @@
+{
+  "container": "ogg",
+  "codec": "vorbis",
+  "sample_rate": 48000,
+  "channels": 6,
+  "format": "f32",
+  "samples": 4800,
+  "problems": 0
+}

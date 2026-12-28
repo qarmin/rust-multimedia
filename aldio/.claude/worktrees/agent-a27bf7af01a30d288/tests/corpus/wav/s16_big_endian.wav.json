@@ -1,0 +1,10 @@
+{
+  "container": "wav",
+  "codec": "pcm_s16be",
+  "sample_rate": 16000,
+  "channels": 2,
+  "format": "s16",
+  "samples": 3200,
+  "md5": "cfeadbc08aab9c0ee682aa27731345f6",
+  "problems": 0
+}

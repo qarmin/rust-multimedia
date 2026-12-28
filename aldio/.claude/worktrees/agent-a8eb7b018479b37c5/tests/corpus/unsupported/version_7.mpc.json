@@ -1,0 +1,7 @@
+{
+  "container": "mpc",
+  "codec": "musepack7",
+  "sample_rate": 44100,
+  "channels": 2,
+  "problems": 0
+}

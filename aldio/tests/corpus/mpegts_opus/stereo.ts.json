@@ -1,0 +1,9 @@
+{
+  "container": "mpegts",
+  "codec": "opus",
+  "sample_rate": 48000,
+  "channels": 2,
+  "format": "f32",
+  "samples": 20160,
+  "problems": 0
+}

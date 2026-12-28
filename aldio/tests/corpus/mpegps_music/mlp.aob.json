@@ -1,0 +1,10 @@
+{
+  "container": "mpegps",
+  "codec": "mlp",
+  "sample_rate": 96000,
+  "channels": 6,
+  "format": "s24",
+  "samples": 4800,
+  "md5": "18db51ee44eeaa1aee74eb545bcef160",
+  "problems": 0
+}

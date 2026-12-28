@@ -1,0 +1,10 @@
+{
+  "container": "flv",
+  "codec": "adpcm_swf",
+  "sample_rate": 11025,
+  "channels": 1,
+  "format": "s16",
+  "samples": 12288,
+  "md5": "810e50092b986cec9d82ebd5ee975b32",
+  "problems": 0
+}

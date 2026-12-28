@@ -1,0 +1,10 @@
+{
+  "container": "ogg",
+  "codec": "flac",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "s24",
+  "samples": 3200,
+  "md5": "65837fc9568043b3cb7a8e98b14dd25a",
+  "problems": 0
+}

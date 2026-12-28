@@ -1,0 +1,7 @@
+{
+  "container": "mpegts",
+  "codec": "dts",
+  "sample_rate": 48000,
+  "channels": 2,
+  "problems": 0
+}

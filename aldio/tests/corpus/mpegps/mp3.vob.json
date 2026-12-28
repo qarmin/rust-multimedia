@@ -1,0 +1,9 @@
+{
+  "container": "mpegps",
+  "codec": "mp3",
+  "sample_rate": 44100,
+  "channels": 1,
+  "format": "f32",
+  "samples": 10368,
+  "problems": 0
+}

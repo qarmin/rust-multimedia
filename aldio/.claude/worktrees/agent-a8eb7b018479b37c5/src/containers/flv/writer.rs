@@ -1,0 +1,179 @@
+//! Writes tags of FLV and corrects the numbers about the whole file that its notes hold.
+
+use super::{
+    Role, TagPlace, is_start,
+    tag::{FILE_SIGNATURE, HEADER_BYTES, SIZE_BYTES, Sound, TAG_HEADER_BYTES},
+};
+use crate::{error::Result, input::Input, output::Output};
+
+const NOTES: u8 = 18;
+const SOUND: u8 = 8;
+/// Longer notes are copied as they are.
+const MOST_NOTES_BYTES: usize = 1 << 20;
+/// Of a number in the notes, in front of its 8 bytes.
+const IS_NUMBER: u8 = 0;
+const IS_LIST: u8 = 10;
+const NUMBER_BYTES: usize = 8;
+
+/// The numbers in the notes of the new file.
+#[derive(Default)]
+struct Notes {
+    /// Place and old value.
+    duration: Option<(u64, f64)>,
+    size: Option<u64>,
+    /// Times in milliseconds of pictures to which players jump, with the places of the numbers that tell where these are in the file.
+    jumps: Vec<(i32, u64)>,
+}
+
+pub(crate) struct FlvWriter<'w> {
+    pub(crate) out: Output<'w>,
+    sound: Sound,
+    notes: Notes,
+    /// Times and places of the pictures, as long as somebody needs them.
+    pictures: Vec<(i32, u64)>,
+}
+
+impl<'w> FlvWriter<'w> {
+    /// Copies the header of the old file or makes a new one.
+    pub(crate) fn start(mut out: Output<'w>, input: &mut Input<'_>, start: u64, sound_byte: u8) -> Result<Self> {
+        const HAS_SOUND: u8 = 4;
+        let header = input.up_to(start, HEADER_BYTES)?;
+        if is_start(header) {
+            out.write(header)?;
+        } else {
+            out.write(FILE_SIGNATURE)?;
+            out.write(&[HAS_SOUND])?;
+            out.write(&(HEADER_BYTES as u32).to_be_bytes())?;
+        }
+        out.write(&[0; SIZE_BYTES])?;
+        Ok(Self {
+            out,
+            sound: Sound::new(sound_byte),
+            notes: Notes::default(),
+            pictures: Vec::new(),
+        })
+    }
+
+    fn write_size(&mut self, bytes: u32) -> Result<()> {
+        self.out.write(&(TAG_HEADER_BYTES as u32 + bytes).to_be_bytes())
+    }
+
+    fn write_sound(&mut self, time: i32, parts: [&[u8]; 2]) -> Result<()> {
+        let bytes = parts.iter().map(|part| part.len()).sum::<usize>() as u32;
+        self.out.write(&header(SOUND, bytes, time))?;
+        for part in parts {
+            self.out.write(part)?;
+        }
+        self.write_size(bytes)
+    }
+
+    /// Writes a new packet.
+    pub(crate) fn add_packet(&mut self, time: i32, packet: &[u8]) -> Result<()> {
+        const IS_PACKET: u8 = 1;
+        let start = [self.sound.byte, IS_PACKET];
+        let start = start.get(..self.sound.header_bytes()).unwrap_or(&start);
+        self.write_sound(time, [start, packet])
+    }
+
+    /// Writes the description of AAC.
+    pub(crate) fn add_config(&mut self, config: &[u8]) -> Result<()> {
+        const IS_CONFIG: u8 = 0;
+        self.write_sound(0, [&[self.sound.byte, IS_CONFIG], config])
+    }
+
+    /// Copies a tag, which gets another time.
+    pub(crate) fn copy(&mut self, input: &mut Input<'_>, tag: TagPlace, time: i32) -> Result<()> {
+        let place = self.out.position()?;
+        if tag.role == Role::Picture && !self.notes.jumps.is_empty() {
+            self.pictures.push((time, place));
+        }
+        let body = tag.offset + TAG_HEADER_BYTES as u64;
+        let kind = if tag.role == Role::Packet {
+            SOUND
+        } else {
+            input.up_to(tag.offset, 1)?.first().copied().unwrap_or(SOUND)
+        };
+        self.out.write(&header(kind, tag.bytes, time))?;
+        if kind == NOTES && tag.bytes as usize <= MOST_NOTES_BYTES {
+            let notes = input.exactly(body, tag.bytes as usize, "the notes of FLV")?;
+            self.notes.find(notes, place + TAG_HEADER_BYTES as u64);
+        }
+        self.out.copy(input, body..tag.end())?;
+        self.write_size(tag.bytes)
+    }
+
+    /// `end` is that of the sound in seconds, when the old length does not hold any more.
+    pub(crate) fn finish(&mut self, end: Option<f64>) -> Result<()> {
+        let size = self.out.position()?;
+        if let Some(place) = self.notes.size {
+            self.out.overwrite(place, &(size as f64).to_be_bytes())?;
+        }
+        if let (Some((place, _)), Some(end)) = (self.notes.duration, end) {
+            self.out.overwrite(place, &end.to_be_bytes())?;
+        }
+        self.pictures.sort_by_key(|&(time, _)| time);
+        for (time, place) in std::mem::take(&mut self.notes.jumps) {
+            let index = self.pictures.partition_point(|&(other, _)| other < time);
+            if let Some(&(_, new)) = self.pictures.get(index) {
+                self.out.overwrite(place, &(new as f64).to_be_bytes())?;
+            }
+        }
+        self.out.flush()
+    }
+
+    /// The length that the old file told, in seconds.
+    pub(crate) fn told_duration(&self) -> Option<f64> {
+        self.notes.duration.map(|(_, duration)| duration)
+    }
+}
+
+fn header(kind: u8, bytes: u32, time: i32) -> [u8; TAG_HEADER_BYTES] {
+    let [_, s2, s1, s0] = bytes.to_be_bytes();
+    let [t3, t2, t1, t0] = time.to_be_bytes();
+    [kind, s2, s1, s0, t2, t1, t0, t3, 0, 0, 0]
+}
+
+/// Behind the name of an entry of the notes.
+fn value_of<'a>(notes: &'a [u8], name: &str) -> Option<(usize, &'a [u8])> {
+    let named = [&(name.len() as u16).to_be_bytes(), name.as_bytes()].concat();
+    let place = notes.windows(named.len()).position(|bytes| bytes == named)? + named.len();
+    Some((place, notes.get(place..)?))
+}
+
+fn number(value: &[u8]) -> Option<f64> {
+    let (&kind, number) = value.split_first()?;
+    (kind == IS_NUMBER).then_some(f64::from_be_bytes(*number.first_chunk::<NUMBER_BYTES>()?))
+}
+
+/// The numbers of a list with their places in the notes.
+fn list<'a>(notes: &'a [u8], name: &str) -> Option<impl Iterator<Item = (usize, f64)> + use<'a>> {
+    let (place, value) = value_of(notes, name)?;
+    let [IS_LIST, rest @ ..] = value else {
+        return None;
+    };
+    let (count, values) = rest.split_first_chunk()?;
+    let first = place + 1 + count.len() + 1;
+    let values = values.as_chunks::<{ 1 + NUMBER_BYTES }>().0.iter().enumerate();
+    let values = values.take(u32::from_be_bytes(*count) as usize);
+    Some(values.map_while(move |(index, value)| Some((first + index * (1 + NUMBER_BYTES), number(value)?))))
+}
+
+impl Notes {
+    /// `start` is the place of the notes in the new file.
+    fn find(&mut self, notes: &[u8], start: u64) {
+        let single = |name| {
+            let (place, value) = value_of(notes, name)?;
+            Some((start + place as u64 + 1, number(value)?))
+        };
+        self.duration = self.duration.or_else(|| single("duration"));
+        self.size = self.size.or_else(|| single("filesize").map(|(place, _)| place));
+        if self.jumps.is_empty()
+            && let (Some(places), Some(times)) = (list(notes, "filepositions"), list(notes, "times"))
+        {
+            let jumps = places.zip(times);
+            self.jumps = jumps
+                .map(|((place, _), (_, seconds))| ((seconds * 1000.0).round() as i32, start + place as u64))
+                .collect();
+        }
+    }
+}

@@ -1,0 +1,10 @@
+{
+  "container": "w64",
+  "codec": "pcm_s24le",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "s24",
+  "samples": 1600,
+  "md5": "0e0fc72960227cc4afbf2b8c18a44c1a",
+  "problems": 0
+}

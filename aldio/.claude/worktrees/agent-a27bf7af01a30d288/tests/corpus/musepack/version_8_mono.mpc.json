@@ -1,0 +1,9 @@
+{
+  "container": "mpc",
+  "codec": "musepack8",
+  "sample_rate": 32000,
+  "channels": 1,
+  "format": "f32",
+  "samples": 9235,
+  "problems": 0
+}

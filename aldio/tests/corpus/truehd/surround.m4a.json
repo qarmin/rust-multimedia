@@ -1,0 +1,10 @@
+{
+  "container": "mp4",
+  "codec": "truehd",
+  "sample_rate": 48000,
+  "channels": 6,
+  "format": "s24",
+  "samples": 3840,
+  "md5": "aec8021348818f4e4dd585e93be4f465",
+  "problems": 0
+}

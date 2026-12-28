@@ -1,0 +1,10 @@
+{
+  "container": "gsm",
+  "codec": "gsm",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 3840,
+  "md5": "02a9ce9d01775e2aecadd9e44ffb4be4",
+  "problems": 1
+}

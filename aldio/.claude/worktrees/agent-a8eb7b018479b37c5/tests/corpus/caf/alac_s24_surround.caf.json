@@ -1,0 +1,10 @@
+{
+  "container": "caf",
+  "codec": "alac",
+  "sample_rate": 48000,
+  "channels": 6,
+  "format": "s24",
+  "samples": 2400,
+  "md5": "6333c9d48179798bb5849e8b3652f7b4",
+  "problems": 0
+}

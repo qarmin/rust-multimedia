@@ -1,0 +1,10 @@
+{
+  "container": "wav",
+  "codec": "pcm_f32le",
+  "sample_rate": 44100,
+  "channels": 2,
+  "format": "f32",
+  "samples": 4410,
+  "md5": "443cde90d0b9e970cf2f557655fccba4",
+  "problems": 0
+}

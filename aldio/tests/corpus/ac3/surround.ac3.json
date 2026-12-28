@@ -1,0 +1,9 @@
+{
+  "container": "ac3",
+  "codec": "ac3",
+  "sample_rate": 48000,
+  "channels": 6,
+  "format": "f32",
+  "samples": 7680,
+  "problems": 0
+}

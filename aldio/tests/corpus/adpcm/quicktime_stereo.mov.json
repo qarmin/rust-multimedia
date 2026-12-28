@@ -1,0 +1,10 @@
+{
+  "container": "mp4",
+  "codec": "adpcm_ima_qt",
+  "sample_rate": 16000,
+  "channels": 2,
+  "format": "s16",
+  "samples": 3200,
+  "md5": "736a2f817f0028dd7ba15326287eb614",
+  "problems": 0
+}

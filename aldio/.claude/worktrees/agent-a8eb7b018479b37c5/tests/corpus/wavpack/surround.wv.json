@@ -1,0 +1,10 @@
+{
+  "container": "wv",
+  "codec": "wavpack",
+  "sample_rate": 37800,
+  "channels": 6,
+  "format": "s32",
+  "samples": 756,
+  "md5": "b252341c90cf51f4f447d55e31bba217",
+  "problems": 0
+}

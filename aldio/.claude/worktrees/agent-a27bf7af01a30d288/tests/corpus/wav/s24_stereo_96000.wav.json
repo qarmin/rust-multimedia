@@ -1,0 +1,10 @@
+{
+  "container": "wav",
+  "codec": "pcm_s24le",
+  "sample_rate": 96000,
+  "channels": 2,
+  "format": "s24",
+  "samples": 9600,
+  "md5": "edbc3a1684fc9e281b5bdac18de8aab1",
+  "problems": 0
+}

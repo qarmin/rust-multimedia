@@ -1,0 +1,6 @@
+# Same as `rust-version` in Cargo.toml, see docs/DECISIONS.md.
+msrv = "1.94"
+allow-indexing-slicing-in-tests = true
+allow-unwrap-in-tests = true
+avoid-breaking-exported-api = false
+doc-valid-idents = ["ID3v1", "ID3v2", "APEv1", "APEv2", "QuickTime", "AcoustID", "TrueHD", ".."]

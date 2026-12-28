@@ -1,0 +1,10 @@
+{
+  "container": "flac",
+  "codec": "flac",
+  "sample_rate": 16000,
+  "channels": 2,
+  "format": "s32",
+  "samples": 3200,
+  "md5": "dd5a3aa4a228f0a020a3431e3923da0b",
+  "problems": 0
+}

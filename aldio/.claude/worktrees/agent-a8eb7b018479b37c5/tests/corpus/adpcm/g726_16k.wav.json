@@ -1,0 +1,10 @@
+{
+  "container": "wav",
+  "codec": "adpcm_g726",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 1600,
+  "md5": "4cb7c140060154624b2124eadce0db96",
+  "problems": 0
+}

@@ -1,0 +1,288 @@
+set export
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# Replace with the actual binary name (defaults: project name).
+BIN_NAME := "aldio"
+
+# Long recipes run through it, so their duration lands in tmp/logs/timings.tsv.
+timed := justfile_directory() / "scripts/timed.sh"
+
+default:
+    @just --list
+
+## fix
+# `fix` formats and autofixes, the last step before a commit. `fix-noformat` is for the edit loop: no formatter, so lines already read stay where they are and the build cache survives. `lint` only checks, exactly like CI.
+
+# nightly fmt + clippy --fix + nightly fmt + stable fmt
+[group('fix')]
+fix:
+    "{{ timed }}" fix "{{ just_executable() }}" _fix
+
+# clippy --fix without any formatter
+[group('fix')]
+fix-noformat:
+    cargo clippy --workspace --fix --allow-dirty --allow-staged --all-features --all-targets
+
+# stable fmt check + clippy with warnings as errors, changes nothing
+[group('fix')]
+lint:
+    "{{ timed }}" lint "{{ just_executable() }}" _lint
+
+[private]
+_fix:
+    uv run ruff format
+    uv run ruff check --fix
+    cargo +nightly fmt --all
+    cargo clippy --workspace --fix --allow-dirty --allow-staged --all-features --all-targets
+    cargo +nightly fmt --all
+    # Stable has the last word; it warns about the nightly-only options of .rustfmt.toml, harmless noise.
+    cargo fmt --all 2>/dev/null
+
+[private]
+_lint:
+    uv run ruff format --check
+    uv run ruff check
+    uv run pyrefly check
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+## run
+# run/runr = debug/release, forwarding any extra args to the binary. Workspace with several binaries: duplicate this pair per binary (cargo run -p <crate> --bin <bin>). Pure library with no binary: point these at `--example NAME` instead of `--bin {{BIN_NAME}}`.
+
+# debug
+[group('run')]
+run *args:
+    cargo run -p aldio-cli --bin {{ BIN_NAME }} {{ args }}
+
+# release
+[group('run')]
+runr *args:
+    cargo run --release -p aldio-cli --bin {{ BIN_NAME }} {{ args }}
+
+# AddressSanitizer on nightly (needs: nightly + rust-src + llvm-tools-preview, see `doctor`)
+[group('run')]
+runs *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUST_BACKTRACE=1
+    ASAN_SYMBOLIZER_PATH="$(command -v llvm-symbolizer)"
+    export ASAN_SYMBOLIZER_PATH
+    export ASAN_OPTIONS="symbolize=1:detect_leaks=0"
+    RUSTFLAGS="-Zsanitizer=address" cargo +nightly run --target x86_64-unknown-linux-gnu -p aldio-cli --bin {{ BIN_NAME }} {{ args }}
+
+## release
+# Cross-compiled, distributable binaries: a portable old-glibc Linux build (via cargo-zigbuild) plus a Windows build (via mingw-w64). Needs cargo-zigbuild, the two rustup targets and mingw-w64 - see `doctor`/`setup`. Workspace with several binaries: duplicate the two `cp` lines per binary.
+
+[group('release')]
+binaries:
+    "{{ timed }}" binaries "{{ just_executable() }}" _binaries
+
+[private]
+_binaries:
+    rm -rf binaries
+    mkdir binaries
+    cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28 -p aldio-cli --bin {{ BIN_NAME }}
+    cp target/x86_64-unknown-linux-gnu/release/{{ BIN_NAME }} binaries/linux_{{ BIN_NAME }}
+    cargo build --release --target x86_64-pc-windows-gnu -p aldio-cli --bin {{ BIN_NAME }}
+    cp target/x86_64-pc-windows-gnu/release/{{ BIN_NAME }}.exe binaries/windows_{{ BIN_NAME }}.exe
+
+## test
+
+[group('test')]
+test *args:
+    "{{ timed }}" test cargo test --workspace --all-features --all-targets {{ args }}
+
+# writes tests/corpus with ffmpeg; arguments select samples by a part of their name
+[group('test')]
+samples *args:
+    uv run scripts/make_samples.py {{ args }}
+
+# compares the native samples of lossless files or directories with ffmpeg
+[group('test')]
+compare *args:
+    uv run scripts/compare_decoding.py {{ args }}
+
+# decodes a large generated corpus with aldio and ffmpeg, writes docs/results/FORMATS.md; arguments select formats
+[group('test')]
+corpus *args:
+    "{{ timed }}" corpus uv run scripts/measure_formats.py {{ args }}
+
+# damages files of the large corpus, measures check and repair, writes docs/results/DAMAGE.md; arguments select formats
+[group('test')]
+damage *args:
+    "{{ timed }}" damage uv run scripts/measure_damage.py {{ args }}
+
+# compares fingerprints of the same and of different sound next to rusty-chromaprint, writes docs/results/SIMILAR.md; music in tmp/similar/originals takes part
+[group('test')]
+similar:
+    "{{ timed }}" similar uv run scripts/measure_similar.py
+
+# decodes long files of every codec with aldio and Symphonia, writes docs/results/SPEED.md; nothing else should run meanwhile
+[group('test')]
+benchmark:
+    "{{ timed }}" benchmark uv run scripts/benchmark.py
+
+# makes files of 800 MB and more in tmp/cancel (up to 10 GB at a time), measures how fast every operation on them stops, writes docs/results/CANCEL.md; arguments select files
+[group('test')]
+cancel *args:
+    "{{ timed }}" cancel uv run scripts/measure_cancel.py {{ args }}
+
+# fuzzes a target of fuzz/ (read, stream, decode, check, repair, cut, tags) for a time in seconds; needs cargo-fuzz
+[group('test')]
+fuzz target seconds="60":
+    cargo run -q --manifest-path fuzz/Cargo.toml --example seeds
+    cargo +nightly fuzz run {{ target }} -- -max_total_time={{ seconds }} -rss_limit_mb=2048 -timeout=20
+
+# clippy for each feature alone, for combinations that share code and for a target without `std`
+[group('test')]
+features:
+    "{{ timed }}" features scripts/check_features.sh
+
+## install
+# Installs every binary of the project onto PATH (~/.cargo/bin) via `cargo install`. Only for projects that have binaries - delete the recipe for a pure library. A workspace gets one `cargo install --locked --path <member>` line per crate with a `[[bin]]`/`src/main.rs` (`--path .` fails on a virtual workspace root), and library-only members get none.
+
+[group('install')]
+install *args:
+    cargo install --locked --path cli {{ args }}
+
+# Bumps only incompatible (major) version requirements in Cargo.toml, compatible ones are left to `cargo update` (needs cargo-edit, see `doctor`)
+[group('install')]
+upgrade:
+    cargo upgrade --compatible ignore --incompatible allow
+    cargo update
+
+## profiling
+# perf permissions (one-time): echo '-1' | sudo tee /proc/sys/kernel/perf_event_paranoid
+# Or permanently: echo "kernel.perf_event_paranoid = -1" | sudo tee /etc/sysctl.d/99-perf.conf && sudo sysctl --system
+
+# just samply
+[group('profiling')]
+samply *args:
+    cargo build -p aldio-cli --bin {{ BIN_NAME }} --profile rdebug
+    samply record target/rdebug/{{ BIN_NAME }} {{ args }}
+
+# just heaptrack; heaptrack_gui "$(ls -t heaptrack.* 2>/dev/null | head -n1)"
+[group('profiling')]
+heaptrack *args:
+    cargo build --profile rdebug -p aldio-cli --bin {{ BIN_NAME }}
+    heaptrack target/rdebug/{{ BIN_NAME }} {{ args }}
+
+# just hotspot; hotspot tmp/perf.data
+[group('profiling')]
+hotspot *args:
+    mkdir -p tmp
+    cargo build -p aldio-cli --bin {{ BIN_NAME }} --profile rdebug
+    perf record -o tmp/perf.data --call-graph dwarf,8192 --aio -z --sample-cpu target/rdebug/{{ BIN_NAME }} {{ args }}
+    hotspot tmp/perf.data
+
+## setup
+# doctor = read-only check that what the rest of this justfile needs is actually installed; exits non-zero if something required is missing. Add project-specific checks directly in this recipe when needed - e.g. a pinned nightly date, a minimum tool version, a system library the project links against (pkg-config --exists foo). Never call sudo here: print the one-line install command instead and let the human decide whether to run it.
+# setup = installs whatever `doctor` flags as missing, but only Rust-toolchain-level and cargo-installable things. System packages still go through the printed command, not here.
+# sync = non-Rust dependency sync only (npm ci, a Python venv, a frontend asset build, ...). Most pure-Rust projects don't need this at all - leave the body empty or delete the recipe.
+
+# read-only health check
+[group('setup')]
+doctor:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    fail=0
+    # Shows the version (first line of the tool's output), not just OK/MISSING: "present" can still mean too old to work.
+    check() {
+        local name="$1"; shift
+        local out
+        if out="$("$@" 2>&1)"; then
+            printf "  [OK]      %-32s %s\n" "${name}" "$(head -n1 <<<"${out}")"
+        else
+            printf "  [MISSING] %s\n" "${name}"
+            fail=$((fail + 1))
+        fi
+    }
+    info() {
+        local name="$1"; shift
+        local out
+        if out="$("$@" 2>&1)"; then
+            printf "  [OK]      %-32s %s\n" "${name}" "$(head -n1 <<<"${out}")"
+        else
+            printf "  [-]       %s (optional)\n" "${name}"
+        fi
+    }
+
+    echo "Rust toolchain:"
+    check "rustc"              rustc --version
+    check "cargo"              cargo --version
+    check "nightly toolchain"  rustup run nightly rustc --version
+    check "rustfmt (nightly)"  rustup run nightly cargo fmt --version
+    check "clippy"             cargo clippy --version
+    check "cargo-edit (cargo upgrade)" cargo upgrade --version
+
+    echo ""
+    echo "Optional tools (needed only by specific recipes):"
+    info "cargo-fuzz (for 'just fuzz')"     cargo-fuzz --version
+    info "samply"                          samply --version
+    info "heaptrack"                       heaptrack --version
+    info "perf"                            perf --version
+    info "llvm-symbolizer (for 'just runs')" bash -c "command -v llvm-symbolizer"
+    info "nightly: rust-src (for 'just runs')" bash -c "rustup component list --toolchain nightly --installed | grep -q rust-src"
+    info "nightly: llvm-tools-preview (for 'just runs')" bash -c "rustup component list --toolchain nightly --installed | grep -q llvm-tools"
+
+    echo ""
+    info "target thumbv7em-none-eabihf (for 'just features')" bash -c "rustup target list --installed | grep -q thumbv7em-none-eabihf"
+    info "target wasm32-unknown-unknown (for 'just features')" bash -c "rustup target list --installed | grep -q wasm32-unknown-unknown"
+
+    echo ""
+    echo "Cross-compilation (for 'just binaries'):"
+    info "cargo-zigbuild"                       cargo-zigbuild --version
+    info "zig"                                  zig version
+    info "target x86_64-unknown-linux-gnu"      bash -c "rustup target list --installed | grep -q x86_64-unknown-linux-gnu"
+    info "target x86_64-pc-windows-gnu"         bash -c "rustup target list --installed | grep -q x86_64-pc-windows-gnu"
+    info "mingw-w64 (x86_64-w64-mingw32-gcc)"   bash -c "command -v x86_64-w64-mingw32-gcc"
+
+    echo ""
+    if ((fail == 0)); then
+        echo "All good."
+    else
+        echo "${fail} required tools are missing - run 'just setup' to install them."
+        exit 1
+    fi
+
+# installs whatever `doctor` flagged as missing
+[group('setup')]
+setup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Installs nightly only when missing - updating it is `rustup update`'s job, not setup's.
+    rustup toolchain list | grep -q '^nightly' || rustup toolchain install nightly --profile minimal
+    rustup component add rustfmt rust-src llvm-tools-preview --toolchain nightly
+    rustup component add clippy
+    command -v cargo-upgrade >/dev/null 2>&1 || cargo install cargo-edit --locked
+
+    command -v cargo-fuzz >/dev/null 2>&1 || cargo install cargo-fuzz --locked
+
+    rustup target add x86_64-unknown-linux-gnu
+    rustup target add x86_64-pc-windows-gnu
+    rustup target add thumbv7em-none-eabihf
+    rustup target add wasm32-unknown-unknown
+    command -v cargo-zigbuild >/dev/null 2>&1 || cargo install cargo-zigbuild --locked
+
+    # No sudo needed: unpacks straight into ~/.cargo, which is already on PATH. Pinned to x86_64-linux - bump the version or adjust the tarball name for other platforms.
+    if ! command -v zig >/dev/null 2>&1; then
+        zig_version="0.16.0"
+        zig_home="${HOME}/.cargo/zig-x86_64-linux-${zig_version}"
+        mkdir -p "${HOME}/.cargo/bin"
+        if [[ ! -x "${zig_home}/zig" ]]; then
+            curl -fsSL "https://ziglang.org/download/${zig_version}/zig-x86_64-linux-${zig_version}.tar.xz" \
+                | tar -C "${HOME}/.cargo" -xJf -
+        fi
+        ln -sf "${zig_home}/zig" "${HOME}/.cargo/bin/zig"
+    fi
+
+    if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+        echo "mingw-w64 not found - install it: sudo apt install gcc-mingw-w64-x86-64"
+    fi
+
+    echo "Done - run 'just doctor' to verify."
+
+# non-Rust dependency sync (npm/python/...), mostly empty for a pure-Rust project
+[group('setup')]
+sync:
+    # cd frontend && npm ci && npm run build

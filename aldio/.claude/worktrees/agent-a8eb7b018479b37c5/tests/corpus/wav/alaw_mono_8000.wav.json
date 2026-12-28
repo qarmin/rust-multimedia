@@ -1,0 +1,10 @@
+{
+  "container": "wav",
+  "codec": "pcm_alaw",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 1600,
+  "md5": "e32ea9745e1ea4aea48a0906699f3dd0",
+  "problems": 0
+}

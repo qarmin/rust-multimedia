@@ -1,0 +1,9 @@
+{
+  "container": "ogg",
+  "codec": "speex",
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "f32",
+  "samples": 15857,
+  "problems": 0
+}

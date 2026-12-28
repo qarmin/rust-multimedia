@@ -1,0 +1,10 @@
+{
+  "container": "wav",
+  "codec": "adpcm_yamaha",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 2048,
+  "md5": "70d20a66ee8cb278ae6e7cc8848ae022",
+  "problems": 0
+}

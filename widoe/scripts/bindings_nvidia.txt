@@ -1,0 +1,65 @@
+#!//! Structures and constants of the Video Codec SDK 13.0 of NVIDIA as in nv-codec-headers n13.0.19.0
+#!//! (<https://github.com/FFmpeg/nv-codec-headers>), whose headers are under the MIT licence of NVIDIA, see
+#!//! `LICENSE_THIRD_PARTY`. Written by `scripts/extract_bindings.py`, do not edit.
+# What src/hw/nvidia/ffi.rs holds. The input is the output of bindgen for dynlink_cuda.h, dynlink_nvcuvid.h and nvEncodeAPI.h.
+name CUDA_MEMCPY2D_st CUDA_MEMCPY2D
+name _CUVIDDECODECREATEINFO__bindgen_ty_1 CUVIDRECT
+name _CUVIDDECODECREATEINFO__bindgen_ty_2 CUVIDTARGETRECT
+name _CUVIDPICPARAMS__bindgen_ty_1 CUVIDCODECPARAMS
+union _CUVIDPICPARAMS__bindgen_ty_1 h264 hevc vp9
+struct CUDA_MEMCPY2D_st
+struct _CUVIDDECODECAPS
+struct _CUVIDDECODECREATEINFO
+struct _CUVIDPICPARAMS
+struct _CUVIDPROCPARAMS
+struct _CUVIDGETDECODESTATUS
+const CUDA_SUCCESS
+const CU_MEMORYTYPE_HOST
+const CU_MEMORYTYPE_DEVICE
+const cudaVideoCodec_H264
+const cudaVideoCodec_HEVC
+const cudaVideoCodec_VP9
+const cudaVideoChromaFormat_420
+const cudaVideoSurfaceFormat_NV12
+const cudaVideoSurfaceFormat_P016
+const cudaVideoCreate_PreferCUVID
+const cudaVideoDeinterlaceMode_Weave
+const cuvidDecodeStatus_Error
+const cuvidDecodeStatus_Error_Concealed
+union _NV_ENC_CODEC_CONFIG h264Config hevcConfig av1Config
+struct _GUID
+struct _NV_ENC_CAPS_PARAM
+struct _NV_ENC_CREATE_INPUT_BUFFER
+struct _NV_ENC_CREATE_BITSTREAM_BUFFER
+struct _NV_ENC_INITIALIZE_PARAMS
+struct _NV_ENC_RECONFIGURE_PARAMS
+struct _NV_ENC_PRESET_CONFIG
+struct _NV_ENC_PIC_PARAMS
+struct _NV_ENC_LOCK_BITSTREAM
+struct _NV_ENC_LOCK_INPUT_BUFFER
+struct _NV_ENC_SEQUENCE_PARAM_PAYLOAD
+struct _NV_ENC_OPEN_ENCODE_SESSIONEX_PARAMS
+struct _NV_ENCODE_API_FUNCTION_LIST
+const NVENCAPI_MAJOR_VERSION
+const NVENCAPI_MINOR_VERSION
+const NVENC_INFINITE_GOPLENGTH
+const NV_ENC_SUCCESS
+const NV_ENC_CAPS_WIDTH_MIN
+const NV_ENC_CAPS_WIDTH_MAX
+const NV_ENC_CAPS_HEIGHT_MIN
+const NV_ENC_CAPS_HEIGHT_MAX
+const NV_ENC_CAPS_SUPPORT_10BIT_ENCODE
+const NV_ENC_DEVICE_TYPE_CUDA
+const NV_ENC_TUNING_INFO_HIGH_QUALITY
+const NV_ENC_PARAMS_RC_CONSTQP
+const NV_ENC_MULTI_PASS_DISABLED
+const NV_ENC_PARAMS_FRAME_FIELD_MODE_FRAME
+const NV_ENC_SPLIT_DISABLE_MODE
+const NV_ENC_BUFFER_FORMAT_NV12
+const NV_ENC_BUFFER_FORMAT_YUV420_10BIT
+const NV_ENC_PIC_STRUCT_FRAME
+const NV_ENC_PIC_FLAG_FORCEIDR
+const NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED
+const NV_ENC_TEMPORAL_FILTER_LEVEL_0
+const NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC
+const NV_ENC_PIC_FLAG_EOS

@@ -1,0 +1,10 @@
+{
+  "container": "aiff",
+  "codec": "pcm_s32be",
+  "sample_rate": 44100,
+  "channels": 1,
+  "format": "s32",
+  "samples": 8820,
+  "md5": "3445f3044047436623f6fcdd4756df65",
+  "problems": 0
+}

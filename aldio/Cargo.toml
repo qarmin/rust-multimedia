@@ -1,0 +1,270 @@
+[package]
+name = "aldio"
+description = "Pure-Rust audio demuxing, decoding, integrity checking, repair, tags, hashes and similarity search in one crate: every container and codec behind its own feature, no C/C++ dependencies"
+readme = "README.md"
+keywords = ["audio", "decoder", "flac", "mp3", "tags"]
+categories = ["multimedia::audio"]
+version = "0.1.0"
+edition = "2024"
+license = "MIT AND BSD-3-Clause" # BSD only for tables of some codecs, see LICENSE_THIRD_PARTY
+authors = ["Rafał Mikrut <mikrutrafal@protonmail.com>"]
+repository = "https://github.com/qarmin/aldio"
+rust-version = "1.94"
+exclude = ["/tmp", "/scripts", "/fuzz", "/bench", "/cli", "/.gitattributes", "/justfile", "/tests", "/pyproject.toml", "/uv.lock"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std", "containers", "codecs", "check", "repair", "cut", "tags", "hash", "fingerprint", "analyze", "mmap", "simd"]
+
+# files, paths and threads, and what needs them: `repair`, `cut`, `tags` and `mmap`; without it everything else works on bytes in memory or an own `Source`
+std = ["memchr?/std", "crc32fast?/std", "serde?/std"]
+# what stands in for `std` in a build without it: mathematics and tables computed when needed; one of the two has to be chosen
+alloc = ["dep:libm", "dep:once_cell", "once_cell/alloc", "serde?/alloc"]
+
+# `MappedFile`, a source that maps a file into memory; `FileSource` needs no feature
+mmap = ["std", "dep:memmap2"]
+# inner loops also in a build for AVX2, chosen while running; the results are the same
+simd = []
+# results (what a file is, tags, verdicts, analysis, fingerprints, hashes) can be stored and read again with serde
+serde = ["dep:serde"]
+
+# --- groups ---
+containers = ["wav", "aiff", "adx", "au", "gsm", "dsd", "flac", "mp3", "aac", "ac3", "dts", "ogg", "mp4", "caf", "matroska", "flv", "mpegts", "mpegps", "avi", "wavpack", "tta", "ape", "sbc", "truehd", "musepack", "asf"]
+codecs = ["pcm", "adpcm", "dsd", "gsm", "nellymoser", "flac", "mp3", "aac", "ac3", "alac", "vorbis", "opus", "wavpack", "ape", "sbc", "speex", "truehd", "musepack"]
+
+# --- containers (demuxers, writers) ---
+# RIFF WAVE, also big endian (RIFX) and long (RF64), and Sony Wave64
+wav = ["dep:memchr"]
+# AIFF and AIFF-C
+aiff = ["dep:memchr"]
+# CRI ADX, sound of games; its codec needs the feature `adpcm`
+adx = ["dep:memchr"]
+# AU, the files of Sun and NeXT; ADPCM inside of them needs the feature `adpcm`
+au = []
+# DSD, samples of one bit, together with its files DSF and DSDIFF (`.dff`); DST, its compressed form, is not read
+dsd = []
+# native FLAC files together with the codec
+flac = ["dep:memchr"]
+# MPEG audio, layers I to III, together with its files
+mp3 = ["dep:memchr"]
+# AAC-LC and Main, HE-AAC, together with its files of the form ADTS
+aac = ["dep:memchr"]
+# AC-3 and E-AC-3, together with files of nothing but their frames
+ac3 = ["dep:memchr"]
+# SBC, the codec of Bluetooth, as files of nothing but its frames
+sbc = ["dep:memchr"]
+# Dolby TrueHD and MLP, together with files of nothing but their units; the noise that streams with more than two channels may ask for is left out
+truehd = ["dep:memchr"]
+# DTS and DTS-HD with a core, together with files of nothing but their frames: length, tags, hashes and structure; there is no decoder
+dts = ["dep:memchr"]
+# Ogg; FLAC inside of it needs the feature `flac`, Vorbis the feature `vorbis`, Opus `opus` and Speex `speex`
+ogg = ["dep:memchr"]
+
+# MP4, M4A and QuickTime; the codecs inside of it need their own features
+mp4 = ["dep:memchr"]
+# Core Audio Format; the codecs inside of it need their own features
+caf = ["dep:memchr"]
+# Matroska and WebM; the codecs inside of it need their own features, codecs with a description of WAV also `wav`
+matroska = ["dep:crc32fast", "dep:memchr"]
+# Flash Video; the codecs inside of it need their own features
+flv = []
+# MPEG-TS with all streams of sound, without `std` only the first one; the codecs inside of it need their own features
+mpegts = ["dep:memchr"]
+# MPEG program streams (DVDs) with all streams of sound, without `std` only the first one, together with MPEG-TS, whose way to put a stream together they share, and WAV, which reads PCM in the same way; the codecs inside of it need their own features
+mpegps = ["mpegts", "wav"]
+# AVI with all streams of sound, without `std` only the first one, whose format is described as in WAV; the codecs inside of it need their own features
+avi = ["wav"]
+# WavPack, together with its files; correction files of hybrid ones are not read
+wavpack = ["dep:memchr"]
+# TTA: length, tags and hashes of the coded sound, and damage is found by checksums; there is no decoder
+tta = ["dep:crc32fast"]
+# Monkey's Audio from version 3.93 on, together with its files; length, tags and hash of the coded sound of older ones
+ape = ["dep:crc32fast"]
+# Musepack, versions 7 and 8, together with its files
+musepack = ["dep:crc32fast"]
+# ASF, the container of WMA: length, structure, tags and hash of the coded sound; there is no decoder
+asf = []
+
+# --- codecs (decoders) ---
+# integers of 8 to 64 bits, floating point of 32 and 64 bits, A-law and mu-law
+pcm = []
+# ADPCM of Microsoft, of IMA, also in the form of QuickTime, of CRI ADX, and of ITU-T (G.722 and G.726)
+adpcm = []
+# Apple Lossless
+alac = []
+# GSM 06.10 at full rate, speech of telephones, together with its files
+gsm = []
+# Nellymoser Asao, speech in files of Flash
+nellymoser = []
+# Speex, narrow, wide and ultra wide band; in Ogg and FLV
+speex = []
+# Vorbis I
+vorbis = []
+# Opus
+opus = []
+memchr = ["dep:memchr"]
+md-5 = ["dep:md-5"]
+
+# --- tools ---
+# verdict about a file: structure, every packet decoded, checksums of the whole sound
+check = ["dep:md-5"]
+# writes a new file from what is left of a damaged one
+repair = ["std", "check"]
+# copies a part of a file without encoding it again
+cut = ["repair"]
+# reading and writing of tags
+tags = ["std"]
+# hashes of the coded and of the decoded sound, without tags
+hash = ["dep:md-5"]
+# acoustic fingerprints, their comparison and an index of similar files
+fingerprint = []
+# loudness, peaks, clipping, silence and where the spectrum ends
+analyze = []
+
+[dependencies]
+crc32fast = { version = "1.5.6", default-features = false, optional = true }
+libm = { version = "0.2.16", default-features = false, optional = true }
+md-5 = { version = "0.11.0", optional = true }
+memchr = { version = "2.8.4", default-features = false, optional = true }
+memmap2 = { version = "0.9.12", optional = true }
+once_cell = { version = "1.21.4", default-features = false, optional = true }
+serde = { version = "1.0.230", default-features = false, features = ["derive"], optional = true }
+
+[[test]]
+name = "suite"
+
+[dev-dependencies]
+md-5 = "0.11.0"
+rayon = "1.12.0"
+serde_json = "1.0.157"
+
+[[example]]
+name = "check_files"
+required-features = ["check"]
+
+[[example]]
+name = "similar_files"
+required-features = ["fingerprint", "tags"]
+
+[lints]
+workspace = true
+
+[workspace]
+resolver = "3"
+members = ["cli"]
+exclude = ["fuzz", "bench"]
+
+# Build profiles
+
+# release with debug symbols (use for samply / perf / valgrind)
+[profile.rdebug]
+inherits = "release"
+debug = "full"
+strip = "none"
+debug-assertions = false
+
+# maximum release (shipping). VERY slow to compile (fat LTO + codegen-units = 1).
+# panic = "abort" is deliberately not set: hostile input is parsed here and a panic of a codec is caught and reported.
+[profile.fastest]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
+
+# fast iterative release (local dev, no LTO)
+[profile.fast_release]
+inherits = "release"
+incremental = true
+strip = true
+
+# decoding the test corpus is slow without optimization
+[profile.test]
+opt-level = 1
+
+# compile all dependencies at O3 even in debug builds
+[profile.dev.package."*"]
+opt-level = 3
+
+# Lints
+
+[workspace.lints.rust]
+unsafe_code = "deny" # only memory maps and `simd/`, each with an `expect`
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] } # set by cargo-fuzz
+
+[workspace.lints.clippy]
+# Whole groups on (priority -1 lets the explicit entries below override them), exceptions listed after.
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+# Group exceptions: legitimate or too noisy. Start from this list and drop what the project can live with.
+unreachable = "allow" # This is a legitimate use case in most places
+enum_variant_names = "allow" # Not always is possible to use different names
+too_many_arguments = "allow" # Sometimes such functions are needed
+type_complexity = "allow" # Sometimes such types are needed
+collapsible_else_if = "allow" # Sometimes it is more readable
+iter_on_single_items = "allow" # Allows to extend slice items, without needing to converting it when number of items change
+needless_range_loop = "allow" # Sometimes it is more readable
+redundant_pub_crate = "allow" # Conflicts with unreachable_pub
+cast_sign_loss = "allow" # Sizes, hashes and pixel math cast constantly
+cast_possible_truncation = "allow" # Same as above
+cast_possible_wrap = "allow" # Same as above
+cast_precision_loss = "allow" # Same as above
+cast_lossless = "allow" # `as` is shorter and equally safe for widening
+must_use_candidate = "allow"
+missing_const_for_fn = "allow"
+default_trait_access = "allow"
+too_many_lines = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+option_if_let_else = "allow" # Often less readable than plain if let
+suboptimal_flops = "allow" # mul_add changes numeric results
+significant_drop_tightening = "allow"
+struct_excessive_bools = "allow" # Settings structs
+struct_field_names = "allow"
+similar_names = "allow"
+future_not_send = "allow"
+too_long_first_doc_paragraph = "allow"
+fn_params_excessive_bools = "allow"
+unnecessary_debug_formatting = "allow" # Debug of a path is intended in logs and errors
+inline_always = "allow" # Inner loops of decoders, where a call costs more than the work
+assigning_clones = "allow" # clone_from is rarely measurable and hurts readability
+items_after_statements = "allow" # Local helpers next to their only use
+used_underscore_items = "allow" # GTK/Slint generated items
+unreadable_literal = "allow"
+or_fun_call = "allow" # Cheap constructors in unwrap_or are fine
+should_panic_without_expect = "allow"
+option_option = "allow"
+return_self_not_must_use = "allow"
+empty_enums = "allow" # Dummy platform stubs
+significant_drop_in_scrutinee = "allow"
+case_sensitive_file_extension_comparisons = "allow" # Compared names are generated by this app
+assert_is_empty = "allow" # Autofix rewrites assert_eq!(x, []) into unreadable casts
+
+# Restriction lints are not part of any group, so they are enabled one by one
+allow_attributes = "warn"
+assertions_on_result_states = "warn"
+dbg_macro = "warn"
+empty_enum_variants_with_brackets = "warn"
+error_impl_error = "warn"
+ignore_without_reason = "warn"
+indexing_slicing = "warn"
+lossy_float_literal = "warn"
+mutex_atomic = "warn"
+mutex_integer = "warn"
+needless_raw_strings = "warn"
+pathbuf_init_then_push = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+pub_underscore_fields = "warn"
+string_slice = "warn"
+suspicious_xor_used_as_pow = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
+unwrap_used = "warn"
+verbose_file_reads = "warn"

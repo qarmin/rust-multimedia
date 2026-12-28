@@ -1,0 +1,10 @@
+{
+  "container": "mpegps",
+  "codec": "pcm_s16be",
+  "sample_rate": 48000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 19200,
+  "md5": "fa3190b7a4cd98c4c6f48064d2c3f07d",
+  "problems": 0
+}

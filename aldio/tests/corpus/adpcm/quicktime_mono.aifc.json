@@ -1,0 +1,10 @@
+{
+  "container": "aiff",
+  "codec": "adpcm_ima_qt",
+  "sample_rate": 8000,
+  "channels": 1,
+  "format": "s16",
+  "samples": 1600,
+  "md5": "db787339e421edf5fcbd7df0e5514aa3",
+  "problems": 0
+}
