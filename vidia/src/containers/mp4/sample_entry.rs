@@ -347,9 +347,13 @@ impl SampleEntry {
         }
         let children = reader.skip(extension).map(|()| reader.rest()).unwrap_or_default();
         let (codec, codec_config) = match &entry.kind {
-            b"mp4a" => aac_config(children).map_or((AudioCodec::Other, Vec::new()), |config| (AudioCodec::Aac, config)),
+            b"mp4a" => codec_of_stream(children),
             b"ac-3" | b"ec-3" => (AudioCodec::Ac3, Vec::new()),
             b"fLaC" => (AudioCodec::Flac, Vec::new()),
+            // the tables of QuickTime count samples, so packets are whole chunks
+            b".mp3" | b"ms\0\x55" => (AudioCodec::MpegStream, Vec::new()),
+            b"Opus" => (AudioCodec::Opus, Vec::new()),
+            b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" => (AudioCodec::Dts, Vec::new()),
             _ => (AudioCodec::Other, Vec::new()),
         };
         let format = match entry.kind {
@@ -381,12 +385,18 @@ fn find_sound_box(children: &[u8], kind: FourCc) -> Option<Mp4Box<'_>> {
     find(children, kind).or_else(|| find(find(children, *b"wave")?.payload, kind))
 }
 
-/// The configuration if the sound is AAC.
-fn aac_config(children: &[u8]) -> Option<Vec<u8>> {
-    let stream = ElementaryStream::parse(&find_sound_box(children, ESDS)?).ok()?;
-    AAC_OBJECT_TYPES
-        .contains(&stream.object_type)
-        .then_some(stream.specific_info)
+/// The codec that a stream of MPEG-4 has inside, with the configuration of AAC.
+fn codec_of_stream(children: &[u8]) -> (AudioCodec, Vec<u8>) {
+    let description = find_sound_box(children, ESDS);
+    let Some(stream) = description.and_then(|description| ElementaryStream::parse(&description).ok()) else {
+        return (AudioCodec::Other, Vec::new());
+    };
+    match stream.object_type {
+        AAC | AAC_MAIN_OF_MPEG_2..=AAC_SCALABLE_OF_MPEG_2 => (AudioCodec::Aac, stream.specific_info),
+        MPEG_2_SOUND | MPEG_1_SOUND => (AudioCodec::Mpeg, Vec::new()),
+        DTS..=DTS_LOSSLESS => (AudioCodec::Dts, Vec::new()),
+        _ => (AudioCodec::Other, Vec::new()),
+    }
 }
 
 const fn codec_of_entry(kind: FourCc) -> VideoCodec {
@@ -413,8 +423,14 @@ const fn codec_of_entry(kind: FourCc) -> VideoCodec {
     }
 }
 
-/// AAC of MPEG-4 and the three profiles of MPEG-2.
-const AAC_OBJECT_TYPES: [u8; 4] = [0x40, 0x66, 0x67, 0x68];
+// Numbers of codecs in `objectTypeIndication`, ISO/IEC 14496-1 section 7.2.6.6 and its registration authority.
+const AAC: u8 = 0x40;
+const AAC_MAIN_OF_MPEG_2: u8 = 0x66;
+const AAC_SCALABLE_OF_MPEG_2: u8 = 0x68;
+const MPEG_2_SOUND: u8 = 0x69;
+const MPEG_1_SOUND: u8 = 0x6B;
+const DTS: u8 = 0xA9;
+const DTS_LOSSLESS: u8 = 0xAC;
 
 /// What the `esds` box says, ISO/IEC 14496-1 section 7.2.6.
 struct ElementaryStream {

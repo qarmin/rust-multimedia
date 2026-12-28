@@ -482,13 +482,18 @@ fn video(settings: &[u8]) -> Option<(TrackKind, Vec<u8>)> {
 }
 
 fn audio(settings: &[u8]) -> Option<(TrackKind, Vec<u8>)> {
+    const MPEG: u16 = 0x50;
+    const MP3: u16 = 0x55;
     let mut reader = ByteReader::new(settings, 0, "ASF sound");
-    reader.skip(size_of::<u16>()).ok()?;
+    let tag = reader.u16_le().ok()?;
     let channels = reader.u16_le().ok()?;
     let sample_rate = reader.u32_le().ok()?;
     Some((
         TrackKind::Audio {
-            codec: AudioCodec::Other,
+            codec: match tag {
+                MPEG | MP3 => AudioCodec::MpegStream,
+                _ => AudioCodec::Other,
+            },
             sample_rate,
             channels,
         },

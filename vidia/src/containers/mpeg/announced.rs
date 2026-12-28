@@ -78,14 +78,20 @@ impl Announced {
             AudioCodec::AacStream => Self::of_adts(packet),
             AudioCodec::Ac3Stream => Self::of_ac3(packet),
             AudioCodec::Ac3Dvd => Self::of_ac3(frame_of_dvd(packet)?),
-            AudioCodec::Other => match private {
+            AudioCodec::MpegStream | AudioCodec::Other => match private {
                 Some(number) if DTS_OF_DVD.contains(&number) => Self::of_dts(frame_of_dvd(packet)?),
                 Some(number) if PCM_OF_DVD.contains(&number) => Self::of_pcm(packet),
                 _ => Self::of_mpeg(packet)
                     .or_else(|| Self::of_dts(packet))
                     .or_else(|| Self::of_latm(packet)),
             },
-            AudioCodec::Aac | AudioCodec::Ac3 | AudioCodec::Flac => None,
+            AudioCodec::Aac
+            | AudioCodec::Ac3
+            | AudioCodec::Flac
+            | AudioCodec::Mpeg
+            | AudioCodec::Opus
+            | AudioCodec::Vorbis
+            | AudioCodec::Dts => None,
         }
     }
 

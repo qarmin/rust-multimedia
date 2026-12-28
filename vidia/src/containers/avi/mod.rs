@@ -49,7 +49,11 @@ const TYPE_INTERLEAVED: FourCc = *b"iavs";
 const HANDLER_AT: usize = 4;
 const TYPE_AUDIO: FourCc = *b"auds";
 /// Of sound, in the `WAVEFORMATEX`.
+const FORMAT_AAC: [u8; 2] = 0xFF_u16.to_le_bytes();
 const FORMAT_AC3: [u8; 2] = 0x2000_u16.to_le_bytes();
+const FORMAT_DTS: [u8; 2] = 0x2001_u16.to_le_bytes();
+const FORMAT_MPEG: [u8; 2] = 0x50_u16.to_le_bytes();
+const FORMAT_MP3: [u8; 2] = 0x55_u16.to_le_bytes();
 #[cfg(feature = "rewrite")]
 const FORMAT_PCM: [u8; 2] = 1_u16.to_le_bytes();
 #[cfg(feature = "rewrite")]
@@ -63,6 +67,8 @@ const UNSIGNED_BITS: [u8; 2] = 8_u16.to_le_bytes();
 const UNSIGNED_SILENCE: u8 = 0x80;
 /// The format is in a longer structure.
 const FORMAT_EXTENSIBLE: [u8; 2] = 0xFFFE_u16.to_le_bytes();
+/// Bytes of a `WAVEFORMATEX` in front of what a codec adds.
+const WAVE_FORMAT: usize = 18;
 const SUBFORMAT_AT: usize = 24;
 const HAS_INDEX: u32 = 0x10;
 const FLAGS_AT: usize = 12;
@@ -526,12 +532,20 @@ fn parse_stream(data: &[u8], list: &Chunk, number: u32) -> Result<Stream> {
                 }
             }
             let long = format.get(4..).and_then(|rest| rest.first_chunk::<4>());
+            let tag = short(0)
+                .filter(|&tag| *tag != FORMAT_EXTENSIBLE)
+                .or_else(|| short(SUBFORMAT_AT));
+            if tag == Some(&FORMAT_AAC) {
+                codec_config = format.get(WAVE_FORMAT..).unwrap_or_default().to_vec();
+            }
             TrackKind::Audio {
-                codec: match short(0)
-                    .filter(|&tag| *tag != FORMAT_EXTENSIBLE)
-                    .or_else(|| short(SUBFORMAT_AT))
-                {
+                codec: match tag {
+                    // without settings every frame has a header
+                    Some(&FORMAT_AAC) if codec_config.is_empty() => AudioCodec::AacStream,
+                    Some(&FORMAT_AAC) => AudioCodec::Aac,
                     Some(&FORMAT_AC3) => AudioCodec::Ac3Stream,
+                    Some(&(FORMAT_MPEG | FORMAT_MP3)) => AudioCodec::MpegStream,
+                    Some(&FORMAT_DTS) => AudioCodec::Dts,
                     _ => AudioCodec::Other,
                 },
                 channels: short(2).map_or(0, |bytes| u16::from_le_bytes(*bytes)),

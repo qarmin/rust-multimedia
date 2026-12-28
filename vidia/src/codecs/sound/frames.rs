@@ -4,9 +4,10 @@ use std::sync::LazyLock;
 
 use super::ac3::{SYNC, frame_size};
 
-/// CRC-16 with the polynomial 0x8005 that both formats use; over data and its checksum it is zero.
+/// Bits of the CRC-16 that all of these formats use.
+pub(super) const POLYNOMIAL: u16 = 0x8005;
+
 static CRC: LazyLock<[u16; 256]> = LazyLock::new(|| {
-    const POLYNOMIAL: u16 = 0x8005;
     std::array::from_fn(|byte| {
         (0..8).fold((byte as u16) << 8, |crc, _| {
             crc << 1 ^ if crc >> 15 != 0 { POLYNOMIAL } else { 0 }
@@ -14,17 +15,22 @@ static CRC: LazyLock<[u16; 256]> = LazyLock::new(|| {
     })
 });
 
+/// CRC-16 of the data behind something that has the checksum `start`.
 #[expect(clippy::indexing_slicing, reason = "the table has an entry for every byte")]
-fn is_checksum_right(data: &[u8]) -> bool {
+pub(super) fn checksum(start: u16, data: &[u8]) -> u16 {
     let table = &*CRC;
-    let crc = data.iter().fold(0u16, |crc, &byte| {
+    data.iter().fold(start, |crc, &byte| {
         crc << 8 ^ table[usize::from((crc >> 8) as u8 ^ byte)]
-    });
-    crc == 0
+    })
+}
+
+/// Over data and its checksum together it is zero.
+fn is_checksum_right(data: &[u8]) -> bool {
+    checksum(0, data) == 0
 }
 
 /// What is wrong with a packet and at which byte of it.
-type Checked = Result<(), (super::Fault, usize)>;
+pub(super) type Checked = Result<(), (super::Fault, usize)>;
 
 /// A packet of one or more frames.
 pub(super) fn check_ac3(packet: &[u8]) -> Checked {

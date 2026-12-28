@@ -41,7 +41,8 @@ fn kind_of(stream_type: u8, descriptors: &[u8]) -> Kind {
         0x0F => Kind::Audio(AudioCodec::AacStream),
         // AC-3 and E-AC-3, the latter on Blu-ray and in broadcasts
         0x81 | 0x84 | 0x87 => Kind::Audio(AudioCodec::Ac3Stream),
-        0x03 | 0x04 | 0x11 | 0x1C | 0x80..=0x87 | 0xA1 | 0xA2 => Kind::Audio(AudioCodec::Other),
+        0x03 | 0x04 => Kind::Audio(AudioCodec::MpegStream),
+        0x11 | 0x1C | 0x80..=0x87 | 0xA1 | 0xA2 => Kind::Audio(AudioCodec::Other),
         PRIVATE => private_kind(descriptors),
         _ => Kind::Other,
     }
@@ -53,7 +54,7 @@ fn private_kind(mut descriptors: &[u8]) -> Kind {
         match (*tag, body) {
             (REGISTRATION, [b'H', b'E', b'V', b'C', ..]) => return Kind::Video(VideoCodec::Hevc),
             (REGISTRATION, [b'A', b'C', b'-', b'3', ..]) => return Kind::Audio(AudioCodec::Ac3Stream),
-            (REGISTRATION, [b'O', b'p', b'u', b's', ..]) => return Kind::Audio(AudioCodec::Other),
+            (REGISTRATION, [b'O', b'p', b'u', b's', ..]) => return Kind::Audio(AudioCodec::Opus),
             (tag, _) if AC3_DESCRIPTORS.contains(&tag) => return Kind::Audio(AudioCodec::Ac3Stream),
             (tag, _) if SOUND_DESCRIPTORS.contains(&tag) => return Kind::Audio(AudioCodec::Other),
             _ => {}

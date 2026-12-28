@@ -67,8 +67,8 @@ impl SoundFormat {
                 AudioCodec::AacStream => &[Framing::ADTS],
                 AudioCodec::Ac3 | AudioCodec::Ac3Stream => &[Framing::AC3],
                 AudioCodec::Ac3Dvd => &[Framing::DVD_AC3],
-                AudioCodec::Flac => &[],
-                AudioCodec::Other => &[Framing::MPEG],
+                AudioCodec::Flac | AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::Dts => &[],
+                AudioCodec::Mpeg | AudioCodec::MpegStream | AudioCodec::Other => &[Framing::MPEG],
             },
         };
         if let Some(found) = Self::of_magic(&track.codec_config) {

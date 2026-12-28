@@ -40,7 +40,7 @@ Every line is a cargo feature. All of them are on by default, `containers` and `
 | `dnxhd` | DNxHD and DNxHR (VC-3), 8 to 12 bit, 4:2:0 to 4:4:4 and RGB, interlaced; checksums of the frames, transparency neither shown nor checked | own, from SMPTE ST 2019-1 |
 | `dv` | DV of camcorders, DVCAM, DVCPRO, DVCPRO50 and DVCPRO HD | own, from SMPTE ST 314 and ST 370 |
 | `mjpeg` | 4:2:0, 4:2:2 and 4:4:4 | `imagia` |
-| `sound` | nothing, but `check` and `repair` find damaged packets of AAC, AC-3, E-AC-3 and FLAC | own |
+| `sound` | nothing, but `check` and `repair` find damaged packets of AAC, AC-3, E-AC-3 and FLAC, and in part those of MP3 and MP2 | own |
 
 | encoder | writes | implementation |
 |---|---|---|

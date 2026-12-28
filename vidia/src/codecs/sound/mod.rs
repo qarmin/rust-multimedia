@@ -1,4 +1,4 @@
-//! Checks of sound packets. No sound is decoded: AAC is read code by code, frames of other codecs carry a checksum.
+//! Checks of sound packets. No sound is decoded: AAC is read code by code, frames of AC-3 and FLAC carry a checksum, those of MPEG tell in front what is in them.
 
 #[cfg(all(feature = "check", feature = "sound"))]
 mod aac;
@@ -13,10 +13,13 @@ pub(crate) mod ac3;
 #[cfg(all(feature = "check", feature = "sound"))]
 mod frames;
 #[cfg(any(
+    all(feature = "check", feature = "sound"),
     feature = "convert",
     all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
 ))]
 pub(crate) mod headers;
+#[cfg(all(feature = "check", feature = "sound"))]
+mod mpeg;
 #[cfg(all(feature = "check", feature = "sound"))]
 mod stream;
 #[cfg(feature = "convert")]
@@ -47,8 +50,38 @@ enum Rules {
     Aac(aac::Config),
     Ac3,
     Flac,
-    /// With the size of the header in front of the data of each packet.
-    Stream(stream::Stream, usize),
+    Mpeg(mpeg::Mpeg),
+    /// Only looked at for lost content.
+    Unread,
+    Stream {
+        stream: stream::Stream,
+        /// Bytes in front of the data of each packet.
+        header: usize,
+        is_thorough: bool,
+    },
+}
+
+#[cfg(all(feature = "check", feature = "sound"))]
+impl Rules {
+    fn stream(frames: impl stream::Frames + 'static, header: usize, is_thorough: bool) -> Self {
+        Self::Stream {
+            stream: stream::Stream::new(frames),
+            header,
+            is_thorough,
+        }
+    }
+}
+
+/// For codecs whose packets are not read: lost sectors leave zeros, which no encoder writes.
+#[cfg(all(feature = "check", feature = "sound"))]
+fn check_content(packet: &[u8]) -> frames::Checked {
+    /// Shorter packets of zeros may stand for silence.
+    const ENOUGH: usize = 64;
+    if packet.len() >= ENOUGH && packet.iter().all(|&byte| byte == 0) {
+        Err(("coded sound: only zeros", 0))
+    } else {
+        Ok(())
+    }
 }
 
 /// Number of the stream, count of frames and place of the first one that starts in the packet.
@@ -72,9 +105,12 @@ impl SoundChecker {
             AudioCodec::Aac => Rules::Aac(aac::Config::parse(&track.codec_config)?),
             AudioCodec::Ac3 => Rules::Ac3,
             AudioCodec::Flac => Rules::Flac,
-            AudioCodec::AacStream => Rules::Stream(stream::Stream::new(stream::adts_header), 0),
-            AudioCodec::Ac3Stream => Rules::Stream(stream::Stream::new(stream::ac3_header), 0),
-            AudioCodec::Ac3Dvd => Rules::Stream(stream::Stream::new(stream::ac3_header), DVD_HEADER),
+            AudioCodec::AacStream => Rules::stream(stream::Adts, 0, true),
+            AudioCodec::Ac3Stream => Rules::stream(stream::Ac3, 0, true),
+            AudioCodec::Ac3Dvd => Rules::stream(stream::Ac3, DVD_HEADER, true),
+            AudioCodec::Mpeg => Rules::Mpeg(mpeg::Mpeg::default()),
+            AudioCodec::MpegStream => Rules::stream(mpeg::Mpeg::default(), 0, false),
+            AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::Dts => Rules::Unread,
             AudioCodec::Other => return None,
         };
         Some(Self { rules })
@@ -83,9 +119,23 @@ impl SoundChecker {
     /// Whether something was there to check; some containers have to be searched for frames.
     pub(crate) const fn has_checked(&self) -> bool {
         match &self.rules {
-            Rules::Stream(stream, _) => stream.has_frames,
+            Rules::Stream { stream, .. } => stream.has_frames,
             _ => true,
         }
+    }
+
+    /// Whether damage anywhere in the packets is likely to be found.
+    pub(crate) const fn is_thorough(&self) -> bool {
+        match &self.rules {
+            Rules::Aac(_) | Rules::Ac3 | Rules::Flac => true,
+            Rules::Mpeg(_) | Rules::Unread => false,
+            Rules::Stream { is_thorough, .. } => *is_thorough,
+        }
+    }
+
+    /// Whether a packet passes only when nothing of its last frame is missing.
+    pub(crate) const fn finds_ends(&self) -> bool {
+        matches!(self.rules, Rules::Aac(_) | Rules::Ac3 | Rules::Flac | Rules::Mpeg(_))
     }
 
     pub(crate) fn check(&mut self, packet: &Packet<'_>) -> Result<(), Broken> {
@@ -103,7 +153,9 @@ impl SoundChecker {
             Rules::Aac(config) => aac::check(config, &packet.data).map_err(|what| (what, 0)),
             Rules::Ac3 => frames::check_ac3(&packet.data),
             Rules::Flac => frames::check_flac(&packet.data),
-            Rules::Stream(stream, header) => {
+            Rules::Mpeg(rules) => rules.check_packet(&packet.data),
+            Rules::Unread => check_content(&packet.data),
+            Rules::Stream { stream, header, .. } => {
                 let data = packet.data.get(*header..).unwrap_or_default();
                 let result = stream.check(data, packet.offset);
                 return result.map_err(|(what, offset)| Broken {
@@ -136,6 +188,14 @@ pub(crate) struct SoundChecker;
 impl SoundChecker {
     pub(crate) const fn new(_: &Track) -> Option<Self> {
         None
+    }
+
+    pub(crate) const fn is_thorough(&self) -> bool {
+        false
+    }
+
+    pub(crate) const fn finds_ends(&self) -> bool {
+        false
     }
 
     pub(crate) const fn has_checked(&self) -> bool {

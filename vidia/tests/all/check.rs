@@ -137,6 +137,29 @@ fn damaged_sound_is_reported_at_its_place() {
     }
 }
 
+#[cfg(all(feature = "sound", feature = "mkv", feature = "flv"))]
+#[test]
+fn lost_packets_of_unread_sound_are_reported() {
+    for name in ["mkv/audio_mp3.mkv", "flv/audio_mp3.flv", "mkv/audio_opus.mkv"] {
+        let mut data = read(name);
+        let healthy = verdict_of(&data);
+        assert_eq!(healthy.verdict, Verdict::Intact, "{name}");
+        assert_eq!(healthy.unverified.len(), 1, "{name}: {:?}", healthy.unverified);
+        let packets = sound_packets(&data);
+        let (offset, size) = packets[packets.len() / 2];
+        data[offset..offset + size].fill(0);
+        let report = verdict_of(&data);
+        let sound = report
+            .problems
+            .iter()
+            .filter(|problem| problem.kind == ProblemKind::Sound);
+        let found: Vec<_> = sound.map(|problem| problem.offset).collect();
+        assert_eq!(found, [Some(offset as u64)], "{name}");
+        #[cfg(feature = "repair")]
+        assert_only_sound_is_lost(name, &data);
+    }
+}
+
 #[cfg(all(feature = "sound", feature = "repair"))]
 fn assert_only_sound_is_lost(name: &str, data: &[u8]) {
     use vidia::repair::{Outcome, RepairOptions, repair};
@@ -198,7 +221,6 @@ fn fragments_behind_other_data_are_found_and_reported() {
     assert_eq!(verdict_of(&[&data[..], &junk].concat()).verdict, Verdict::Intact);
 }
 
-#[cfg(all(feature = "sound", feature = "mpegps"))]
 #[test]
 fn missing_fragments_are_reported() {
     let data = read("mp4/fragmented.mp4");
@@ -216,6 +238,7 @@ fn missing_fragments_are_reported() {
     );
 }
 
+#[cfg(all(feature = "sound", feature = "mpegps"))]
 #[test]
 fn damaged_sound_of_a_dvd() {
     let name = "mpegps/ac3.vob";

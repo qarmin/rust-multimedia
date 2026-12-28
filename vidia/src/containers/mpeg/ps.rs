@@ -146,7 +146,7 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
                     u32::from(code)
                 }
                 FIRST_AUDIO..=LAST_AUDIO => {
-                    self.register(u32::from(code), || Kind::Audio(AudioCodec::Other));
+                    self.register(u32::from(code), || Kind::Audio(AudioCodec::MpegStream));
                     u32::from(code)
                 }
                 PRIVATE => {

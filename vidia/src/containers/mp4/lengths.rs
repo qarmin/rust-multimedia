@@ -67,7 +67,8 @@ pub(super) fn split(
         let sizes = places.iter().map(|place| place.end.saturating_sub(place.start));
         sizes.fold(0, u64::saturating_add)
     };
-    let Some(checker) = SoundChecker::new(track).filter(|_| bytes(listed) != bytes(free)) else {
+    let Some(checker) = SoundChecker::new(track).filter(|checker| checker.finds_ends() && bytes(listed) != bytes(free))
+    else {
         return Ok(None);
     };
     let mut reader = Reader {

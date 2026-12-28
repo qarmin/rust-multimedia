@@ -77,7 +77,7 @@ Do not use `Control::with_listener` to draw: the callback runs on the thread tha
 
 ## Take a verdict for what it says
 
-`Verdict::Damaged` is the only one that means that something is wrong with the file. `Unsupported` says that the library cannot judge it, and `Report::unverified` names what was not looked at (sound without a checker, for example). Show them as such and never offer to delete a file for them. An `Err` of `check` means that no verdict was reached at all.
+`Verdict::Damaged` is the only one that means that something is wrong with the file. `Unsupported` says that the library cannot judge it, and `Report::unverified` names what was not looked at or only in part (sound of many codecs, for example). Show them as such and never offer to delete a file for them. An `Err` of `check` means that no verdict was reached at all.
 
 `Depth::Structure` reads only the container. It notices cut files and lost pieces in a fraction of the time, but no damage inside of pictures.
 

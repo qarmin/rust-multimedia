@@ -133,11 +133,11 @@ impl Header {
             (b"\x01vorbis", |mut reader| {
                 reader.skip(size_of::<u32>()).ok()?;
                 let channels = *reader.bytes(1).ok()?.first()?;
-                Some(sound(AudioCodec::Other, reader.u32_le().ok()?, u16::from(channels)))
+                Some(sound(AudioCodec::Vorbis, reader.u32_le().ok()?, u16::from(channels)))
             }),
             (b"OpusHead", |mut reader| {
                 let channels = *reader.bytes(2).ok()?.last()?;
-                Some(sound(AudioCodec::Other, OPUS_RATE, u16::from(channels)))
+                Some(sound(AudioCodec::Opus, OPUS_RATE, u16::from(channels)))
             }),
             (b"\x7FFLAC", |mut reader| {
                 const BEFORE_RATE: usize = 22;
