@@ -17,7 +17,6 @@
 
 - MPEG-2: scalable extensions, data partitioning and D pictures of MPEG-1 are refused as unsupported. MPEG-1 and pictures that are single fields are decoded on one thread.
 - MPEG-4 Part 2: data partitioning with reversible codes (ffmpeg writes no such stream) and static sprites are unsupported. Interlaced quarter samples and three-point global motion were only compared with ffmpeg and Xvid, not with the conformance streams of ISO/IEC 14496-4.
-- MPEG-4 Part 2: coded pictures of at most 6 bytes behind their start code (videos of 16x16 or smaller) are taken for placeholders without content, so `trim` drops them. Telling them by `vop_coded` needs the length of the time from the settings of the layer in `is_placeholder`.
 - H.263: of the optional modes, arithmetic coding (annex E), frames with B pictures (G and M), selection and resampling of references (N, P, U), layers (O), pictures of reduced resolution (Q), independent segments (R), data partitioning (V), and rectangular slices or slices in any order (part of K) are unsupported. The header of version 2 was only tried with hand-made data.
 - H.264: open GOPs without the message of a recovery point are decoded on one thread by `check`.
 - H.264 with periodic intra refresh: `next_key_frame` and the key pictures of `pictures` show pictures that lack samples until the refresh is over; they are marked `damaged`.

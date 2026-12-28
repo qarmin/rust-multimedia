@@ -268,6 +268,12 @@ MPEG4 = [
     Sample("mpeg4/xvid_b.mkv", pattern(), xvid("-bf", "2")),
     Sample("mpeg4/xvid_global_motion.mkv", pattern(), xvid("-gmc", "1", "-flags", "+qpel+mv4", "-bf", "1")),
     Sample("mpeg4/packed.avi", pattern(), xvid("-bf", "2")),
+    # its predicted pictures have hardly more bytes than one without content
+    Sample(
+        "mpeg4/smallest.mp4",
+        ["-f", "lavfi", "-i", "testsrc2=s=16x16:r=25", "-frames:v", "14"],
+        mpeg4("-bf", "2", quality=31),
+    ),
 ]
 
 
