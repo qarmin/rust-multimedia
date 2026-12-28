@@ -2,10 +2,12 @@
 
 Pure-Rust video library, one crate with features for its users, the video counterpart of imagia: demuxers, video decoders, integrity checking, repair and similar video search, each container and codec behind its own feature. No C/C++ dependencies, no `ffmpeg` at run time. Intended first user: czkawka (broken files, similar videos).
 
+Part of the rust-multimedia workspace: manifests, lints, `justfile`, CI and target directory shared by the projects are described in `../CLAUDE.md`.
+
 ## Where things are
 
 - `src/` the library: `containers/` demuxers, `codecs/` opens the decoders and cuts tracks into segments, `edit/` trims, splits and joins files without encoding, `captions/` reads captions of television. `decoders/` a module for each decoder (`h264`, `hevc`, `av1`, `vp9`, `vp8`, `mpeg4` with H.263 and the MPEG-4 of Microsoft, `mpeg2`, `vc1`, `theora`, `ffv1`, `prores`, `dnxhd`, `dv`, `mjpeg`), `decoders/common` the `VideoDecoder` trait, the types they exchange (`media.rs`), errors, limits and bounds checked reads. `encoders/` the encoders and muxers, a module each (`common`, `mux`, `h264`, `hevc`, `av1`, `vp8`, `mjpeg`, `mpeg4`, `mpeg2`, `ffv1`, `vp9`, and `testing` with the check of a reconstruction against our decoder), behind the facade `encode/`. `hw/` decoding and encoding by the graphics card (feature `hardware`, off by default); the fallback to software is in `codecs/hardware.rs`.
-- `cli/` the `widoe` binary, the only other crate of the workspace. New codecs are modules with a feature, never crates (`docs/DECISIONS.md`). Large third party code is in `vendor/`, local changes are listed in the `README.md` there. `player/` a minimal player with a window (`just play VIDEO`), a workspace of its own that uses zelazo. `tests/corpus/` generated samples with the results of ffmpeg. `scripts/` helpers. `fuzz/` targets for `cargo fuzz`, a workspace of its own.
+- `cli/` the `widoe` binary, the only other crate of widoe. New codecs are modules with a feature, never crates (`docs/DECISIONS.md`). Large third party code is in `vendor/`, local changes are listed in the `README.md` there. `player/` a minimal player with a window (`just play VIDEO`), a workspace of its own that uses zelazo. `tests/corpus/` generated samples with the results of ffmpeg. `scripts/` helpers. `fuzz/` targets for `cargo fuzz`, a workspace of its own.
 - `tmp/` (ignored) holds the inputs of the port: `tmp/file_fixer` (repair strategies), `tmp/problems` (comparison of H.264 decoders), `tmp/crates` (unpacked third party crates).
 
 ## Docs

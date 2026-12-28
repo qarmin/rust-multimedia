@@ -1,6 +1,6 @@
 # imagia-cli
 
-The `imagia` command: the [imagia](https://github.com/qarmin/imagia) library from a shell.
+The `imagia` command: the [imagia](https://github.com/qarmin/rust-multimedia/tree/main/imagia) library from a shell.
 
 ```
 imagia process in.jpg out.png --crop 800x600+10+10 --rotate 90 --gray --blur 1.5 --resize 400x300

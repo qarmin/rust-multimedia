@@ -50,7 +50,7 @@ Only work that is not done yet (rules in `CLAUDE.md`, decisions in `docs/DECISIO
 - 12-bit CMYK JPEG (`encode_jpeg_cmyk16`, `decode_jpeg_cmyk16`): only read back by our decoder; check with libjpeg (12-bit build) or another reader.
 - JPEG 2000 predictable termination (style 0x10, `mq::Encoder::finish_predictable`): decoded by our decoder and OpenJPEG, never checked with a decoder that verifies the predictable termination pattern (OpenJPEG ignores it).
 - PNG `Raw profile type exif`/`APP1` text chunks (`meta/png.rs`, tEXt, zTXt and iTXt, read for orientation when stripping and for `metadata().exif`): checked only against a hand-built chunk; compare with a file written by an ImageMagick that has no `eXIf` support (the `xmp` text of ImageMagick 7 is read).
-- CI workflow `.github/workflows/ci.yml` never ran (corpus files must be in the repository); CI jobs `miri` and `fuzz-smoke` and `just miri` (check the filters match unit tests, Miri may reject some intrinsics).
+- CI jobs of `.github/workflows/imagia.yml` never ran on a runner; CI jobs `miri` and `fuzz-smoke` and `just miri` (check the filters match unit tests, Miri may reject some intrinsics).
 - `examples/thread_scaling.rs`: run on large files of each format, check speed-ups and that results agree.
 - `just install <ip>` and `just test-perf <ip>` (cli): never run against a real machine over ssh (architecture detection, `scp -O` into `~/.cargo/bin`); `imagia bench` on a real armv7 board (only run under `qemu-arm` so far).
 

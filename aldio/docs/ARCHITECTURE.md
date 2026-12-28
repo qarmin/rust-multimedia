@@ -1,6 +1,6 @@
 # Architecture
 
-A workspace of two crates: `aldio` (the root, library) and `aldio-cli` (`cli/`, binary `aldio`), which does all printing.
+Two crates of the workspace: `aldio` (library) and `aldio-cli` (`cli/`, binary `aldio`), which does all printing.
 
 ## Data flow
 

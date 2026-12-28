@@ -2,6 +2,8 @@
 
 Pure-Rust audio library in one crate, MIT except for tables of Opus, Speex, Musepack and Monkey's Audio under BSD-3-Clause (which ones may be used is settled in `docs/DECISIONS.md`), written from scratch: demuxers, decoders, integrity checking, repair, tags, hashes and similarity, each behind its own feature. Sister of imagia (pictures) and widoe (video, the model for layout and conventions). Intended first user: czkawka.
 
+Part of the rust-multimedia workspace: manifests, lints, `justfile`, CI and target directory shared by the projects are described in `../CLAUDE.md`.
+
 ## Where things are
 
 - `src/` the library: `source/` input, `containers/` demuxers and writers, `codecs/` decoders, `samples/` decoded sound, `media.rs` tracks and packets, `reader/` the `AudioReader`, `whole.rs` functions on whole files, `overview.rs` tags and length for lists of songs, `threads.rs` threads that wait for the disk, `check.rs` the verdict about a file, `repair/` new files from damaged ones, `output.rs` where files are written, `cut/` parts of files without encoding, `hash.rs` hashes of the sound, `tags/` reading and writing of tags, `fingerprint/` acoustic fingerprints and similar files, `analyze/` loudness, peaks, clipping, silence and the end of the spectrum. `cli/` the `aldio` program, which does all printing.
