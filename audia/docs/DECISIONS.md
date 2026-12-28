@@ -302,6 +302,7 @@
 - Silence is no common part: words of silence count neither for the length of a part nor for its difference nor for the share of a file, and no part begins or ends with them. Why: two different songs with the same pause of 40 s were called similar, in every pair that was tried.
 - The verdict about two files (`Shared::relation`) looks at the share of the sound of each file that is in the other one, not at their lengths or at a limit of the difference. Why: with the default limit (9.5 of 32 bits) no pair of different sound had anything in common, so a stricter one only loses copies that were changed more, see `results/SIMILAR.md`. A part therefore does not have to be a longer share of the shorter file; an application that does not want jingles sets `RelationLimits::overlap`.
 - A word that a file repeats more than 32 times, or that more than 2000 places in an index have, is not used for finding shifts. Why: silence and held tones would make every file similar to every other one.
+- The index makes the words of every file twice, once to count them and once to store them, and a search counts all distances roughly in a table of at most 16 MB before it collects those that may be a match. Why: in 100 000 songs of four minutes nearly every other file has a few equal words by chance. The index of them takes 2.5 GB with the fingerprints and 12 s, and one search 12 ms; collecting all distances took 60 ms, and all words at once 5.3 GB.
 
 ## Analysis
 

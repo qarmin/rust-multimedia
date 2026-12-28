@@ -28,6 +28,15 @@ pub(crate) trait Show: Send {
     /// Nothing is printed for null.
     fn to_json(&self, path: &Path) -> serde_json::Value;
     fn write_text(&self, out: &mut dyn Write, path: &Path) -> io::Result<()>;
+
+    fn write_json(&self, out: &mut dyn Write, path: &Path) -> io::Result<()> {
+        let shown = self.to_json(path);
+        if shown.is_null() {
+            Ok(())
+        } else {
+            writeln!(out, "{shown}")
+        }
+    }
 }
 
 /// Calls `work` for every file, by default with one thread for each core.
@@ -36,6 +45,16 @@ pub(crate) fn for_each<T: Show>(
     threads: Option<NonZeroUsize>,
     json: bool,
     work: impl Fn(&Path) -> audia::Result<T> + Sync,
+) -> Result<Status, Box<dyn Error>> {
+    for_each_numbered(files, threads, json, |_, path| work(path))
+}
+
+/// The same for work that has to know which one of the files it is.
+pub(crate) fn for_each_numbered<T: Show>(
+    files: &[PathBuf],
+    threads: Option<NonZeroUsize>,
+    json: bool,
+    work: impl Fn(usize, &Path) -> audia::Result<T> + Sync,
 ) -> Result<Status, Box<dyn Error>> {
     let threads = threads.or_else(|| thread::available_parallelism().ok());
     let threads = threads.map_or(1, NonZeroUsize::get).min(files.len());
@@ -49,7 +68,7 @@ pub(crate) fn for_each<T: Show>(
                     && let index = next.fetch_add(1, Ordering::Relaxed)
                     && let Some(path) = files.get(index)
                 {
-                    if sender.send((index, work(path))).is_err() {
+                    if sender.send((index, work(index, path))).is_err() {
                         break;
                     }
                 }
@@ -86,12 +105,7 @@ fn print_in_order<T: Show>(
                 Err(error) => status::of_error(error),
             });
             match result {
-                Ok(shown) if json => {
-                    let shown = shown.to_json(path);
-                    if !shown.is_null() {
-                        writeln!(out, "{shown}")?;
-                    }
-                }
+                Ok(shown) if json => shown.write_json(&mut out, path)?,
                 Ok(shown) => shown.write_text(&mut out, path)?,
                 Err(error) if json => {
                     writeln!(out, "{}", json!({ "path": path, "error": status::describe(&error) }))?;

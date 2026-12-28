@@ -29,7 +29,7 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - FLAC in CAF: files of Apple; ffmpeg writes senseless lengths, which are replaced by those of the frames
 - `COMT` of AIFF: comments that belong to a mark are shown and removed like all others
 - `earlier_clipping`: the rule was only tried with made up tones, never with real music
-- speed: `earlier_clipping` and `waveform` were not measured, neither `similar_behind` with many files since it uses a `BTreeMap`, nor the repair of a large damaged MP3, which reads the file three times more
+- speed: not measured is the repair of a large damaged MP3, which reads the file three times more
 - Opus in MPEG-TS: seeking and stopping are not tested
 - Opus in MP4: files whose tables are lost (`salvage/ruler.rs`), fragments
 - Musepack: play a cut and a repaired file with `mpcdec`
@@ -96,7 +96,7 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - tags: a list INFO that does not fit into the unused room of an AVI of several parts (more than 1 or 2 GB)
 - tags: the block of FLAC with a cue sheet is read as chapters, but new chapters are written as `CHAPTER001` beside it, and only removing all of them removes the block; chapters of MP4 with fragments are not written as a track of text, and every change of chapters in MP4 leaves the old texts (some kilobytes) in the file
 - tags, verify: files of iTunes, MusicBrainz Picard, Mp3tag and foobar2000
-- fingerprints, verify: `compare` with covers, live versions and other masters of the same song, size and speed of the index with 100 000 files; `fpcalc` itself, compared so far with Chromaprint inside of ffmpeg
+- fingerprints, verify: `compare` with covers, live versions and other masters of the same song; `fpcalc` itself, compared so far with Chromaprint inside of ffmpeg
 - fingerprints: tempo and pitch changes are not found; a copy that was made much louder and brighter until it clips has no equal words left by which its place is found (1 of 32 with more bass and treble in `results/SIMILAR.md`)
 
 ## Replacing Symphonia

@@ -5,7 +5,7 @@ use core::ops::Range;
 
 use super::{
     CompareOptions, Fingerprint, Match,
-    compare::{KEYS, best_shifts, compare_at, keys, starts_of},
+    compare::{KEYS, MIN_VOTES, best_shifts, compare_at, keys, starts_of},
 };
 use crate::{
     control::{Cancel, Control, LongList, drop_elsewhere},
@@ -75,17 +75,14 @@ impl Index {
         let files = &made.files;
         cancel.check()?;
         let bytes: u64 = files.iter().map(Fingerprint::bytes).sum();
-        let mut done = 0;
-        let mut found: LongList<(u32, Posting)> = LongList::default();
-        for (fingerprint, file) in files.iter().zip(0..) {
-            cancel.check()?;
-            for (key, place) in keys(&fingerprint.words, cancel)? {
-                found.push((key, posting(file, place)));
+        let words: usize = files.iter().map(|fingerprint| fingerprint.words.len()).sum();
+        if words <= FEW_WORDS {
+            let mut found = Vec::new();
+            for (fingerprint, file) in files.iter().zip(0..) {
+                let keys = keys(&fingerprint.words, cancel)?;
+                found.extend(keys.into_iter().map(|(key, place)| (key, posting(file, place))));
             }
-            done += fingerprint.bytes();
-            control.report(done, bytes);
-        }
-        if found.len() <= FEW_WORDS {
+            control.report(bytes, bytes);
             // Stable, so that the postings of a key stay in the order of the files.
             found.sort_by_key(|&(key, _)| key);
             let mut few_keys = Vec::new();
@@ -96,28 +93,40 @@ impl Index {
                 }
             }
             made.starts.push(found.len());
-            made.postings = found.iter().map(|&(_, posting)| posting).collect::<Vec<_>>().into();
+            made.postings = found.into_iter().map(|(_, posting)| posting).collect::<Vec<_>>().into();
             made.few_keys = Some(few_keys);
             return Ok(made);
         }
+        // The keys are made twice, because all of them together would take more memory than the index itself.
+        let mut done = 0;
+        let mut half_done = |fingerprint: &Fingerprint| {
+            done += fingerprint.bytes();
+            control.report(done / 2, bytes);
+        };
         let mut starts = vec![0_usize; KEYS + 1];
-        for (index, &(key, _)) in found.iter().enumerate() {
-            cancel.check_step(index)?;
-            if let Some(count) = starts.get_mut(key as usize) {
-                *count += 1;
+        for fingerprint in files {
+            cancel.check()?;
+            for (key, _) in keys(&fingerprint.words, cancel)? {
+                if let Some(count) = starts.get_mut(key as usize) {
+                    *count += 1;
+                }
             }
+            half_done(fingerprint);
         }
         starts_of(&mut starts);
         let mut next = starts.clone();
-        let mut postings = LongList::from(vec![0; found.len()]);
-        for (index, &(key, posting)) in found.iter().enumerate() {
-            cancel.check_step(index)?;
-            if let Some(place) = next.get_mut(key as usize) {
-                if let Some(to) = postings.get_mut(*place) {
-                    *to = posting;
+        let mut postings = LongList::from(vec![0; starts.last().copied().unwrap_or(0)]);
+        for (fingerprint, file) in files.iter().zip(0..) {
+            cancel.check()?;
+            for (key, place) in keys(&fingerprint.words, cancel)? {
+                if let Some(next) = next.get_mut(key as usize) {
+                    if let Some(to) = postings.get_mut(*next) {
+                        *to = posting(file, place);
+                    }
+                    *next += 1;
                 }
-                *place += 1;
             }
+            half_done(fingerprint);
         }
         made.starts = starts;
         made.postings = postings;
@@ -218,7 +227,7 @@ impl Index {
         if places.len() > MAX_PLACES { &[] } else { places }
     }
 
-    /// Distances between equal words in each of the files. `starts` tells for each key where its postings go on behind the batch before.
+    /// Distances between equal words in each of the files, without those that too few words have. `starts` tells for each key where its postings go on behind the batch before.
     fn shifts_to(
         &self,
         keys: &[(u32, u32)],
@@ -226,24 +235,113 @@ impl Index {
         files: &Range<usize>,
         cancel: &Cancel,
     ) -> Result<BTreeMap<u32, LongList<i64>>> {
-        let mut shifts: BTreeMap<u32, LongList<i64>> = BTreeMap::new();
         let file_of = |posting: &Posting| parts_of(*posting).0 as usize;
+        let mut found = Vec::with_capacity(keys.len());
         for (&(key, place), start) in keys.iter().zip(starts) {
             cancel.check()?;
             let places = self.useful_postings_of(key);
             if *start == 0 {
                 *start = places.partition_point(|place| file_of(place) < files.start) as u32;
             }
-            let places = places.iter().skip(*start as usize);
-            let places = places.take_while(|place| file_of(place) < files.end);
-            for (file, other) in places.copied().map(parts_of) {
-                *start += 1;
-                shifts
-                    .entry(file)
-                    .or_default()
-                    .push(i64::from(other) - i64::from(place));
+            let places = places.get(*start as usize..).unwrap_or_default();
+            let places = places
+                .get(..places.partition_point(|place| file_of(place) < files.end))
+                .unwrap_or_default();
+            *start += places.len() as u32;
+            found.push((i64::from(place), places));
+        }
+        let mut votes = Votes::new(found.iter().map(|(_, places)| places.len()).sum());
+        for &(place, places) in &found {
+            cancel.check()?;
+            for (file, other) in places.iter().copied().map(parts_of) {
+                votes.add(file, i64::from(other) - place);
+            }
+        }
+        let mut shifts: BTreeMap<u32, LongList<i64>> = BTreeMap::new();
+        for &(place, places) in &found {
+            cancel.check()?;
+            for (file, other) in places.iter().copied().map(parts_of) {
+                let shift = i64::from(other) - place;
+                if votes.may_be_enough(file, shift) {
+                    shifts.entry(file).or_default().push(shift);
+                }
             }
         }
         Ok(shifts)
+    }
+}
+
+/// Counts roughly how many words have about the same distance in a file: several files and distances share a counter, so it may be too many, but never too few. Nearly all distances of a large index are chance, and only these few megabytes are touched for them.
+struct Votes {
+    counts: Vec<u8>,
+    mask: usize,
+}
+
+impl Votes {
+    const COUNTERS_FOR_EACH: usize = 8;
+    const MOST_COUNTERS: usize = 1 << 24;
+    /// An odd number that spreads the files over the counters.
+    const SPREAD: usize = 0x9E37_79B1;
+
+    fn new(shifts: usize) -> Self {
+        let len = (shifts * Self::COUNTERS_FOR_EACH)
+            .next_power_of_two()
+            .min(Self::MOST_COUNTERS);
+        Self {
+            counts: vec![0; len],
+            mask: len - 1,
+        }
+    }
+
+    /// Distances next to each other have the same counter or neighbours.
+    const fn counter(&self, file: u32, shift: i64) -> usize {
+        (file as usize)
+            .wrapping_mul(Self::SPREAD)
+            .wrapping_add((shift >> 1) as usize)
+            & self.mask
+    }
+
+    fn add(&mut self, file: u32, shift: i64) {
+        let counter = self.counter(file, shift);
+        if let Some(count) = self.counts.get_mut(counter) {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    fn may_be_enough(&self, file: u32, shift: i64) -> bool {
+        let counter = self.counter(file, shift);
+        let count = |counter: usize| u32::from(self.counts.get(counter & self.mask).copied().unwrap_or(0));
+        count(counter.wrapping_sub(1)) + count(counter) + count(counter + 1) >= MIN_VOTES
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_distance_with_enough_votes_is_left_out() {
+        const FILES: u32 = 50;
+        const SHIFTS: i64 = 40;
+        let mut random = 1_u32;
+        let mut next = |limit: u32| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 16) % limit
+        };
+        let found: Vec<(u32, i64)> = (0..2000)
+            .map(|_| (next(FILES), i64::from(next(SHIFTS as u32)) - SHIFTS / 2))
+            .collect();
+        let mut votes = Votes::new(found.len());
+        for &(file, shift) in &found {
+            votes.add(file, shift);
+        }
+        let mut left_out = 0;
+        for &(file, shift) in &found {
+            let near = |other: &&(u32, i64)| other.0 == file && other.1.abs_diff(shift) <= 1;
+            let is_enough = found.iter().filter(near).count() >= MIN_VOTES as usize;
+            assert!(!is_enough || votes.may_be_enough(file, shift));
+            left_out += u32::from(!votes.may_be_enough(file, shift));
+        }
+        assert!(left_out > 0);
     }
 }
