@@ -9,31 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "aldio"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "libm",
- "md-5",
- "memchr",
- "memmap2",
- "once_cell",
- "rayon",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "aldio-cli"
-version = "0.1.0"
-dependencies = [
- "aldio",
- "clap",
- "ctrlc",
- "serde_json",
-]
-
-[[package]]
 name = "aligned-vec"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -140,6 +115,31 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "audia"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "libm",
+ "md-5",
+ "memchr",
+ "memmap2",
+ "once_cell",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "audia-cli"
+version = "0.1.0"
+dependencies = [
+ "audia",
+ "clap",
+ "ctrlc",
+ "serde_json",
 ]
 
 [[package]]
@@ -1378,6 +1378,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vidia"
+version = "0.1.0"
+dependencies = [
+ "atomig",
+ "bitflags",
+ "cfg-if",
+ "crc32fast",
+ "imagia",
+ "libloading",
+ "md-5",
+ "memchr",
+ "memmap2",
+ "miniz_oxide",
+ "parking_lot",
+ "paste",
+ "serde",
+ "serde_json",
+ "static_assertions",
+ "strum",
+ "thiserror",
+ "to_method",
+ "wide",
+ "windows",
+ "zerocopy",
+]
+
+[[package]]
+name = "vidia-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ctrlc",
+ "imagia",
+ "md-5",
+ "serde_json",
+ "vidia",
+]
+
+[[package]]
 name = "wasm-bindgen"
 version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1428,45 +1467,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
 dependencies = [
  "bytemuck",
-]
-
-[[package]]
-name = "widoe"
-version = "0.1.0"
-dependencies = [
- "atomig",
- "bitflags",
- "cfg-if",
- "crc32fast",
- "imagia",
- "libloading",
- "md-5",
- "memchr",
- "memmap2",
- "miniz_oxide",
- "parking_lot",
- "paste",
- "serde",
- "serde_json",
- "static_assertions",
- "strum",
- "thiserror",
- "to_method",
- "wide",
- "windows",
- "zerocopy",
-]
-
-[[package]]
-name = "widoe-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "ctrlc",
- "imagia",
- "md-5",
- "serde_json",
- "widoe",
 ]
 
 [[package]]

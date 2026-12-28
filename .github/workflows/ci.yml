@@ -21,9 +21,9 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      aldio: ${{ steps.projects.outputs.aldio }}
+      audia: ${{ steps.projects.outputs.audia }}
       imagia: ${{ steps.projects.outputs.imagia }}
-      widoe: ${{ steps.projects.outputs.widoe }}
+      vidia: ${{ steps.projects.outputs.vidia }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -53,25 +53,25 @@ jobs:
           uv run ruff check
           uv run pyrefly check
 
-  aldio:
+  audia:
     needs: changes
-    if: needs.changes.outputs.aldio == 'true'
-    uses: ./.github/workflows/aldio.yml
+    if: needs.changes.outputs.audia == 'true'
+    uses: ./.github/workflows/audia.yml
 
   imagia:
     needs: changes
     if: needs.changes.outputs.imagia == 'true'
     uses: ./.github/workflows/imagia.yml
 
-  widoe:
+  vidia:
     needs: changes
-    if: needs.changes.outputs.widoe == 'true'
-    uses: ./.github/workflows/widoe.yml
+    if: needs.changes.outputs.vidia == 'true'
+    uses: ./.github/workflows/vidia.yml
 
   # The only check to require in the protection of main: projects that were skipped count as passed.
   passed:
     if: always()
-    needs: [changes, quality, python, aldio, imagia, widoe]
+    needs: [changes, quality, python, audia, imagia, vidia]
     runs-on: ubuntu-latest
     steps:
       - run: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}

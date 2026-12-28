@@ -1,0 +1,57 @@
+[package]
+name = "vidia-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+vidia = { path = "..", default-features = false, features = ["containers", "h264", "hevc", "vp8", "vp9", "mpeg2", "mpeg4", "h263", "vc1", "msmpeg4", "theora", "ffv1", "prores", "dnxhd", "dv", "mjpeg", "check", "repair", "smart-cut", "similar"] }
+
+[features]
+# rav1d is fuzzed by its authors, takes most of the time to build and is a hundred times slower with a sanitizer
+av1 = ["vidia/av1"]
+
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "demux"
+path = "fuzz_targets/demux.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "check"
+path = "fuzz_targets/check.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "repair"
+path = "fuzz_targets/repair.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "trim"
+path = "fuzz_targets/trim.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false

@@ -1,7 +1,7 @@
 [project]
 name = "rust-multimedia-tools"
 version = "0.0.0"
-description = "Python helper scripts of aldio, imagia and widoe"
+description = "Python helper scripts of audia, imagia and vidia"
 requires-python = ">=3.13"
 dependencies = []
 
@@ -68,7 +68,7 @@ ignore = [
 [tool.pyrefly]
 python-version = "3.13"
 # scripts import their neighbours
-search-path = ["aldio/scripts", "imagia/scripts", "widoe/scripts", "widoe/scripts/codes"]
+search-path = ["audia/scripts", "imagia/scripts", "vidia/scripts", "vidia/scripts/codes"]
 # optional modules of imagia scripts, installed only where these are run
 ignore-missing-imports = ["*"]
 project-includes = ["."]

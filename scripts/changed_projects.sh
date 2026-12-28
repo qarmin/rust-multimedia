@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-declare -A changed=([aldio]=false [imagia]=false [widoe]=false)
+declare -A changed=([audia]=false [imagia]=false [vidia]=false)
 
 mark_all() {
     for project in "${!changed[@]}"; do changed[${project}]=true; done
@@ -17,11 +17,11 @@ else
     while IFS= read -r file; do
         case "${file}" in
             "") ;;
-            aldio/*) changed[aldio]=true ;;
-            # widoe is built with imagia, but not with its tests and tools
-            imagia/src/* | imagia/vendor/* | imagia/Cargo.toml) changed[imagia]=true changed[widoe]=true ;;
+            audia/*) changed[audia]=true ;;
+            # vidia is built with imagia, but not with its tests and tools
+            imagia/src/* | imagia/vendor/* | imagia/Cargo.toml) changed[imagia]=true changed[vidia]=true ;;
             imagia/*) changed[imagia]=true ;;
-            widoe/*) changed[widoe]=true ;;
+            vidia/*) changed[vidia]=true ;;
             docs/* | LICENSE* | README.md | CLAUDE.md | AGENTS.md | CHANGELOG.md | .gitignore) ;;
             # shared files: Cargo.toml, Cargo.lock, clippy.toml, workflows, ...
             *) mark_all ;;
@@ -29,4 +29,4 @@ else
     done <<<"${files}"
 fi
 
-for project in aldio imagia widoe; do echo "${project}=${changed[${project}]}"; done
+for project in audia imagia vidia; do echo "${project}=${changed[${project}]}"; done

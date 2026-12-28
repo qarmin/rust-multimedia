@@ -1,0 +1,44 @@
+name: audia
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: audia
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+      - run: cargo test -p audia -p audia-cli --all-features --locked
+
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy
+          targets: thumbv7em-none-eabihf,wasm32-unknown-unknown
+      - run: scripts/check_features.sh
+
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy,rustfmt
+          workspaces: audia/bench
+      - run: cargo fmt --manifest-path bench/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path bench/Cargo.toml --all-targets --locked -- -D warnings

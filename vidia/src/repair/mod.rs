@@ -1,0 +1,227 @@
+//! Repair of damaged files: what is left of the original is written into a new, valid file of the same container.
+//!
+//! Nothing is encoded again. Packets that are cut off or cannot be decoded are left out together with the pictures
+//! predicted from them, so every picture of the result is one of the original.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use vidia::repair::{Outcome, RepairOptions, repair};
+//!
+//! let file = vidia::MappedFile::open("broken.mp4")?;
+//! if let Outcome::Repaired(result) = repair(&file, &RepairOptions::default())? {
+//!     println!("{} pictures kept, {} lost", result.frames_kept, result.frames_lost);
+//!     result.output.save("repaired.mp4", vidia::Existing::Keep, &vidia::Control::default())?;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+#[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
+mod bare;
+mod finder;
+#[cfg(all(feature = "mp4", any(feature = "dnxhd", feature = "mjpeg", feature = "prores")))]
+mod intra;
+mod judge;
+mod reference;
+mod salvage;
+
+use std::{fmt, iter};
+
+pub use reference::Reference;
+
+use crate::{
+    check::{CheckOptions, Verdict, check},
+    containers::{Output, rewrite},
+    control::{Control, Stage, Unit},
+    error::Result,
+    limits::Limits,
+    threads::Threads,
+};
+
+/// Shares of the time a repair takes, as far as anyone can tell before it.
+const CHECK_SHARE: f64 = 0.5;
+const REWRITE_SHARE: f64 = 0.3;
+/// Of each of the searches that follow when nothing else helps.
+const SEARCH_SHARE: f64 = 0.05;
+
+#[derive(Debug, Clone, Default)]
+pub struct RepairOptions {
+    pub limits: Limits,
+    pub control: Control,
+    /// One unless said otherwise. The same `Threads` can serve several files at once.
+    pub threads: Threads,
+    /// Keep packets that were read but do not decode without errors. More of the video remains, with visible damage.
+    pub keep_damaged: bool,
+    /// An intact file from the same camera or program, for files that lost the description of their video.
+    pub reference: Option<Reference>,
+}
+
+impl RepairOptions {
+    fn for_part(&self, share: f64) -> Self {
+        Self {
+            control: self.control.part(share),
+            ..self.clone()
+        }
+    }
+}
+
+/// How the data of a repaired file was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Method {
+    /// The container could be read; damaged packets were left out.
+    Rewritten,
+    /// The index was there but pointed to wrong places, because bytes are missing or were added or the index itself is
+    /// damaged; the packets were found around them.
+    Relinked,
+    /// The beginning of the file is damaged, the description of the tracks was found by searching the whole file.
+    HeadersFound,
+    /// The index is lost; the pictures were found one by one and have a new one. The sound is lost, and the frame rate is
+    /// a guess where the stream does not tell.
+    IndexRebuilt,
+}
+
+impl fmt::Display for Method {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Rewritten => "rewritten",
+            Self::Relinked => "offsets corrected",
+            Self::HeadersFound => "headers found",
+            Self::IndexRebuilt => "index rebuilt",
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Repaired<'a> {
+    pub output: Output<'a>,
+    pub method: Method,
+    /// Coded pictures in the new file.
+    pub frames_kept: u64,
+    /// Coded pictures that were readable but left out. What a cut file lacks is not known and not counted.
+    pub frames_lost: u64,
+    /// Packets of sound and other tracks in the new file.
+    pub other_packets: u64,
+    /// Packets of sound that were readable but broken, and left out. `None` when nothing tells whether there was any: sound is not
+    /// found without its index, which is the case for [`Method::IndexRebuilt`] and for an index that is cut in front of it.
+    pub sound_lost: Option<u64>,
+    /// Every picture of the new file decodes without an error.
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Outcome<'a> {
+    /// Nothing is wrong with the file.
+    Intact,
+    Repaired(Box<Repaired<'a>>),
+    /// Nothing useful could be recovered; the text tells why.
+    Unrecoverable(String),
+    /// The file is of a kind this library cannot judge.
+    Unsupported(String),
+}
+
+/// Checks a file and, when it is damaged, puts together a new one from what is left.
+pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>> {
+    let report = check(
+        data,
+        &CheckOptions {
+            limits: options.limits,
+            control: options.control.part(CHECK_SHARE),
+            max_problems: usize::MAX,
+            threads: options.threads.clone(),
+            ..CheckOptions::default()
+        },
+    )?;
+    match report.verdict {
+        Verdict::Intact => {
+            options.control.finish();
+            return Ok(Outcome::Intact);
+        }
+        Verdict::Unsupported if report.packets > 0 => {
+            options.control.finish();
+            return Ok(Outcome::Unsupported(report.unsupported.join(", ")));
+        }
+        _ => {}
+    }
+    let mut reason = "nothing in the file describes its content".to_owned();
+    let opened = rewrite::open(data, options.limits, options.control.flag()).ok();
+    let attempts = opened.map(|demuxer| (Method::Rewritten, demuxer)).into_iter();
+    let search = || {
+        let control = &options.control;
+        let _meter = control.stage(Stage::Searching, Unit::Bytes, 0, SEARCH_SHARE);
+        rewrite::recover(data, options.limits, control.flag())
+    };
+    let searched = iter::once_with(search).flatten();
+    let searched = searched.map(|demuxer| (Method::HeadersFound, demuxer));
+    for (method, demuxer) in attempts.chain(searched) {
+        // what the checker read is not what a search for headers finds
+        let report = (method == Method::Rewritten).then_some(&report);
+        let share = if method == Method::Rewritten {
+            REWRITE_SHARE
+        } else {
+            SEARCH_SHARE
+        };
+        let result = salvage::salvage(demuxer, data, method, report, &options.for_part(share));
+        options.control.check()?;
+        match result {
+            Ok(Some(result)) => {
+                options.control.finish();
+                return Ok(Outcome::Repaired(Box::new(result)));
+            }
+            Ok(None) => "no picture could be decoded".clone_into(&mut reason),
+            Err(error) => reason = error.to_string(),
+        }
+    }
+    if let Some(result) = with_new_index(data, options)? {
+        options.control.finish();
+        return Ok(Outcome::Repaired(Box::new(result)));
+    }
+    options.control.check()?;
+    options.control.finish();
+    Ok(Outcome::Unrecoverable(reason))
+}
+
+/// Finds pictures that no index leads to.
+#[cfg_attr(
+    not(all(
+        feature = "mp4",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores"
+        )
+    )),
+    expect(clippy::unnecessary_wraps, reason = "there is nothing to search for")
+)]
+fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+    #[cfg(all(
+        feature = "mp4",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores"
+        )
+    ))]
+    let rebuilt = |demuxer: crate::containers::mp4::bare::BareDemuxer<'a>| {
+        let options = options.for_part(SEARCH_SHARE);
+        salvage::salvage(Box::new(demuxer), data, Method::IndexRebuilt, None, &options)
+    };
+    #[cfg(all(feature = "mp4", any(feature = "dnxhd", feature = "mjpeg", feature = "prores")))]
+    if let Some(demuxer) = intra::open(data, options)?
+        && let Some(result) = rebuilt(demuxer)?
+    {
+        return Ok(Some(result));
+    }
+    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
+    if let Some(demuxer) = bare::open(data, &options.for_part(SEARCH_SHARE))?
+        && let Some(result) = rebuilt(demuxer)?
+    {
+        return Ok(Some(result));
+    }
+    let _ = (data, options);
+    Ok(None)
+}

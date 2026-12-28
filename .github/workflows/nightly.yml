@@ -45,9 +45,9 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          cargo ${{ matrix.zig && 'zigbuild' || 'build' }} --release --locked --target ${{ matrix.target }} -p aldio-cli -p imagia-cli -p widoe-cli
+          cargo ${{ matrix.zig && 'zigbuild' || 'build' }} --release --locked --target ${{ matrix.target }} -p audia-cli -p imagia-cli -p vidia-cli
           mkdir dist
-          for name in aldio imagia widoe; do
+          for name in audia imagia vidia; do
               cp "target/${{ matrix.out }}/release/${name}${{ matrix.ext }}" "dist/${{ matrix.name }}_${name}${{ matrix.ext }}"
           done
 
