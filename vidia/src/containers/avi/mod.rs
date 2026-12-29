@@ -14,7 +14,7 @@ mod writer;
 
 use std::{borrow::Cow, time::Duration};
 
-use chunk::{Chunk, FourCc, LIST, RIFF};
+use chunk::{Chunk, FourCc, IDX1, JUNK, LIST, RIFF};
 use index::{ChunkIndex, IndexReader, is_packet, stream_of};
 
 use super::{
@@ -41,8 +41,6 @@ const STRH: FourCc = *b"strh";
 const STRF: FourCc = *b"strf";
 const VPRP: FourCc = *b"vprp";
 const INDX: FourCc = *b"indx";
-const IDX1: FourCc = *b"idx1";
-const JUNK: FourCc = *b"JUNK";
 const TYPE_VIDEO: FourCc = *b"vids";
 /// Frames of DV together with the sound in them.
 const TYPE_INTERLEAVED: FourCc = *b"iavs";
@@ -125,6 +123,8 @@ pub struct AviDemuxer<'a> {
     info: MediaInfo,
     streams: Vec<Stream>,
     index: ChunkIndex,
+    /// End of the index behind the first list of data.
+    index_end: Option<usize>,
     first_movi: usize,
     header: Chunk,
     errors: Vec<Error>,
@@ -178,6 +178,7 @@ impl<'a> AviDemuxer<'a> {
             info: MediaInfo::default(),
             streams: Vec::new(),
             index: ChunkIndex::default(),
+            index_end: None,
             first_movi: 0,
             header: Chunk {
                 id: LIST,
@@ -253,6 +254,7 @@ impl<'a> AviDemuxer<'a> {
         }
         if let Some(index) = riff.child(self.data, IDX1) {
             has_index = true;
+            self.index_end = Some(index.end);
             reader.read_idx1(self.data, &index, movi);
         }
         self.index = ChunkIndex::new(reader.0);
@@ -277,6 +279,19 @@ impl<'a> AviDemuxer<'a> {
         .unwrap_or(self.data.len());
     }
 
+    /// Where the chunk behind this one begins. Some old programs left out the byte that fills up odd sizes.
+    fn behind(&self, chunk: &Chunk) -> usize {
+        let next = chunk.next();
+        let is_unpadded = next != chunk.end && !self.is_believable(next) && self.is_believable(chunk.end);
+        if is_unpadded { chunk.end } else { next }
+    }
+
+    /// Whether reading found nothing more behind this place although the index came before it: many programs fill the last sector
+    /// of a file with whatever is in their memory.
+    fn is_behind_all(&self, offset: usize) -> bool {
+        self.cursor.position >= self.data.len() && self.index_end.is_some_and(|end| end <= offset)
+    }
+
     fn is_believable(&self, offset: usize) -> bool {
         let Some(id) = self.data.get(offset..).and_then(|rest| rest.first_chunk::<4>()) else {
             return false;
@@ -292,7 +307,7 @@ impl<'a> AviDemuxer<'a> {
             let next = if chunk.list.is_some() {
                 chunk.start
             } else {
-                chunk.next()
+                self.behind(&chunk)
             };
             next >= self.data.len() || self.is_believable(next)
         })
@@ -328,7 +343,8 @@ impl<'a> AviDemuxer<'a> {
                 let is_wanted = usize::from(entry.stream) == track;
                 before = (is_wanted && entry.is_key).then(|| self.cursor.clone());
                 self.cursor.last_chunk = Some((self.cursor.position, entry.size as usize));
-                self.cursor.position = Chunk::behind(self.cursor.position, entry.size as usize);
+                let chunk = Chunk::of_size(self.cursor.position, entry.size as usize);
+                self.cursor.position = self.behind(&chunk);
                 let time = if entry.is_packet {
                     self.count(entry.stream.into(), entry.size as usize)
                 } else {
@@ -374,7 +390,7 @@ impl<'a> AviDemuxer<'a> {
                 self.resynchronize(offset + 1);
                 self.count_lost(offset);
                 let skipped = self.data.get(offset..self.cursor.position).unwrap_or_default();
-                return if skipped.iter().all(|&byte| byte == 0) {
+                return if skipped.iter().all(|&byte| byte == 0) || self.is_behind_all(offset) {
                     Ok(None)
                 } else {
                     Err(error)
@@ -389,6 +405,9 @@ impl<'a> AviDemuxer<'a> {
             // a size that is only wrong is told from a cut file by the chunks that still follow
             self.resynchronize(offset + 1);
             self.count_lost(offset);
+            if stream_of(chunk.id).is_none() && self.is_behind_all(offset) {
+                return Ok(None);
+            }
             return Err(Error::Truncated {
                 what: "RIFF chunk",
                 offset: offset as u64,
@@ -399,12 +418,15 @@ impl<'a> AviDemuxer<'a> {
         if is_foreign && chunk.next() < self.data.len() && !self.is_believable(chunk.next()) {
             self.resynchronize(offset + 1);
             self.count_lost(offset);
+            if self.is_behind_all(offset) {
+                return Ok(None);
+            }
             return Err(Error::Malformed {
                 what: "RIFF chunk that does not belong here",
                 offset: offset as u64,
             });
         }
-        self.cursor.position = chunk.next();
+        self.cursor.position = self.behind(&chunk);
         if is_foreign {
             self.count_lost(offset);
         }

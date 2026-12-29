@@ -27,7 +27,7 @@ Part of the rust-multimedia workspace: manifests, lints, `justfile`, CI and targ
 ## Traps
 
 - No version is published and none will be soon: any API, public or private, may be changed freely, no compatibility code (`docs/DECISIONS.md`).
-- "Unsupported" is never a verdict about a file: a codec or feature the library lacks must not be reported as damage. A false alarm on a healthy file is the worst error of `check`: compare every stricter rule with conformance streams (`scripts/compare_decoding.py`).
+- "Unsupported" is never a verdict about a file: a codec or feature the library lacks must not be reported as damage. A false alarm on a healthy file is the worst error of `check`: compare every stricter rule with conformance streams (`scripts/compare_decoding.py`) and real films (`scripts/find_false_alarms.py`).
 - `ffmpeg` is only a reference for making fixtures and comparing results in development; library code and `cargo test` never start it.
 - Nothing that judges a file (`check`, `repair`) may decode with hardware: drivers conceal damage.
 - Input is hostile: no panic, no unbounded allocation, no endless loop. Check sizes against `Limits`, poll `Cancel` in long loops, `interrupt::requested()` in the rows of a decoder. Long operations take a `Control`, new files are written through `NewFile` (`docs/ARCHITECTURE.md`).

@@ -27,11 +27,11 @@ impl AviDemuxer<'_> {
             return None;
         }
         let is_damaged = if is_named {
-            !self.leads_on(Chunk::behind(offset, own_size as usize))
+            !self.leads_on(self.behind(&Chunk::of_size(offset, own_size as usize)))
         } else {
             !is_auxiliary(id) && stream_of(id).is_none_or(|stream| stream >= self.streams.len())
         };
-        let next = Chunk::behind(offset, size);
+        let next = self.behind(&Chunk::of_size(offset, size));
         let is_whole = next >= self.data.len() || self.is_believable(next);
         let start = offset + START;
         if !is_damaged || !is_whole || start + size > self.data.len() {
@@ -80,14 +80,14 @@ impl AviDemuxer<'_> {
             && let Some(entry) = index.entries_from(offset as u64).first()
             && entry.offset == offset as u64
         {
-            free = free.min(Chunk::behind(offset, entry.size as usize) as u64);
+            free = free.min(self.behind(&Chunk::of_size(offset, entry.size as usize)) as u64);
             self.correct(entry.stream.into(), size, entry.size as usize);
         }
         for entry in index.entries_from(free) {
             if entry.offset >= until {
                 break;
             }
-            let end = Chunk::behind(entry.offset as usize, entry.size as usize) as u64;
+            let end = self.behind(&Chunk::of_size(entry.offset as usize, entry.size as usize)) as u64;
             if entry.offset < free || end > until || !entry.is_packet {
                 continue;
             }

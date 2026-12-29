@@ -77,7 +77,93 @@ fn surplus_byte_behind_the_last_slice_is_no_damage() {
     assert_eq!(verdict_of(&data).verdict, Verdict::Damaged);
 }
 
-/// The encoder of YouTube ends the data of a slice up to 6 bits late.
+#[cfg(feature = "avi")]
+#[test]
+fn leftovers_behind_the_index_of_an_avi_file_are_no_damage() {
+    let healthy = read("avi/audio_mp3.avi");
+    // zeros that are no header, a chunk nobody knows, and one that is longer than the file
+    for junk in [
+        &[0, 0, 0xB8, 0x2E, 1, 2, 3, 4, 5, 6][..],
+        b"FXTC\x02\0\0\0abcdefghijkl",
+        b"abcdefghijkl",
+    ] {
+        let report = verdict_of(&[&healthy, junk].concat());
+        assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
+        let index = healthy.windows(4).position(|name| name == b"idx1").unwrap();
+        let report = verdict_of(&[&healthy[..index], junk].concat());
+        assert_eq!(report.verdict, Verdict::Damaged);
+    }
+}
+
+/// As old programs write them.
+#[cfg(feature = "avi")]
+#[test]
+fn avi_chunks_may_lack_the_byte_behind_odd_sizes() {
+    const UNPADDED: &[u8] = b"JUNK\x03\0\0\0abc";
+    let mut data = read("avi/audio_mp3.avi");
+    let healthy = verdict_of(&data);
+    let place = |data: &[u8], name: &[u8]| data.windows(4).position(|bytes| bytes == name).unwrap();
+    let index = place(&data, b"idx1");
+    for list in [4, place(&data, b"movi") - 4] {
+        let size: [u8; 4] = data[list..list + 4].try_into().unwrap();
+        let size = u32::from_le_bytes(size) + UNPADDED.len() as u32;
+        data[list..list + 4].copy_from_slice(&size.to_le_bytes());
+    }
+    data.splice(index..index, UNPADDED.iter().copied());
+    let report = verdict_of(&data);
+    assert_eq!(
+        (report.verdict, report.packets),
+        (Verdict::Intact, healthy.packets),
+        "{:?}",
+        report.problems
+    );
+}
+
+/// DVDs fill sectors behind an end code with ones.
+#[cfg(feature = "mpegps")]
+#[test]
+fn filler_between_packs_is_no_damage() {
+    const PACK: [u8; 4] = [0, 0, 1, 0xBA];
+    let data = read("mpegps/h264.vob");
+    let packs = data.windows(4).enumerate().filter(|(_, bytes)| *bytes == PACK);
+    let second = packs.map(|(at, _)| at).nth(1).unwrap();
+    let filled = [
+        &data[..second],
+        &[0, 0, 1, 0xB9],
+        &[0xFF; 700],
+        &data[second..],
+        &[0xFF; 700],
+    ]
+    .concat();
+    let report = verdict_of(&filled);
+    let healthy = verdict_of(&data);
+    assert_eq!(
+        (report.verdict, report.frames),
+        (Verdict::Intact, healthy.frames),
+        "{:?}",
+        report.problems
+    );
+}
+
+#[test]
+fn empty_tracks_of_quicktime_are_no_damage() {
+    let mut data = read("mp4/audio_moov_last.mp4");
+    let moov = data.windows(4).position(|name| name == b"moov").unwrap() - 4;
+    let end = moov + u32::from_be_bytes(data[moov..moov + 4].try_into().unwrap()) as usize;
+    let track = [b"trak", b"mdia", b"minf", b"stbl"]
+        .iter()
+        .rev()
+        .fold(Vec::new(), |inner, name| {
+            let size = inner.len() as u32 + 8;
+            [&size.to_be_bytes()[..], &name[..], &inner].concat()
+        });
+    let size = (end - moov + track.len()) as u32;
+    data[moov..moov + 4].copy_from_slice(&size.to_be_bytes());
+    data.splice(end..end, track);
+    assert_eq!(verdict_of(&data).verdict, Verdict::Intact);
+}
+
+/// The encoder of `YouTube` ends the data of a slice up to 6 bits late.
 #[cfg(feature = "h264")]
 #[test]
 fn surplus_bits_behind_the_arithmetic_code_are_no_damage() {

@@ -83,7 +83,7 @@ impl<'a> Movie<'a> {
                     break;
                 }
             };
-            if child.kind != kind::TRAK {
+            if child.kind != kind::TRAK || is_empty(&child) {
                 continue;
             }
             if movie.tracks.len() >= max_tracks {
@@ -188,6 +188,14 @@ fn parse_track_header(tkhd: &Mp4Box<'_>) -> Result<(u32, Orientation, Option<Pix
         _ => Orientation::UPRIGHT,
     };
     Ok((id, orientation, stretch((a, b), (c, d))))
+}
+
+/// `QuickTime` leaves tracks whose content was moved or deleted in the file, with nothing in their tables.
+fn is_empty(trak: &Mp4Box<'_>) -> bool {
+    let media = trak.child(kind::MDIA).and_then(|mdia| mdia.child(kind::MINF));
+    media
+        .and_then(|minf| minf.child(kind::STBL))
+        .is_some_and(|stbl| stbl.payload.is_empty())
 }
 
 impl<'a> Mp4Track<'a> {

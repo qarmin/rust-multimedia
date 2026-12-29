@@ -82,8 +82,8 @@ impl Syntax for EscapedLevel {
                 Ok((is_last, run, level))
             };
         }
-        // the lowest number is reserved
-        if level == 0 || level == -(1 << (size - 1)) {
+        // the lowest number is reserved, but not in Flash videos, whose encoders write it as well as zeros
+        if *self != Self::Sized && (level == 0 || level == -(1 << (size - 1))) {
             return Err("escaped coefficient");
         }
         Ok((is_last, run, level))
@@ -473,6 +473,19 @@ mod tests {
         let block = read_short_block(&data, codes(EscapedLevel::ByteOrLonger)).unwrap();
         assert_eq!(block[0], 401);
         read_short_block(&data, codes(EscapedLevel::Byte)).unwrap_err();
+    }
+
+    #[cfg(feature = "h263")]
+    #[test]
+    fn flash_videos_use_the_reserved_levels() {
+        let codes = ShortCodes {
+            escapes: EscapedLevel::Sized,
+            has_alternative: false,
+        };
+        // escape with 7 bits, last, no zeros before it, -64 and 0
+        let block = read_short_block(&[0b0000_0110, 0b1000_0001, 0, 0], codes).unwrap();
+        assert_eq!(block[0], -129);
+        read_short_block(&[0b0000_0110, 0b1000_0000, 0, 0], codes).unwrap();
     }
 
     #[cfg(feature = "h263")]
