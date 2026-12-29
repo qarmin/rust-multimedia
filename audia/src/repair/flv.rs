@@ -29,14 +29,24 @@ struct Damaged {
     samples: i64,
 }
 
-/// A packet of the old file.
+/// A tag of the old file with sound.
 struct Found {
     tag: Tag,
-    data: Vec<u8>,
-    /// In samples, as its length.
+    /// With their lengths in samples. MP3 may have several frames in a tag, and long PCM is handed out in several parts.
+    packets: Vec<(Vec<u8>, i64)>,
+    /// In samples.
     time: i64,
-    samples: i64,
     is_good: bool,
+}
+
+impl Found {
+    fn samples(&self) -> i64 {
+        self.packets.iter().map(|(_, samples)| samples).sum()
+    }
+
+    fn usual(&self) -> i64 {
+        self.packets.last().map_or(0, |(_, samples)| *samples)
+    }
 }
 
 struct Rebuilder<'w, 'o> {
@@ -59,6 +69,8 @@ struct Rebuilder<'w, 'o> {
     first: i64,
     /// Where the next packet should begin in the old file, in samples.
     expected: i64,
+    /// Where the last packet that the decoder got ends. A tag may hold several.
+    heard: i64,
     /// Samples in the last good packet.
     usual: i64,
     /// Samples that were left out so far.
@@ -117,6 +129,7 @@ pub(super) fn write(
         is_alone: !tags.iter().any(|tag| tag.role == TagRole::Picture),
         first,
         expected: first,
+        heard: first,
         usual: 0,
         removed: 0,
         silence_left: i64::try_from(limit).unwrap_or(i64::MAX),
@@ -131,21 +144,19 @@ pub(super) fn write(
             rebuilder.writer.copy(demuxer.input(), tag, time)?;
             continue;
         }
-        // Long ones are handed out in several parts.
         let mut found: Option<Found> = None;
         while let Some(packet) = next.take_if(|packet| packet.offset < tag.end()) {
             let is_good = rebuilder.is_right(&packet)?;
             let samples = packet.duration.unwrap_or(0).cast_signed();
             if let Some(found) = &mut found {
-                found.samples += samples;
+                found.packets.push((packet.data.into_owned(), samples));
                 found.is_good &= is_good;
             } else {
                 found = Some(Found {
                     tag,
                     time: packet.time.unwrap_or(0),
-                    samples,
+                    packets: vec![(packet.data.into_owned(), samples)],
                     is_good,
-                    data: packet.data.into_owned(),
                 });
             }
             next = demuxer.next_packet()?.map(owned);
@@ -185,9 +196,11 @@ impl Rebuilder<'_, '_> {
         let Some(decoder) = &mut self.decoder else {
             return Ok(true);
         };
-        if packet.time.is_some_and(|time| time > self.expected) {
+        let time = packet.time.unwrap_or(self.heard);
+        if time > self.heard {
             decoder.reset();
         }
+        self.heard = time + packet.duration.unwrap_or(0).cast_signed();
         match codecs::judge(&mut **decoder, packet, &mut self.samples, self.md5.is_some()) {
             Ok(()) => {
                 if let Some(md5) = &mut self.md5 {
@@ -216,7 +229,7 @@ impl Rebuilder<'_, '_> {
         if missing > 0 {
             self.run.add(found.tag.offset, self.expected, missing, &[]);
         }
-        self.expected = found.time + found.samples;
+        self.expected = found.time + found.samples();
         if !found.is_good {
             self.lose(found);
             return Ok(());
@@ -224,36 +237,63 @@ impl Rebuilder<'_, '_> {
         if !self.run.is_empty() {
             if let Some(filler) = &mut self.filler
                 && !self.has_sound
+                && let Some((packet, _)) = found.packets.first()
             {
-                filler.imitate(&found.data);
+                filler.imitate(packet);
             }
-            self.usual = self.usual.max(found.samples);
+            self.usual = self.usual.max(found.usual());
             self.end_run(input, Some(&found))?;
         }
         let time = self.time_of(&found);
-        let incomplete = self.filler.as_mut().filter(|filler| !filler.has_all_of(&found.data));
-        if let Some(silence) = incomplete.and_then(|filler| filler.silence_in(&found.data)) {
-            self.run.add(found.tag.offset, found.time, found.samples, &[]);
-            let run = std::mem::take(&mut self.run);
-            self.changes.push(run.change(ChangeKind::Silenced, &self.track));
-            return self.write_packet(time, &silence);
+        if let Some(filler) = &self.filler
+            && found
+                .packets
+                .first()
+                .is_some_and(|(packet, _)| !filler.has_all_of(packet))
+        {
+            return self.silence_start(&found);
         }
         if let Some(filler) = &mut self.filler {
-            filler.went_on(&found.data);
+            found.packets.iter().for_each(|(packet, _)| filler.went_on(packet));
         }
         self.has_sound = true;
-        self.usual = found.samples;
+        self.usual = found.usual();
         self.last_time = time;
         self.writer.copy(input, found.tag, time)
     }
 
+    /// Frames at the start of a good tag need some that are not in the new file.
+    fn silence_start(&mut self, found: &Found) -> Result<()> {
+        let mut time = found.time;
+        for (packet, samples) in &found.packets {
+            let incomplete = self.filler.as_mut().filter(|filler| !filler.has_all_of(packet));
+            let silence = incomplete.and_then(|filler| filler.silence_in(packet));
+            if silence.is_some() {
+                self.run.add(found.tag.offset, time, *samples, &[]);
+            } else {
+                if let Some(filler) = &mut self.filler {
+                    filler.went_on(packet);
+                }
+                self.has_sound = true;
+                self.usual = *samples;
+            }
+            let place = self.millis(time - self.removed);
+            self.write_packet(place, silence.as_deref().unwrap_or(packet))?;
+            time += samples;
+        }
+        let run = std::mem::take(&mut self.run);
+        if !run.is_empty() {
+            self.changes.push(run.change(ChangeKind::Silenced, &self.track));
+        }
+        Ok(())
+    }
+
     fn lose(&mut self, found: Found) {
-        self.run.add(found.tag.offset, found.time, found.samples, &[]);
-        self.damaged.push(Damaged {
-            tag: found.tag,
-            data: found.data,
-            samples: found.samples,
-        });
+        self.run.add(found.tag.offset, found.time, found.samples(), &[]);
+        let tag = found.tag;
+        let packets = found.packets.into_iter();
+        self.damaged
+            .extend(packets.map(|(data, samples)| Damaged { tag, data, samples }));
     }
 
     /// The time that the old file tells, as long as it can be right.
@@ -317,7 +357,8 @@ impl Rebuilder<'_, '_> {
                 false
             }
             ChangeKind::Kept if !damaged.is_empty() => {
-                for Damaged { tag, .. } in &damaged {
+                let of_tags = damaged.chunk_by(|one, other| one.tag.offset == other.tag.offset);
+                for Damaged { tag, .. } in of_tags.filter_map(<[_]>::first) {
                     self.last_time = tag.time.unwrap_or(self.last_time).max(self.last_time);
                     self.writer.copy(input, *tag, self.last_time)?;
                 }

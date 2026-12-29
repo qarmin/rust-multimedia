@@ -533,3 +533,32 @@ fn the_times_tell_how_long_frames_of_other_types_of_aac_are() {
     let samples = demuxer.tracks()[0].samples.unwrap();
     assert!(samples.abs_diff(count * SAMPLES) < count * SAMPLES / 50, "{samples}");
 }
+
+#[test]
+fn frames_behind_damage_in_the_same_tag_are_judged_as_well() {
+    let healthy = lossy("mp3.flv");
+    let mut file = healthy[..HEADER_BYTES].to_vec();
+    let sounds: Vec<_> = tags(&healthy).into_iter().filter(|(kind, _)| *kind == SOUND).collect();
+    for [(_, first), (_, second)] in sounds.as_chunks().0 {
+        let body = |tag: &Range<usize>| &healthy[tag.start + TAG_HEADER_BYTES..tag.end - SIZE_BYTES];
+        // the second one comes without the byte that tells the format
+        let both = [body(first), &body(second)[1..]].concat();
+        let mut tag = healthy[first.start..][..TAG_HEADER_BYTES].to_vec();
+        tag[1..4].copy_from_slice(&(both.len() as u32).to_be_bytes()[1..]);
+        file.extend(tag);
+        file.extend(&both);
+        file.extend(((TAG_HEADER_BYTES + both.len()) as u32).to_be_bytes());
+    }
+    assert_eq!(verdict(&file), Verdict::Intact);
+    let whole = length(&file);
+    let places = tags(&file);
+    // nothing behind the last one tells how long it was
+    for (_, place) in &places[1..places.len() - 1] {
+        let at = place.start + place.len() / 2;
+        let damaged = [&file[..at + 2], &file[at..]].concat();
+        let mut out = Cursor::new(Vec::new());
+        let report = repair(&damaged[..], &mut out, &RepairOptions::default()).unwrap();
+        assert_eq!(report.outcome, Outcome::Repaired, "{at}");
+        assert_eq!(length(&out.into_inner()), whole, "{at}");
+    }
+}
