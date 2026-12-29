@@ -795,6 +795,7 @@ MATROSKA = [
     Sample("mpegps/ac3.vob", sound(48000, "mono"), ["-c:a", "ac3", "-b:a", "448k"]),
     Sample("avi_lossy/mp3.avi", sound(22050, "mono", 0.5), [*LAME, "-b:a", "32k"]),
     Sample("avi_lossy/aac.avi", sound(22050, "stereo", 0.5), [*AAC, "-b:a", "48k"]),
+    Sample("avi_lossy/surround.avi", sound(48000, "5.1", 0.15), [*AAC, "-b:a", "200k"]),
     Sample(
         "avi_lossy/he_aac_info.avi",
         sound(22050, "stereo", 0.5),
