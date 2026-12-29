@@ -74,6 +74,8 @@
 - `trim`: AAC, AC-3 and MPEG audio in MPEG-PS and MPEG-TS is cut between frames, everything else there (DTS, LATM) between PES packets, which may be a third of a second long. Where two parts lie so near each other that both need one packet, a frame that ends in it loses one half. Uncompressed sound in one packet that two parts share stays with the first of them.
 - `trim`, `split`: sound of a recording from before its first whole picture is left out, also when everything is wanted.
 - `trim`: a part of Vorbis from Ogg in a Matroska file begins up to 30 ms off, until the first packet that has a time in the old file, as the times in between are guessed from their number and not from the sizes of the blocks.
+- `trim`, `join`: sound of TTA in Matroska, whose packets all have the same length but the last one, is copied as it is, so a short packet lands in the middle of a joined file and decoders lose sound there; `trim` with several parts as well.
+- Matroska: DTS out of MPEG-TS is not copied into it, although `A_DTS` exists.
 - `trim`: chapters of MP4 that are only in a track of text, not in the user data (`chpl`), keep their number, but not always their times when the new file is MP4 as well.
 - `trim`: a cut at a recovery point of H.264 makes ffmpeg complain about marked references that are not there (`mmco: unref short failure`); the pictures are right.
 - `pictures`: VP8 leaves out only pictures whose header says that nothing refers to them, as recordings of WebRTC have them, H.264 none in streams whose fields come in packets of their own. A picture counts as needed when a slice could refer to it, whether a block does or not. Videos whose packets have no times or wrong ones (MPEG-PS with few times, AVI with B pictures) are decoded without shortcuts.

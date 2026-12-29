@@ -20,6 +20,7 @@ What concerns only sound or tags is in `audia/docs/EXTERNAL_DEPS.md`. `scripts/g
 - `flvmux`, `eflvmux`: with PCM, A-law or mu-law the length in the notes is that of the largest number (2^64 ns, about 584 years), and with a source that does not begin at 0 the length holds the start as well, 3602.6 s for a file of 2.6 s. The verdict is a wrong length, and a repair writes the right one. Status: to report.
 - `eflvmux` without `flv-track-mode` for several tracks writes H.265 as codec 8 without its settings, which no program can read. It is reported as unsupported. Status: to report.
 - `asfmux`: packets are longer than they say and their padding is not counted. Workaround: `src/containers/asf/packet.rs`. Status: to report.
+- `oggmux` with a pause in Vorbis from `vorbisenc`: the numbers of the pages skip one, as if a page were lost, and what follows the pause is counted from the wrong position, so most of the sound is not played by anybody. vidia reports a missing page; audia ignores the numbers, because packets and positions fit together. Status: to report.
 - `mxfmux` stops with a failed assertion when the source does not begin at 0. Status: to report.
 - `opusparse` in front of a muxer breaks Opus with more than two channels, no program can decode it; without `opusparse` the file is right. The sound is reported as damaged. Status: to report.
 
