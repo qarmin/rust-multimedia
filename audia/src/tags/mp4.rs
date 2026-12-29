@@ -140,6 +140,13 @@ impl ItemList {
         })
     }
 
+    /// Takes items of another list, except for kinds that this one has.
+    pub(super) fn add_missing(&mut self, other: Self) {
+        let own: Vec<_> = self.items.iter().map(|item| item.kind).collect();
+        let missing = other.items.into_iter().filter(|item| !own.contains(&item.kind));
+        self.items.extend(missing);
+    }
+
     pub(super) fn render(&self) -> Parts {
         let mut data = Parts::default();
         for item in &self.items {

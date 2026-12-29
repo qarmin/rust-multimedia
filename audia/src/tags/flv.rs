@@ -33,7 +33,7 @@ mod kind {
 }
 
 /// Names of ffmpeg and of other programs that differ from those of all other formats.
-static NAMES: [(TagKey, &str); 13] = [
+static NAMES: [(TagKey, &str); 14] = [
     (TagKey::Title, "title"),
     (TagKey::Artist, "artist"),
     (TagKey::Album, "album"),
@@ -47,10 +47,14 @@ static NAMES: [(TagKey, &str); 13] = [
     (TagKey::Copyright, "copyright"),
     (TagKey::Encoder, "encoder"),
     (TagKey::Artist, "author"),
+    (TagKey::Artist, "creator"),
 ];
 
 /// Numbers with these names tell places in the file, or its size.
 const PLACES: [&[u8]; 3] = [b"filepositions", b"filesize", b"lastkeyframelocation"];
+
+/// Room that GStreamer keeps for the places of the key pictures.
+const FILLER: &[u8] = b"gstfiller";
 
 #[derive(Debug, Clone)]
 struct Item {
@@ -261,6 +265,9 @@ impl TagStore for FlvNotes {
         let mut fields = Vec::new();
         for item in &self.items {
             cancel.check()?;
+            if item.name.bytes() == FILLER {
+                continue;
+            }
             if let Some(text) = text_of(item.value.bytes()).filter(|text| text.len() <= MAX_TEXT) {
                 let name = from_utf8_or_latin1(item.name.bytes());
                 let text = from_utf8_or_latin1(text);
@@ -382,5 +389,16 @@ mod tests {
         let deep = entry("a", &[kind::OBJECT]).repeat(1000);
         let deep = [NAME, &[kind::MAP, 0, 0, 0, 1], &deep].concat();
         assert!(FlvNotes::parse(&deep.into(), &cancel).unwrap().is_none());
+    }
+
+    #[test]
+    fn room_of_gstreamer_is_no_tag() {
+        let text = |text: &[u8]| [&[kind::TEXT, 0, text.len() as u8], text].concat();
+        let entries = [entry("gstfiller", &text(b"    ")), entry("creator", &text(b"one"))].concat();
+        let notes = [NAME, &[kind::MAP, 0, 0, 0, 2], &entries, END].concat();
+        let notes = FlvNotes::parse(&notes.into(), &Cancel::default()).unwrap().unwrap();
+        let fields = notes.fields(&Cancel::default()).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!((&fields[0].key, fields[0].value.as_str()), (&TagKey::Artist, "one"));
     }
 }

@@ -33,6 +33,33 @@ pub(super) fn until_zero(bytes: &[u8]) -> &[u8] {
     bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
+/// Text as GStreamer writes strings of its own configuration, which its Matroska muxer does in tags: in quotes and with a backslash in
+/// front of everything but letters, digits and a few signs, bytes outside of ASCII as three octal digits.
+pub(super) fn without_gstreamer_escapes(text: &str) -> Option<String> {
+    const PLAIN: &[u8] = b"_-+/:.";
+    let mut bytes = text.strip_prefix('"')?.strip_suffix('"')?.bytes();
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut has_escape = false;
+    while let Some(byte) = bytes.next() {
+        plain.push(match byte {
+            b'\\' => {
+                has_escape = true;
+                match bytes.next()? {
+                    high @ b'0'..=b'3' => {
+                        let mut digit = || bytes.next().filter(|digit| (b'0'..=b'7').contains(digit));
+                        let (middle, low) = (digit()?, digit()?);
+                        (high - b'0') << 6 | (middle - b'0') << 3 | (low - b'0')
+                    }
+                    escaped => escaped,
+                }
+            }
+            byte if byte.is_ascii_alphanumeric() || PLAIN.contains(&byte) => byte,
+            _ => return None,
+        });
+    }
+    has_escape.then(|| String::from_utf8(plain).ok()).flatten()
+}
+
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Appends to a text.
@@ -101,5 +128,27 @@ mod tests {
             assert_eq!(from_base64(text.as_bytes(), &cancel).unwrap().unwrap(), data.as_bytes());
         }
         assert_eq!(from_base64(b"a?", &cancel).unwrap(), None);
+    }
+
+    #[test]
+    fn strings_of_gstreamer_are_plain_text() {
+        let plain = |text| without_gstreamer_escapes(text);
+        assert_eq!(
+            plain(r#""Za\305\274\303\263\305\202\304\207\ 3/4""#).as_deref(),
+            Some("Zażółć 3/4")
+        );
+        assert_eq!(plain(r#""\"b\"\,\ \\""#).as_deref(), Some(r#""b", \"#));
+        for other in [
+            r#""Heroes""#,
+            r#""two words""#,
+            r#""a\""#,
+            r#""a\30""#,
+            r#""\377""#,
+            r"a\ b",
+            "\"",
+            "",
+        ] {
+            assert_eq!(plain(other), None, "{other}");
+        }
     }
 }

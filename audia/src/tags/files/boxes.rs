@@ -8,6 +8,7 @@ use super::{
     new_text_track::{NewTextTrack, forget_text_tracks},
     outer::keep,
     read_tag,
+    song_track::{forget_song_items, read_song_items},
     text_track::{FULL_BOX_BYTES, HANDLER, LONG_OFFSETS, OFFSETS, TRACK, read_chapters},
 };
 use crate::{
@@ -24,10 +25,10 @@ use crate::{
 };
 
 const MOVIE: [u8; 4] = *b"moov";
-const USER_DATA: [u8; 4] = *b"udta";
-const META: [u8; 4] = *b"meta";
+pub(super) const USER_DATA: [u8; 4] = *b"udta";
+pub(super) const META: [u8; 4] = *b"meta";
 const CHAPTERS: [u8; 4] = *b"chpl";
-const LIST: [u8; 4] = *b"ilst";
+pub(super) const LIST: [u8; 4] = *b"ilst";
 const FREE: [u8; 4] = *b"free";
 pub(super) const FRAGMENT: [u8; 4] = *b"moof";
 const SEGMENT_INDEX: [u8; 4] = *b"sidx";
@@ -103,6 +104,9 @@ impl Mp4File {
         let damaged = || Error::damaged("the description of the sound (moov) is broken", body.start);
         let movie = parse_atoms(&read_tag(input, &body, "the description of the sound (moov)")?).ok_or_else(damaged)?;
         let mut items = keep(items_of(&movie, body.start, &input.control().cancel), problems)?.flatten();
+        if let Some(song) = read_song_items(&movie, &input.control().cancel)? {
+            items.get_or_insert_default().add_missing(song);
+        }
         if items.as_ref().is_none_or(|items| items.chapters.is_none()) {
             let chapters = read_chapters(&movie, input)?;
             if !chapters.is_empty() {
@@ -129,6 +133,7 @@ impl Mp4File {
         let mut items = self.items.take().unwrap_or_default();
         let cancel = &input.control().cancel.clone();
         apply(&mut items, edit, cancel)?;
+        forget_song_items(&mut self.movie, cancel)?;
         let mut track = None;
         if items.are_chapters_new {
             forget_text_tracks(&mut self.movie, self.has_fragments, cancel)?;
@@ -229,7 +234,7 @@ pub(super) fn child(atoms: &[Atom], kind: [u8; 4]) -> Option<&Atom> {
 }
 
 /// Version and flags of `meta`, which QuickTime leaves out, and its boxes.
-fn parse_meta(body: &Shared) -> Option<(Shared, Vec<Atom>)> {
+pub(super) fn parse_meta(body: &Shared) -> Option<(Shared, Vec<Atom>)> {
     let bytes = body.bytes();
     let is_quicktime = bytes.get(4..8) == Some(&HANDLER);
     let (version, rest) = bytes.split_at_checked(if is_quicktime { 0 } else { FULL_BOX_BYTES })?;

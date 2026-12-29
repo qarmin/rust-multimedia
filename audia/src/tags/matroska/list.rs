@@ -14,7 +14,7 @@ use crate::{
     tags::{
         TagKey,
         data::{MAX_ITEMS, MAX_TEXT, Shared, retain},
-        text::{from_utf8_or_latin1, until_zero},
+        text::{from_utf8_or_latin1, until_zero, without_gstreamer_escapes},
     },
 };
 
@@ -195,7 +195,8 @@ fn short_text(fields: &[Piece]) -> Option<Shared> {
 }
 
 fn decode(text: &Shared) -> String {
-    from_utf8_or_latin1(until_zero(text.bytes()))
+    let text = from_utf8_or_latin1(until_zero(text.bytes()));
+    without_gstreamer_escapes(&text).unwrap_or(text)
 }
 
 #[derive(Debug, Clone, Default)]

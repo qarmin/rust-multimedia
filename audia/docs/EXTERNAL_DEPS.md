@@ -23,3 +23,15 @@ Problems in external projects and their workarounds. Current state only. Nothing
 - In front of filters that want planar samples, such as `channelmap`, packed ones of 64 bit floating point become integers of 64 bits, which changes them slightly and turns 1.0 into -1.0. Example: AIFF-C of `f64be` with 7.1. Workaround: `aformat=sample_fmts=dblp` in front of it, `SIDES_LAST` in `scripts/measure_formats.py`. Status: pitfall for comparisons.
 - Conversion to fewer bits cuts the low bits off instead of rounding, so `-f s16le` of a file with 24 bits differs from `audia decode --format s16` by up to 1. Compare native samples instead. Status: pitfall, not a bug.
 - Monkey's Audio with 24 bits is decoded wrongly for some files, while the checksum of every frame agrees with audia. Example: `sine-24bit-mac1326-c5000.ape` and `24bit-interim-mono-fast.ape` of the public sample collection. Files with more than two channels or 32 bits are refused. Workaround: `tests/corpus/ape/vendor_*.ape.json` hold the MD5 of the original sound. Status: pitfall for comparisons.
+
+## Muxers of GStreamer 1.26.11 and 1.28.10 (their files have to be read)
+
+What `mp4mux`, `matroskamux` and others write that differs from the specifications or from every other program. `vidia/scripts/gstreamer_files.py` makes the files. What concerns pictures or whole recordings is in `vidia/docs/EXTERNAL_DEPS.md`.
+
+- `matroskamux`, `webmmux`: texts of tags are written as GStreamer serializes strings, in quotes, with a backslash in front of spaces and bytes outside of ASCII in octal: `"Za\305\274\303\263\305\202\304\207"`. Example: a FLAC with the title `Zażółć`, `filesrc ! flacparse ! flacdec ! opusenc ! matroskamux`. Workaround: `without_gstreamer_escapes` in `src/tags/text.rs`. Status: to report.
+- `mp4mux`, `qtmux`: title, artist and most other tags of a song stand in the box `udta` of the track and not in that of the file, where all other programs look. Workaround: `src/tags/files/song_track.rs`, only for files with a single track; a change moves them to the usual place. Status: to report.
+- `flvmux`: the notes hold a text `gstfiller` of blanks, room for places of key pictures. Workaround: `FILLER` in `src/tags/flv.rs`. Status: pitfall, not a bug.
+- `avimux`: speed, sizes and lengths of compressed sound are written only when the file is finished. Workaround: `src/containers/avi/speed.rs`. Status: pitfall, not a bug.
+- `mp4mux`, `qtmux`, `isomp4mux`: A-law, mu-law and PCM get one entry in the sample table for every buffer instead of every sample, and the first packet of Opus is told shorter by the pre-skip. Workaround: `src/containers/mp4/tables/quirks.rs`. Status: to report.
+- `isomp4mux`: the edit list of AAC, AC-3 and Opus ends after the first packets, so ffmpeg plays 0.05 s of the file, and that of AC-3 may start at a time far behind the end. Workaround: `SoundTrack::correct_edit` in `src/containers/mp4/movie.rs`. Status: to report.
+- `asfmux`: sound begins 1000 hours after the pictures when the encoders number their times differently. No workaround, the tracks are read by themselves. Status: to report.

@@ -356,6 +356,42 @@ fn a_missing_byte_of_padding_is_added() {
     }
 }
 
+/// The muxers of GStreamer put them there when a song is all there is.
+#[test]
+fn tags_of_the_only_track_of_mp4_are_those_of_the_file() {
+    const HEADER: usize = 8;
+    let place = |data: &[u8], kind: &[u8; 4]| data.windows(4).position(|bytes| bytes == kind).unwrap() - 4;
+    let size = |data: &[u8], at: usize| u32::from_be_bytes(*data[at..].first_chunk().unwrap()) as usize;
+    let clear = TagEdit {
+        is_clear: true,
+        ..TagEdit::default()
+    };
+    let sample = samples("mp4")
+        .into_iter()
+        .find(|sample| sample.name == "aac_stereo.m4a");
+    let whole = sample.unwrap().data;
+    let (mut data, _) = write(&whole, &clear.clone().set(TagKey::Title, "in the track"), "m4a");
+    let track = place(&data, b"trak");
+    let user_data = place(&data, b"udta");
+    let track_end = track + size(&data, track);
+    let len = size(&data, user_data);
+    assert!(track < user_data && len > HEADER);
+    data[track_end..user_data + len].rotate_right(len);
+    let longer = ((track_end - track + len) as u32).to_be_bytes();
+    data[track..track + 4].copy_from_slice(&longer);
+
+    let title = |data: &[u8]| {
+        let found = tags::read(data, &TagOptions::default()).unwrap();
+        found.get(&TagKey::Title).map(str::to_owned)
+    };
+    assert_eq!(title(&data).as_deref(), Some("in the track"));
+    let (changed, _) = write(&data, &TagEdit::default().set(TagKey::Title, "new"), "m4a");
+    assert_eq!(title(&changed).as_deref(), Some("new"));
+    assert!(!changed.windows(12).any(|bytes| bytes == b"in the track"));
+    let (removed, _) = write(&changed, &clear, "m4a");
+    assert_eq!(title(&removed), None);
+}
+
 /// The clusters stay where they are, so the tables of places in the file stay right.
 #[test]
 fn tags_of_matroska_go_to_the_end_and_are_found_again() {

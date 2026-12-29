@@ -22,6 +22,7 @@ mod ogg;
 mod outer;
 #[cfg(feature = "matroska")]
 mod segment;
+mod song_track;
 mod text_track;
 mod wave64;
 
