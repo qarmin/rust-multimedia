@@ -87,9 +87,10 @@ def packets_of(path: Path) -> list[tuple[str, ...]]:
         "csv=p=0",
         str(path),
     )
-    return sorted(
-        (tuple(line.split(",")) for line in output.stdout.decode().splitlines()), key=lambda packet: packet[0]
-    )
+    # a comma ends the line of a packet with side data
+    packets = (tuple(line.rstrip(",").split(",")) for line in output.stdout.decode().splitlines())
+    # the notes of FLV are packets of data for ffprobe
+    return sorted((packet for packet in packets if packet[0] != "data"), key=lambda packet: packet[0])
 
 
 def compare_verdicts(path: Path, expected: str, programs: Collection[str] = (VIDIA, AUDIA)) -> Iterator[str]:
