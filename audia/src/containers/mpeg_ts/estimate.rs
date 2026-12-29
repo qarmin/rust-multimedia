@@ -63,11 +63,11 @@ impl Estimate {
         let begin = start + layout.start as u64;
         let end = input.size();
         let len = end.saturating_sub(begin);
-        let stride = layout.stride as u64;
+        let group = layout.group_bytes() as u64;
         // Only the last part may end inside of a packet.
         let part = |from: u64, bytes: u64| -> Range<u64> {
-            let from = begin + from / stride * stride;
-            from..end.min(from + bytes / stride * stride)
+            let from = begin + from / group * group;
+            from..end.min(from + bytes / group * group)
         };
         let mut measured = Measured::default();
         #[cfg_attr(not(feature = "std"), expect(unused_mut, reason = "only the first stream is read"))]

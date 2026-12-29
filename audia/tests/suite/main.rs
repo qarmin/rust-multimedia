@@ -51,6 +51,7 @@ mod stream;
 mod tags;
 mod truehd;
 mod ts_damage;
+mod ts_rtp;
 mod ts_tables;
 mod undecoded;
 mod verify;

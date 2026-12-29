@@ -4,8 +4,9 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use super::{
-    Found, LAYOUTS, LONGEST_STRIDE, Layout, PACKET_BYTES, Payload, READ_PACKETS, SYNC, TABLE_OF_PROGRAMS,
-    TABLE_OF_SERVICES, step, unnamed, walk,
+    Found, PACKET_BYTES, Payload, READ_PACKETS, SYNC, TABLE_OF_PROGRAMS, TABLE_OF_SERVICES,
+    layout::{LAYOUTS, LONGEST_STRIDE, Layout},
+    step, unnamed, walk,
 };
 use crate::{containers::pieces::Pieces, control::LongList, error::Result, input::Input, problem::Problems};
 
@@ -23,7 +24,7 @@ fn find_chain(data: &[u8]) -> Option<(usize, usize)> {
     /// Every packet has at least one of a body and an adaptation field.
     const HAS_ANYTHING: u8 = 0x30;
     let is_packet = |packet: &[u8]| matches!(packet, [SYNC, _, _, flags, ..] if flags & HAS_ANYTHING != 0);
-    LAYOUTS.into_iter().find_map(|Layout { stride, start }| {
+    LAYOUTS.into_iter().find_map(|Layout { stride, start, .. }| {
         let mut places = (1..stride).map(|place| (place, place + start));
         places.find(|&(_, sync)| {
             let mut packets = (0..LONG_CHAIN).map(|index| data.get(sync + index * stride..));

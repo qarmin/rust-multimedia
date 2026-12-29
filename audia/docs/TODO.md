@@ -23,7 +23,7 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - FLV: several tracks in one tag were only read from bytes made by hand; their names, which newer programs may write into the notes, are not read
 - AAC with two languages and no list of channels (broadcasts of Japan): only one real file, whose second language is a steady tone
 - ADPCM of Flash in FLV with gaps between its times: silence is put into them, ffmpeg puts none; which one is right was not looked at
-- AAC in LATM: HE-AAC, version 1 of the description, a stream that begins inside of a frame
+- AAC in LATM: version 1 of the description
 - AU: old files of Sun whose size counts the header
 - chapters of MP4: texts without a letter count as gaps, edit lists of the track are not looked at; whether iTunes and Books show the track of text that is written
 - FLAC in CAF: files of Apple; ffmpeg writes senseless lengths, which are replaced by those of the frames
@@ -40,7 +40,7 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - cut and repaired files in players: DVD players with program streams (also PCM), Opus in MPEG-TS whose first 50 packets are hidden, the table for seeking in Musepack 8
 - repair of films in program streams without their start, whose new file begins with the rest of a frame; files whose first whole pack has a system header are not recognized without their start
 - AVI without its start: tables of more than 4 MiB at the end (films of about two hours) are not found
-- AAC in LATM in WAV: only a sample of our own; HE-AAC in LATM in MPEG-TS
+- AAC in LATM in WAV: only a sample of our own
 - AC-3 with gains for a smaller range of levels: ffmpeg writes none, so no sample shows what `full_range` changes
 - `ReaderOptions::conceal`: only tried with tones, never listened to with real music
 - seeking by `Cues` in a film of some GB, compared with playing through
@@ -140,7 +140,7 @@ Wishes that come up again and again in the titles of issues of Symphonia, not ne
 - DFPWM: two channels, whose order of bits is not known, and bare files, which nothing tells from other data
 - MPEG-TS: other streams of sound than the first one are played and checked, but builds without `std` do not know them, and `repair` mends only the first one; Opus whose descriptor names other channels than the usual ones; a stream that only goes forward needs its tables in the first 8 MiB; it keeps the sound in front of the first tables only as far as `StreamSource` still has it
 - MPEG-TS, PCM of broadcasts and studios (SMPTE ST 302): the loudspeakers of more than two channels are not told and stay unknown; coded sound inside of it (Dolby E, AC-3 and others in bursts of SMPTE ST 337) makes the whole stream unsupported, also when only one of its pairs of channels has it, and when such a stream is the first one, a second one with PCM is not played; `repair` and `cut` write the four bits that AES3 sends along with every sample anew, which loses emphasis, time codes and the number of the first channel; a recording of a real broadcast was never seen
-- MPEG-TS: packets with 12 bytes of RTP in front of every seven of them are not recognized (`01c56b0dc1.ts` of samples.ffmpeg.org)
+- MPEG-TS with headers of RTP: other numbers of packets behind a header than seven, headers with extensions, a file that begins between two headers
 - MPEG-TS, repair: the packets of other streams are copied with their own damage; a file with checksums behind its packets (204 bytes) loses them; a file that ends too early next to pictures is not filled up
 - MPEG-TS, verify: repaired files next to real video and with a clock of its own, on players other than ffmpeg; `.m2ts` of cameras; recordings of broadcasts
 - DTS: `.dtshd` has no tags, `repair` and `cut`, which would have to change the numbers in its other chunks; DTS-HD without a core (DTS Express), files with 14 bits in a word (discs of music, also inside of WAV), silent frames, without which `repair` can only leave damaged ones out; how long a termination frame is was read from the standard, no file with one was at hand

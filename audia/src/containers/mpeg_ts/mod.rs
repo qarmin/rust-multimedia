@@ -5,6 +5,7 @@ mod clock;
 mod estimate;
 #[cfg(all(feature = "repair", any(feature = "aac", feature = "opus", feature = "pcm")))]
 mod framing;
+mod layout;
 #[cfg(feature = "std")]
 mod live;
 #[cfg(feature = "opus")]
@@ -32,6 +33,7 @@ pub(crate) use self::writer::TsWriter;
 pub(crate) use self::writer::{TICKS, TIME_RATE, duration_of};
 use self::{
     estimate::Estimate,
+    layout::{LONGEST_STRIDE, Layout, PACKET_BYTES, RTP_HEADER_BYTES, SURE_PACKETS, SYNC, is_rtp_header},
     rest::walk_from_start,
     streams::{Kind, has_others, language_of, others_beside, programs_of, sound_of},
     unnamed::Unnamed,
@@ -53,41 +55,11 @@ use crate::{
     problem::{Problem, Problems},
 };
 
-const SYNC: u8 = 0x47;
-const PACKET_BYTES: usize = 188;
-/// Packets of Blu-ray and cameras begin with a time of 4 bytes, those of some receivers end with 16 bytes for correction.
-const LAYOUTS: [Layout; 3] = [
-    Layout { stride: 188, start: 0 },
-    Layout { stride: 192, start: 4 },
-    Layout { stride: 204, start: 0 },
-];
-/// Packets that have to follow each other when a file is recognized.
-const SURE_PACKETS: usize = 5;
-const LONGEST_STRIDE: usize = 204;
 const TABLE_OF_PROGRAMS: u16 = 0;
 const TABLE_OF_SERVICES: u16 = 0x11;
 /// Below are only tables, above only filler.
 const PIDS_OF_STREAMS: Range<u16> = 0x20..0x1fff;
 const READ_PACKETS: usize = 512;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Layout {
-    stride: usize,
-    start: usize,
-}
-
-impl Layout {
-    fn find(start: &[u8]) -> Option<Self> {
-        LAYOUTS.into_iter().find(|layout| {
-            let syncs = start
-                .iter()
-                .skip(layout.start)
-                .step_by(layout.stride)
-                .take(SURE_PACKETS);
-            start.len() >= layout.stride * 2 && syncs.copied().all(|byte| byte == SYNC)
-        })
-    }
-}
 
 pub(super) fn is_start(start: &[u8]) -> bool {
     Layout::find(start).is_some()
@@ -373,10 +345,23 @@ fn step(
     size: u64,
     (layout, packets): (Layout, usize),
 ) -> Result<Option<u64>> {
-    let len = (size - offset).min((layout.stride * packets) as u64);
-    let data = input.up_to(offset, len as usize)?;
+    let wanted = if layout.has_rtp {
+        layout.group_bytes()
+    } else {
+        layout.stride * packets
+    };
+    let len = (size - offset).min(wanted as u64);
+    let mut offset = offset;
+    let mut data = input.up_to(offset, len as usize)?;
     if data.is_empty() {
         return Ok(None);
+    }
+    if layout.has_rtp
+        && is_rtp_header(data)
+        && let Some(packets) = data.get(RTP_HEADER_BYTES..).filter(|packets| !packets.is_empty())
+    {
+        data = packets;
+        offset += RTP_HEADER_BYTES as u64;
     }
     let mut done = 0;
     while let Some(packet) = data.get(done..done + PACKET_BYTES) {
@@ -402,6 +387,9 @@ fn step(
             found.is_cut_off = true;
             return Ok(None);
         }
+        return Ok(Some(place));
+    }
+    if layout.has_rtp && done > 0 && is_rtp_header(rest) {
         return Ok(Some(place));
     }
     let next = (1..rest.len()).find(|&next| {
