@@ -99,6 +99,7 @@ mod image_sequences;
 #[cfg(all(feature = "common", feature = "professional", feature = "raw"))]
 mod info_matches_decode;
 #[cfg(feature = "jpeg2000")]
+mod j2k_colour;
 mod j2k_components;
 #[cfg(feature = "jpeg2000")]
 mod j2k_part2;
