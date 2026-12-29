@@ -29,7 +29,7 @@ const DATE: u8 = 11;
 const LONG_STRING: u8 = 12;
 const DEEPEST: usize = 16;
 /// Values that are wrong in a file with other packets: sizes, and places in the file.
-const OUTDATED: [&[u8]; 9] = [
+const OUTDATED: [&[u8]; 10] = [
     b"filesize",
     b"datasize",
     b"videosize",
@@ -39,6 +39,8 @@ const OUTDATED: [&[u8]; 9] = [
     b"lastkeyframelocation",
     b"keyframes",
     b"hasKeyframes",
+    // room for them that GStreamer leaves, and over which ffmpeg does not get
+    b"gstfiller",
 ];
 const DURATION_NAME: &str = "duration";
 const MILLISECONDS: f64 = 1000.0;
@@ -323,8 +325,14 @@ mod tests {
 
     #[test]
     fn the_script_keeps_what_is_still_true() {
-        let mut script = vec![STRING, 0, 2, b'o', b'n', LIST, 0, 0, 0, 3];
-        for (name, value) in [("duration", 9.0_f64), ("filesize", 100.0), ("width", 64.0)] {
+        let mut script = vec![STRING, 0, 2, b'o', b'n', LIST, 0, 0, 0, 4];
+        let values = [
+            ("duration", 9.0_f64),
+            ("filesize", 100.0),
+            ("gstfiller", 1.0),
+            ("width", 64.0),
+        ];
+        for (name, value) in values {
             script.extend((name.len() as u16).to_be_bytes());
             script.extend(name.as_bytes());
             script.push(NUMBER);
@@ -334,6 +342,7 @@ mod tests {
         let changed = changed_script(&script, 2.5).unwrap();
         assert_eq!(super::super::tracks::metadata(&changed, "duration"), Some(2.5));
         assert_eq!(super::super::tracks::metadata(&changed, "filesize"), None);
+        assert_eq!(super::super::tracks::metadata(&changed, "gstfiller"), None);
         assert_eq!(super::super::tracks::metadata(&changed, "width"), Some(64.0));
         assert_eq!(value_length(&changed[5..], 0), Some(changed.len() - 5));
         assert_eq!(changed_script(&script[..30], 2.5), None);

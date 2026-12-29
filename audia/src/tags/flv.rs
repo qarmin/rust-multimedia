@@ -53,7 +53,7 @@ static NAMES: [(TagKey, &str); 14] = [
 /// Numbers with these names tell places in the file, or its size.
 const PLACES: [&[u8]; 3] = [b"filepositions", b"filesize", b"lastkeyframelocation"];
 
-/// Room that GStreamer keeps for the places of the key pictures.
+/// Room that GStreamer keeps for the places of the key pictures. ffmpeg reads none of the notes when it is long.
 const FILLER: &[u8] = b"gstfiller";
 
 #[derive(Debug, Clone)]
@@ -196,6 +196,9 @@ impl FlvNotes {
             let start = reader.at;
             reader.pass(name, 0)?;
             let places = core::mem::take(&mut reader.places);
+            if name == FILLER {
+                continue;
+            }
             items.push(Item {
                 name: whole.part(name),
                 value: whole.part(reader.data.get(start..reader.at)?),
@@ -265,9 +268,6 @@ impl TagStore for FlvNotes {
         let mut fields = Vec::new();
         for item in &self.items {
             cancel.check()?;
-            if item.name.bytes() == FILLER {
-                continue;
-            }
             if let Some(text) = text_of(item.value.bytes()).filter(|text| text.len() <= MAX_TEXT) {
                 let name = from_utf8_or_latin1(item.name.bytes());
                 let text = from_utf8_or_latin1(text);
@@ -400,5 +400,7 @@ mod tests {
         let fields = notes.fields(&Cancel::default()).unwrap();
         assert_eq!(fields.len(), 1);
         assert_eq!((&fields[0].key, fields[0].value.as_str()), (&TagKey::Artist, "one"));
+        let new = notes.render().joined(&Cancel::default()).unwrap();
+        assert!(!new.bytes().windows(FILLER.len()).any(|name| name == FILLER));
     }
 }
