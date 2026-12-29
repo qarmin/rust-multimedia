@@ -73,6 +73,14 @@ impl Logical<'_> {
             is_behind_gap: false,
         }
     }
+
+    /// The pictures of the page are the next ones, whatever its number: GStreamer leaves one out where a new source begins.
+    fn goes_on_with(&self, page: &Page<'_>) -> bool {
+        let last = page.granule.and_then(|granule| self.mapping.time(granule));
+        let most = self.time.map(|next| next.saturating_add(page.packets() as i64 - 1));
+        let is_near = last.zip(most).is_some_and(|(last, most)| last <= most);
+        self.mapping.is_video() && self.unfinished.is_none() && !page.is_continued && is_near
+    }
 }
 
 /// How far the file is read.
@@ -333,7 +341,8 @@ impl<'a> OggDemuxer<'a> {
             let end = self.place.start + stream.time_base.seconds(stream.mapping.end(time));
             self.place.end = self.place.end.max(end);
         }
-        if stream.next_page.is_some_and(|expected| expected != page.number) {
+        let is_next = stream.next_page.is_none_or(|expected| expected == page.number);
+        if !is_next && (self.place.is_page_damaged || !stream.goes_on_with(&page)) {
             self.errors.push_back(Error::Malformed {
                 what: "Ogg: a page is missing",
                 offset,

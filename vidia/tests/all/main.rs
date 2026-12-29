@@ -13,6 +13,7 @@ mod index_times;
 mod late_start;
 mod mp4_of_gstreamer;
 mod mux_sound;
+mod ogg;
 mod pictures;
 mod remux;
 mod repair;

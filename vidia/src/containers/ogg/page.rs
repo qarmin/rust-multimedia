@@ -176,6 +176,12 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// Packets that end on this page.
+    pub(super) fn packets(&self) -> usize {
+        let ends = self.segments.iter().filter(|&&size| size < FULL_SEGMENT);
+        ends.count()
+    }
+
     /// The page as it was written, when the wrong byte is in front of its content.
     pub(super) fn corrected(self, file: &[u8], correction: Correction) -> Self {
         let header = file.get(self.start..).and_then(|page| page.first_chunk::<HEADER>());

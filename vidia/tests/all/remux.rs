@@ -400,43 +400,6 @@ fn sound_of_ogg_gets_its_times() {
     }
 }
 
-/// Only the position of the last page tells how long the last packet of sound is, which may be longer than others.
-#[test]
-fn sound_of_ogg_keeps_its_end() {
-    const MAGIC: &[u8] = b"OggS\0";
-    const SERIAL: u32 = 1;
-    const LATER: u64 = 200;
-    let last_page = |data: &[u8]| {
-        let is_sound = |&at: &usize| data[at..].starts_with(MAGIC) && data[at + 14..at + 18] == SERIAL.to_le_bytes();
-        (0..data.len() - 27).rev().find(is_sound).unwrap()
-    };
-    let end = |data: &[u8]| {
-        let at = last_page(data) + 6;
-        u64::from_le_bytes(data[at..at + 8].try_into().unwrap())
-    };
-    let mut data = sample("remux/vorbis_opus.ogv");
-    let start = last_page(&data);
-    let later = end(&data) + LATER;
-    let count = usize::from(data[start + 26]);
-    let sizes = &data[start + 27..start + 27 + count];
-    let length = 27 + count + sizes.iter().map(|&size| usize::from(size)).sum::<usize>();
-    let page = &mut data[start..start + length];
-    page[6..14].copy_from_slice(&later.to_le_bytes());
-    page[22..26].fill(0);
-    let sum = page.iter().fold(0_u32, |sum, &byte| {
-        (0..8).fold(sum ^ u32::from(byte) << 24, |sum, _| {
-            (sum << 1) ^ if sum >> 31 == 1 { 0x04C1_1DB7 } else { 0 }
-        })
-    });
-    page[22..26].copy_from_slice(&sum.to_le_bytes());
-    let mut copy = Vec::new();
-    let options = TrimOptions::keep([Duration::ZERO..Duration::MAX]);
-    let trimmed = trim(&data, &options).unwrap();
-    trimmed.write_to(&mut copy, &Control::default()).unwrap();
-    assert!(is_intact(&copy));
-    assert_eq!(end(&copy), later);
-}
-
 #[test]
 fn bare_streams_can_be_cut() {
     for name in [
