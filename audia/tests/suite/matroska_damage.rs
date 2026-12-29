@@ -1,6 +1,6 @@
 //! Files of Matroska that get new clusters.
 
-use std::io::Cursor;
+use std::{io::Cursor, ops::Range};
 
 use audia::{
     check::{CheckOptions, Verdict, check},
@@ -235,6 +235,32 @@ fn clusters_far_apart_are_read() {
     let data = [live, far].concat();
     let report = check(data.as_slice(), &CheckOptions::default()).unwrap();
     assert_eq!(report.verdict, Verdict::Damaged);
+}
+
+/// The first packet of Vorbis has no samples, and writers may give each cluster its own share of packets.
+#[test]
+fn a_cluster_at_the_time_of_the_first_packet_of_vorbis_is_right() {
+    const TIMES: [u8; 14] = [0, 0, 3, 16, 39, 62, 86, 109, 132, 155, 179, 192, 194, 197];
+    let healthy = file_in("webm", "vorbis.webm");
+    let head = &healthy[..place_of(&healthy, &[0x1f, 0x43, 0xb6, 0x75])];
+    let packets = packets(&healthy);
+    assert_eq!(packets.len(), TIMES.len());
+    let cluster = |places: Range<usize>| {
+        let start = TIMES[places.start];
+        let blocks: Vec<_> = places
+            .map(|place| element(&[0xa3], &[&[0x81, 0, TIMES[place] - start, 0x80], &packets[place]]))
+            .collect();
+        element(
+            &[0x1f, 0x43, 0xb6, 0x75],
+            &[&element(&[0xe7], &[&[start]]), &blocks.concat()],
+        )
+    };
+    let mut data = [head, &cluster(0..1), &cluster(1..9), &cluster(9..14)].concat();
+    let segment = place_of(&data, &[0x18, 0x53, 0x80, 0x67]) + 4;
+    let size = (data.len() - segment - 8) as u64 | 1 << 56;
+    data[segment..segment + 8].copy_from_slice(&size.to_be_bytes());
+    let report = check(data.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
 }
 
 /// Where bytes are for the first time.

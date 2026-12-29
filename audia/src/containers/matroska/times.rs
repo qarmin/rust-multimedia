@@ -127,7 +127,8 @@ impl MatroskaDemuxer<'_> {
         };
         let old = i64::try_from(self.walk.cluster_time).unwrap_or(i64::MAX);
         let start = old.saturating_add(first);
-        let is_back = start <= told;
+        // The first packet of Vorbis has no samples, so a cluster behind it may begin at the same time.
+        let is_back = start < told || (start == told && step > 0);
         let is_gap = step > 0 && start.saturating_sub(told) > step.saturating_mul(2).saturating_add(TOLERANCE);
         if !(is_back || is_gap) || position < self.walk.compared {
             return Ok(());
