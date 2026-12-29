@@ -79,14 +79,14 @@ def main() -> int:
         dsec[row] += float(r["decode_ms"]) / 1e3
 
     lines = [
-        "# Podsumowanie",
+        "# Summary",
         "",
         (
-            "Współczynnik kompresji (bajty natywne / skompresowane) na kategorię; MP/s po całym korpusie, "
-            "dekodowanie dekoderem imagia (Deflate: zlib-rs). Pogrubione: najlepszy współczynnik w kolumnie. 'za wolny': jedno kodowanie obrazu tej kategorii przekracza limit czasu."
+            "Compression ratio (native / compressed bytes) per category; MP/s over the whole corpus, "
+            "decoded with imagia (Deflate: zlib-rs). Bold: the best ratio of the column. 'too slow': encoding one image of this category exceeds the time limit."
         ),
         "",
-        "| format | koder | język | " + " | ".join(categories) + " | kodowanie MP/s | dekodowanie MP/s |",
+        "| format | encoder | language | " + " | ".join(categories) + " | encoding MP/s | decoding MP/s |",
         "|---|---|---|" + "---|" * len(categories) + "---|---|",
     ]
     best = {c: max((native[(n, c)] / packed[(n, c)] for _, n in ROWS if packed[(n, c)]), default=0) for c in categories}
@@ -96,7 +96,7 @@ def main() -> int:
         cells = []
         for c in categories:
             if (name, c) in slow:
-                cells.append("za wolny")
+                cells.append("too slow")
             elif packed[(name, c)]:
                 ratio = native[(name, c)] / packed[(name, c)]
                 cells.append(f"**{ratio:.3f}**" if ratio == best[c] else f"{ratio:.3f}")

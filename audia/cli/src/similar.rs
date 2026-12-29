@@ -6,7 +6,7 @@ use std::{
     sync::Mutex,
 };
 
-use audia::fingerprint::{Fingerprint, Index, Shared};
+use audia::fingerprint::{Fingerprint, Index, Match, Shared, Similar};
 use serde_json::Value;
 
 use crate::{
@@ -28,7 +28,7 @@ pub(crate) struct Args {
     /// One JSON object for each pair and line
     #[arg(long)]
     json: bool,
-    /// Files to read at the same time, by default one for each core
+    /// Files to read and to compare at the same time, by default one for each core
     #[arg(long)]
     threads: Option<NonZeroUsize>,
 }
@@ -48,31 +48,68 @@ pub(crate) fn run(args: &Args) -> Result<Status, Box<dyn Error>> {
     let (paths, fingerprints): (Vec<_>, Vec<_>) = found.into_iter().unzip();
     let index = Index::new(fingerprints, &stop::control())?;
     let options = compare_options();
-    let mut out = io::stdout().lock();
-    for (number, path) in paths.iter().enumerate() {
-        for similar in index.similar_behind(number, &options)? {
-            let Some(other) = paths.get(similar.file) else { continue };
-            let (Some(first), Some(second)) = (index.files().get(number), index.files().get(similar.file)) else {
-                continue;
-            };
+    let compared = files::for_each_numbered(&paths, args.threads, args.json, |number, _| {
+        Ok(Pairs {
+            similar: index.similar_behind(number, &options)?,
+            number,
+            index: &index,
+            paths: &paths,
+        })
+    })?;
+    Ok(status.and(compared))
+}
+
+/// A file with all those behind it that are similar.
+struct Pairs<'a> {
+    number: usize,
+    similar: Vec<Similar>,
+    index: &'a Index,
+    paths: &'a [PathBuf],
+}
+
+impl Pairs<'_> {
+    fn others(&self) -> impl Iterator<Item = (&Path, Shared, &[Match])> {
+        let files = self.index.files();
+        self.similar.iter().filter_map(move |similar| {
+            let (first, second) = (files.get(self.number)?, files.get(similar.file)?);
             let shared = Shared::new(first, second, &similar.matches);
-            if args.json {
-                writeln!(out, "{}", pair_to_json(path, other, &shared, &similar.matches))?;
-                continue;
-            }
-            writeln!(
-                out,
-                "{} and {}: {}",
-                path.display(),
-                other.display(),
-                relation_to_text(&shared)
-            )?;
-            for found in &similar.matches {
+            Some((
+                self.paths.get(similar.file)?.as_path(),
+                shared,
+                similar.matches.as_slice(),
+            ))
+        })
+    }
+}
+
+impl Show for Pairs<'_> {
+    fn status(&self) -> Status {
+        Status::Good
+    }
+
+    fn to_json(&self, path: &Path) -> Value {
+        self.others()
+            .map(|(other, shared, matches)| pair_to_json(path, other, &shared, matches))
+            .collect()
+    }
+
+    fn write_json(&self, out: &mut dyn Write, path: &Path) -> io::Result<()> {
+        for (other, shared, matches) in self.others() {
+            writeln!(out, "{}", pair_to_json(path, other, &shared, matches))?;
+        }
+        Ok(())
+    }
+
+    fn write_text(&self, out: &mut dyn Write, path: &Path) -> io::Result<()> {
+        for (other, shared, matches) in self.others() {
+            let relation = relation_to_text(&shared);
+            writeln!(out, "{} and {}: {relation}", path.display(), other.display())?;
+            for found in matches {
                 writeln!(out, "  {}", match_to_text(found))?;
             }
         }
+        Ok(())
     }
-    Ok(status)
 }
 
 /// Only errors are shown while the files are read.

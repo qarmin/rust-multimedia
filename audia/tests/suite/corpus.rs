@@ -557,7 +557,7 @@ fn mpeg_audio_in_containers_with_a_wrong_sample_rate() {
     let options = ReaderOptions::default();
     let in_matroska = samples("webm").into_iter().filter(|sample| sample.name == "mp3.mka");
     let all: Vec<_> = in_matroska.chain(samples(MPEG_BOXES)).collect();
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 4);
     for sample in all {
         let (whole, expected) = decode_lossy(&sample);
         let ratio = signal_to_noise(&expected, &whole);
@@ -576,11 +576,14 @@ fn mpeg_audio_in_containers_with_a_wrong_sample_rate() {
                 data[tracks + checksum] = VOID;
             }
             "mp3.caf" => put(b"desc", 12, &f64::from(WRONG).to_be_bytes()),
-            _ => {
-                put(b"mp4a", 28, &(WRONG << 16).to_be_bytes());
+            name => {
+                let is_mp4 = name.ends_with(".mp4");
+                let entry = if is_mp4 { b"mp4a" } else { b".mp2" };
+                put(entry, 28, &(WRONG << 16).to_be_bytes());
                 put(b"mdhd", 16, &WRONG.to_be_bytes());
                 // Edits last longer as well.
-                put(b"mvhd", 16, &500_u32.to_be_bytes());
+                let movie_unit = if is_mp4 { 500 } else { WRONG };
+                put(b"mvhd", 16, &movie_unit.to_be_bytes());
             }
         }
         assert!(data != sample.data, "{}", sample.name);

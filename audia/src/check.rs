@@ -1,4 +1,4 @@
-//! Verdict about a file: its structure, then every packet of sound decoded.
+//! Verdict about a file: its structure, then every packet of sound read as if it were decoded.
 //!
 //! ```no_run
 //! # fn main() -> audia::Result<()> {
@@ -271,7 +271,7 @@ impl TrackCheck {
         let Some(decoder) = &mut self.decoder else {
             return Ok(());
         };
-        match decoder.decode(packet, samples) {
+        match codecs::judge(&mut **decoder, packet, samples, self.md5.is_some()) {
             Ok(()) => {
                 if let Some((md5, _)) = &mut self.md5 {
                     self.bytes.clear();

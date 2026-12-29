@@ -90,7 +90,7 @@ fn copy_blocks(
         let end = place.end.min(offset + u64::from(bytes));
         let len = (end - offset) as usize;
         let data = input.exactly(offset, len, "a block")?;
-        match decoder.decode(&packet_of(data, offset), &mut samples) {
+        match decoder.verify(&packet_of(data, offset), &mut samples) {
             Ok(()) => out.write(data)?,
             Err(error) if error.is_damage() => {
                 changes.push(Change::new(ChangeKind::Silenced, Some(offset)));
@@ -250,7 +250,7 @@ fn settle(
         if let Place::File { offset, bytes } = piece.place {
             let data = input.exactly(offset, bytes as usize, "a packet")?;
             is_right = filler.has_all_of(data);
-            if is_right && let Err(error) = decoder.decode(&packet_of(data, offset), &mut samples) {
+            if is_right && let Err(error) = decoder.verify(&packet_of(data, offset), &mut samples) {
                 if !error.is_damage() {
                     return Err(error);
                 }
@@ -301,7 +301,7 @@ fn settle(
                     if silence_bytes > MOST_SILENCE_BYTES {
                         return Err(Error::limit("the silence in the new file", MOST_SILENCE_BYTES));
                     }
-                    if decoder.decode(&packet_of(&data, 0), &mut samples).is_err() {
+                    if decoder.verify(&packet_of(&data, 0), &mut samples).is_err() {
                         decoder.reset();
                     }
                     Some(Content::New(data))

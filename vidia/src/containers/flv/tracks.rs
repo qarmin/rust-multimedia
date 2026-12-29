@@ -31,13 +31,17 @@ pub(super) fn metadata(data: &[u8], name: &str) -> Option<f64> {
 /// A track of sound, by the first byte of a tag or by the name of the codec in newer headers.
 fn sound(first: u8, id: Option<[u8; 4]>) -> TrackKind {
     const LOWEST_RATE: u32 = 5512;
+    const MP3: u8 = 2;
     const AAC: u8 = 10;
+    const MP3_OF_8_KHZ: u8 = 14;
     if let Some(id) = id {
         return TrackKind::Audio {
             codec: match &id {
                 b"mp4a" => AudioCodec::Aac,
                 b"ac-3" | b"ec-3" => AudioCodec::Ac3,
                 b"fLaC" => AudioCodec::Flac,
+                b".mp3" => AudioCodec::Mpeg,
+                b"Opus" => AudioCodec::Opus,
                 _ => AudioCodec::Other,
             },
             sample_rate: 0,
@@ -45,10 +49,10 @@ fn sound(first: u8, id: Option<[u8; 4]>) -> TrackKind {
         };
     }
     TrackKind::Audio {
-        codec: if first >> 4 == AAC {
-            AudioCodec::Aac
-        } else {
-            AudioCodec::Other
+        codec: match first >> 4 {
+            AAC => AudioCodec::Aac,
+            MP3 | MP3_OF_8_KHZ => AudioCodec::Mpeg,
+            _ => AudioCodec::Other,
         },
         sample_rate: match first >> 2 & 3 {
             0 => LOWEST_RATE,

@@ -4,7 +4,10 @@
 
 use super::{
     mq::{ContextStates, Decoder, Encoder, RUN_CONTEXT, SegmentEnd, UNIFORM_CONTEXT},
-    t1::{Orientation, STYLE_RESET, STYLE_SEGMENTATION, segment_of, sign_context, zero_coding_context},
+    t1::{
+        DecodedBlock, MAX_BIT_PLANES, Orientation, SEGMENTATION_SYMBOLS, STYLE_RESET, STYLE_SEGMENTATION, segment_of,
+        sign_context, zero_coding_context,
+    },
 };
 use crate::{prelude::*, sync::OnceLock};
 
@@ -225,9 +228,12 @@ pub(super) fn decode_block_half(
     style: u8,
     numbps: u32,
     passes: u32,
-) -> Vec<i32> {
+) -> DecodedBlock {
     if w == 0 || h == 0 {
-        return vec![0; w * h];
+        return DecodedBlock {
+            values: vec![0; w * h],
+            lost_place: false,
+        };
     }
     let stride = w + 2;
     let mut d = Fast {
@@ -240,12 +246,14 @@ pub(super) fn decode_block_half(
         states: ContextStates::new(),
         mq: Decoder::new(segments.first().copied().unwrap_or(&[])),
     };
-    let mut plane = numbps.min(31);
+    let mut plane = numbps.min(MAX_BIT_PLANES);
     let mut kind = 2;
     let mut segment = 0;
+    let mut lost_place = false;
     for pass in 0..passes {
         if pass == 0 || kind == 0 {
             if plane == 0 {
+                lost_place = true;
                 break;
             }
             plane -= 1;
@@ -256,8 +264,8 @@ pub(super) fn decode_block_half(
             _ => d.cleanup_pass(plane),
         }
         if kind == 2 && style & STYLE_SEGMENTATION != 0 {
-            for _ in 0..4 {
-                d.mq.decode(&mut d.states, UNIFORM_CONTEXT);
+            for symbol in SEGMENTATION_SYMBOLS {
+                lost_place |= d.mq.decode(&mut d.states, UNIFORM_CONTEXT) != symbol;
             }
         }
         if style & STYLE_RESET != 0 {
@@ -266,10 +274,12 @@ pub(super) fn decode_block_half(
         let (next, _) = segment_of(pass + 1, style);
         if next != segment {
             segment = next;
+            lost_place |= !d.mq.is_at_end();
             d.mq = Decoder::new(segments.get(segment).copied().unwrap_or(&[]));
         }
         kind = (kind + 1) % 3;
     }
+    lost_place |= !d.mq.is_at_end();
     let mut values = core::mem::take(&mut d.values);
     for (row, flags) in values.chunks_exact_mut(w).zip(d.flags.chunks_exact(stride).skip(1)) {
         for (v, &f) in row.iter_mut().zip(&flags[1..]) {
@@ -279,7 +289,7 @@ pub(super) fn decode_block_half(
         }
     }
     FLAGS_POOL.with(|p| *p.borrow_mut() = core::mem::take(&mut d.flags));
-    values
+    DecodedBlock { values, lost_place }
 }
 
 /// `MEASURED` tracks how much of the squared error every pass removes.

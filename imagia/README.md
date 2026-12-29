@@ -39,7 +39,7 @@ I am not trying to convince anyone to switch to Imagia, but I believe it can be 
 | HEIC / HEIF | yes (also sequences with P and B pictures) | partial (no HEVC: uncompressed and JPEG items only) | own container, HEVC decoder copied from heifer-hevc-dec |
 | Camera RAW (DNG, CR2, NEF, ...) | yes (own clean-room decoder, `raw`; DNG, CR2, CR3 (lossless and compact), ARW, NEF/NRW, PEF, RAF (uncompressed, packed, SuperCCD), RW2, ORF (uncompressed), MRW, ERF, MEF, MOS, Kodak KDC and DCR, Hasselblad 3FR/FFF and Phase One IIQ; some compressed variants are still missing, see `docs/FORMATS.md`) | partial (DNG only) | own decoder |
 | OpenEXR | partial (mip-map levels unsupported) | partial (mip-map levels unsupported) | own |
-| Radiance HDR, PFM, DPX | yes | yes | own |
+| Radiance HDR, PFM (PHM: read only), DPX | yes | yes | own |
 | DDS | partial (lower mips and volumes unsupported) | yes | own |
 | PSD | partial (layers unsupported, merged image only) | partial (merged image only) | own |
 | SVG | shapes, paths, gradients, patterns, markers, clip paths, masks, blend modes, `use`, CSS, filters, embedded images, text (system fonts, `Decode::svg_fonts` or `@font-face` data URLs), SMIL and CSS animations drawn at a moment or as frames | no | own interpreter; rasteriser, path data and attribute grammar are own; XML, CSS, font files (`fontdb`), shaping (HarfRust) and glyph outlines (skrifa) from crates |
@@ -202,8 +202,9 @@ pub fn to_dynamic(img: Image) -> DynamicImage {
 
 - `src/` - the crate: `codecs/<format>/`, `ops/`, `simd/`
 - `cli/` - the `imagia` command (`imagia-cli`): convert, info, export to every format, round-trip check, a portable benchmark (`cli/README.md`)
-- `vendor/rav1d/`, `patches/rav1d/` - vendored AV1 decoder and our changes to it
-- `tests/`, `fuzz/`, `bench/`, `scripts/`, `justfile` - tests (`just test`), cargo-fuzz targets, the benchmark system (`just bench-fast`, `docs/results/BENCHMARKS.md`) and helper scripts
+- `imagia-extras/` - rare formats as a crate of their own (`imagia-extras/README.md`)
+- `vendor/`, `patches/` - vendored AV1 decoder (rav1d), AV1 encoder (rav1e) and `fdeflate`, and our changes to them
+- `tests/`, `verify/`, `fuzz/`, `bench/`, `scripts/`, `justfile` - tests (`just test`), comparison with other decoders (`just test-verify`), cargo-fuzz targets, the benchmark system (`just bench-fast`, `docs/results/BENCHMARKS.md`) and helper scripts
 - `LICENSE_MIT_CODE` (MIT, our own code), `LICENSE_THIRD_PARTY` (origin, licence and licence text of everything else), `LICENSE_CC_BY_4_TEST_FILES` (the test data and where each family comes from)
 
 ## Tests

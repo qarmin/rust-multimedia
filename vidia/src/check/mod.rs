@@ -154,12 +154,16 @@ pub struct Report {
     pub problem_count: u64,
     /// Why the video, or a part of it, could not be decoded.
     pub unsupported: Vec<String>,
-    /// Content that was not checked beyond its presence in the file, such as sound.
+    /// Content that was not checked beyond its presence in the file or only in part, such as sound of some codecs. Problems in it can be
+    /// listed all the same.
     pub unverified: Vec<String>,
     pub packets: u64,
     /// Decoded pictures.
     pub frames: u64,
 }
+
+/// Reading the packets of such a file tells next to nothing about it.
+const NOTHING_KNOWN: &str = "no track is known to hold pictures or sound";
 
 /// Collects problems up to the limit.
 #[derive(Debug, Default)]
@@ -313,6 +317,9 @@ fn check_streams<'a>(
     let meter = options.control.stage(Stage::Reading, Unit::Bytes, length as u64, share);
     let counts = read_all_packets(demuxer, &tracks, options, &meter, (report, findings, &mut sounds))?;
     drop(meter);
+    if report.packets > 0 && tracks.iter().all(|track| matches!(track.kind, TrackKind::Other)) {
+        findings.unsupported.insert(NOTHING_KNOWN.to_owned());
+    }
     let share = (1.0 - share) / videos.max(1) as f64;
     demuxer.verify_checksums(false);
     for error in demuxer.structure_errors() {
@@ -335,10 +342,12 @@ fn check_streams<'a>(
                 findings.append(found, options.max_problems);
             }
             TrackKind::Audio { .. } => {
-                if let Some(found) = sounds.finish(track.id) {
-                    findings.append(found, options.max_problems);
-                } else {
+                let found = sounds.finish(track.id);
+                if !found.as_ref().is_some_and(|(_, is_thorough)| *is_thorough) {
                     report.unverified.push(format!("sound of track {}", track.id));
+                }
+                if let Some((found, _)) = found {
+                    findings.append(found, options.max_problems);
                 }
             }
             TrackKind::Other => {}

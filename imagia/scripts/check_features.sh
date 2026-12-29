@@ -2,7 +2,7 @@
 # Cheap coverage of feature combinations with cargo-hack (cargo install cargo-hack): every feature alone with and without
 # the default `std`, and every pair of the light features (no vendored AV1/HEVC, SVG, DICOM or the groups); the internal switches are only built through the features that use them, library only.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 INTERNAL="fuzzing,slow-tests,pipeline,hevc,unci-compression,bitdepth_8,bitdepth_16"
 HEAVY="avif,avif-encode,heif,svg,dicom-rs,dicom-object,raw,resize,jxl,common,professional,$INTERNAL"

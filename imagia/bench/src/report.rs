@@ -174,10 +174,10 @@ pub fn markdown(run: &Run<'_>, header: &str) -> String {
     let mut out = String::new();
     out.push_str(header);
 
-    let _ = writeln!(out, "\n## Implementacje\n");
+    let _ = writeln!(out, "\n## Implementations\n");
     let _ = writeln!(
         out,
-        "| koder | format | transfer syntax | biblioteka | wersja | język | `forbid(unsafe)` |\n|---|---|---|---|---|---|---|"
+        "| encoder | format | transfer syntax | library | version | language | `forbid(unsafe)` |\n|---|---|---|---|---|---|---|"
     );
     for e in run.encoders {
         let l = e.library();
@@ -190,12 +190,12 @@ pub fn markdown(run: &Run<'_>, header: &str) -> String {
             l.name,
             l.version,
             l.lang,
-            if l.safe { "tak" } else { "nie" }
+            if l.safe { "yes" } else { "no" }
         );
     }
     let _ = writeln!(
         out,
-        "\n| dekoder | format | biblioteka | wersja | język | `forbid(unsafe)` |\n|---|---|---|---|---|---|"
+        "\n| decoder | format | library | version | language | `forbid(unsafe)` |\n|---|---|---|---|---|---|"
     );
     for d in run.decoders {
         let l = d.library();
@@ -207,14 +207,14 @@ pub fn markdown(run: &Run<'_>, header: &str) -> String {
             l.name,
             l.version,
             l.lang,
-            if l.safe { "tak" } else { "nie" }
+            if l.safe { "yes" } else { "no" }
         );
     }
 
     let categories: BTreeSet<&str> = run.samples.iter().map(|s| s.category.as_str()).collect();
     let _ = writeln!(
         out,
-        "\n## Korpus\n\n| kategoria | obrazów (klatek) | wymiary | bity | kanały | MB natywnie |\n|---|---|---|---|---|---|"
+        "\n## Corpus\n\n| category | images (frames) | dimensions | bits | channels | native MB |\n|---|---|---|---|---|---|"
     );
     for cat in &categories {
         let ss: Vec<&Sample> = run.samples.iter().filter(|s| s.category == *cat).collect();
@@ -240,11 +240,11 @@ pub fn markdown(run: &Run<'_>, header: &str) -> String {
         let _ = writeln!(out, "\n## {cat}\n");
         let _ = writeln!(
             out,
-            "Współczynnik = suma bajtów natywnych / suma bajtów skompresowanych. MP/s = megapiksele na sekundę, jeden wątek, najlepszy z powtórzeń.\n"
+            "Ratio = sum of native bytes / sum of compressed bytes. MP/s = megapixels per second, one thread, best run.\n"
         );
         let _ = writeln!(
             out,
-            "| koder | język | współczynnik | kodowanie MP/s | szczyt pamięci kodowania MB | dekodowanie MP/s (dekoder) | weryfikacja |\n|---|---|---|---|---|---|---|"
+            "| encoder | language | ratio | encoding MP/s | peak encoding memory MB | decoding MP/s (decoder) | verification |\n|---|---|---|---|---|---|---|"
         );
         let mut aggs: BTreeMap<usize, Agg> = BTreeMap::new();
         for r in run.encoded.iter().filter(|r| run.samples[r.sample].category == *cat) {
@@ -298,10 +298,10 @@ pub fn markdown(run: &Run<'_>, header: &str) -> String {
                 });
             let mut verify = format!("{ok} ok");
             if bad > 0 {
-                let _ = write!(verify, ", **{bad} NIEZGODNYCH**");
+                let _ = write!(verify, ", **{bad} MISMATCHED**");
             }
             if err > 0 {
-                let _ = write!(verify, ", {err} błędów dekodera");
+                let _ = write!(verify, ", {err} decoder errors");
             }
             let slow_dec: usize = decs
                 .iter()
@@ -309,18 +309,18 @@ pub fn markdown(run: &Run<'_>, header: &str) -> String {
                 .map(|(_, da)| da.too_slow)
                 .sum();
             if slow_dec > 0 {
-                let _ = write!(verify, ", dekoder za wolny: {slow_dec}");
+                let _ = write!(verify, ", decoder too slow: {slow_dec}");
             }
             if a.too_slow > 0 {
                 let _ = write!(
                     verify,
-                    ", **za wolny na {}/{} obrazach** (współczynnik tylko z mniejszych)",
+                    ", **too slow on {}/{} images** (ratio of the smaller ones only)",
                     a.too_slow,
                     a.too_slow + a.images
                 );
             }
             if a.errors > 0 {
-                let _ = write!(verify, ", **{} błędów kodera**", a.errors);
+                let _ = write!(verify, ", **{} encoder errors**", a.errors);
             }
             rows.push((
                 ratio,
@@ -333,7 +333,7 @@ pub fn markdown(run: &Run<'_>, header: &str) -> String {
                     if enc.library().lang == crate::codecs::Lang::Rust {
                         format!("{:.1}", a.peak as f64 / 1e6)
                     } else {
-                        "n/d".into()
+                        "n/a".into()
                     },
                     dec_cells.join("<br>"),
                     verify
@@ -364,14 +364,14 @@ fn too_slow(run: &Run<'_>) -> String {
     };
     for r in run.encoded {
         if r.outcome.as_ref().is_err_and(|m| m.starts_with(TOO_SLOW)) {
-            note(format!("koder `{}`", run.encoders[r.encoder].name()), r.sample);
+            note(format!("encoder `{}`", run.encoders[r.encoder].name()), r.sample);
         }
     }
     for r in run.decoded {
         if matches!(&r.outcome, Outcome::Error(m) if m.starts_with(TOO_SLOW)) {
             note(
                 format!(
-                    "dekoder `{}` (strumienie `{}`)",
+                    "decoder `{}` (streams of `{}`)",
                     run.decoders[r.decoder].name(),
                     run.encoders[r.encoder].name()
                 ),
@@ -383,7 +383,7 @@ fn too_slow(run: &Run<'_>) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "\n## Za wolne\n\nPrzekroczony limit czasu jednej operacji na jednym obrazie (przewidziany z mniejszych obrazów albo zmierzony); od tego rozmiaru wzwyż nie są uruchamiane.\n\n| co | za wolne od obrazu |\n|---|---|\n",
+        "\n## Too slow\n\nThe time limit of one operation on one image was exceeded (measured, or predicted from smaller images); from this size up they are not run.\n\n| what | too slow from image |\n|---|---|\n",
     );
     for (name, (_, label)) in first {
         let _ = writeln!(out, "| {name} | {label} |");
@@ -393,11 +393,11 @@ fn too_slow(run: &Run<'_>) -> String {
 
 fn verification(run: &Run<'_>) -> String {
     let mut out = String::from(
-        "\n## Weryfikacja krzyżowa\n\nKażdy strumień dekodowany każdym dekoderem swojego formatu i porównany próbka po próbce z oryginałem.\n\n",
+        "\n## Cross verification\n\nEvery stream decoded by every decoder of its format and compared with the original sample by sample.\n\n",
     );
     let _ = writeln!(
         out,
-        "| format | dekoder | ok | niezgodne | błąd dekodera | przykładowy błąd |\n|---|---|---|---|---|---|"
+        "| format | decoder | ok | mismatched | decoder error | example error |\n|---|---|---|---|---|---|"
     );
     /// ok, mismatched, decoder errors, first error message
     type Tally = (usize, usize, usize, Option<String>);
@@ -437,14 +437,14 @@ fn verification(run: &Run<'_>) -> String {
         .filter(|r| r.outcome.as_ref().is_err_and(|m| !m.starts_with(TOO_SLOW)))
         .collect();
     if !failures.is_empty() {
-        let _ = writeln!(out, "\nBłędy koderów:\n");
+        let _ = writeln!(out, "\nEncoder errors:\n");
         let mut seen = BTreeSet::new();
         for r in failures {
             let name = run.encoders[r.encoder].name();
             if seen.insert(name.clone()) {
                 let _ = writeln!(
                     out,
-                    "- `{name}` na `{}`: {}",
+                    "- `{name}` on `{}`: {}",
                     run.samples[r.sample].id,
                     r.outcome.as_ref().err().map_or("", String::as_str)
                 );
@@ -456,7 +456,7 @@ fn verification(run: &Run<'_>) -> String {
 
 fn identical(run: &Run<'_>) -> String {
     let mut out = String::from(
-        "\n## Identyczność bajtów między implementacjami\n\nPary koderów tego samego formatu, które na wszystkich wspólnych obrazach dały te same bajty oraz po normalizacji: dla JPEG lossless dane po nagłówku SOS (ten sam strumień entropijny niezależnie od segmentów APPn i identyfikatorów składowych), dla JPEG 2000 i HTJ2K codestream bez segmentów COM z nazwą kodera.\n\n| koder A | koder B | identyczne pliki | identyczne po normalizacji | wspólnych obrazów |\n|---|---|---|---|---|\n",
+        "\n## Equal bytes between implementations\n\nPairs of encoders of the same format that gave the same bytes on common images, as they are and after normalization: for lossless JPEG the data behind the SOS header (the same entropy coded stream whatever the APPn segments and component identifiers are), for JPEG 2000 and HTJ2K the codestream without the COM segments that name the encoder.\n\n| encoder A | encoder B | equal files | equal after normalization | common images |\n|---|---|---|---|---|\n",
     );
     let mut by_sample: BTreeMap<usize, Vec<(usize, u64, Option<u64>)>> = BTreeMap::new();
     for r in run.encoded {

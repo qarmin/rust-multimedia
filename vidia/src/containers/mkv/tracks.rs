@@ -225,7 +225,11 @@ fn parse_audio(data: &[u8], entry: &Element, codec_id: &[u8]) -> TrackKind {
         codec: match codec_id {
             b"A_AC3" | b"A_EAC3" => AudioCodec::Ac3,
             b"A_FLAC" => AudioCodec::Flac,
+            b"A_OPUS" => AudioCodec::Opus,
+            b"A_VORBIS" => AudioCodec::Vorbis,
             id if id.starts_with(b"A_AAC") => AudioCodec::Aac,
+            id if id.starts_with(b"A_MPEG/") => AudioCodec::Mpeg,
+            id if id.starts_with(b"A_DTS") => AudioCodec::Dts,
             _ => AudioCodec::Other,
         },
         sample_rate: rate.unwrap_or(DEFAULT_SAMPLE_RATE) as u32,

@@ -145,7 +145,7 @@ impl SoundEntry {
                 packing.packet_samples().into(),
             );
         }
-        if matches!(&entry.kind, b".mp3" | b"ms\0U") {
+        if matches!(&entry.kind, b".mp3" | b".mp2" | b"ms\0U" | b"ms\0P") {
             sound.set_mpeg4(MPEG_1_AUDIO, &[]);
         }
         let surround = match &entry.kind {

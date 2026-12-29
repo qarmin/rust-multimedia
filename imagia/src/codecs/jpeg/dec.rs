@@ -117,6 +117,19 @@ impl Huffman {
     }
 }
 
+/// Whether whole bytes that no symbol used are left up to the next marker. Encoders that write words fill the last one with ones or zeros, so such bytes do not count.
+pub(super) fn has_unused_data(unread: &[u8]) -> bool {
+    let end = unread
+        .array_windows()
+        .position(|&[byte, next]| byte == 0xFF && next != 0)
+        .unwrap_or(unread.len());
+    unread[..end].iter().any(|&byte| is_data(byte))
+}
+
+fn is_data(byte: u8) -> bool {
+    byte != 0 && byte != 0xFF
+}
+
 /// MSB-first reader over entropy-coded data: removes stuffed zeros, stops at a marker and then supplies zeros.
 struct Bits<'a> {
     data: &'a [u8],
@@ -126,6 +139,22 @@ struct Bits<'a> {
     marker: Option<u8>,
     /// Zero bits supplied after the data ended; more than `count` means some of them were consumed.
     padded: usize,
+    /// `Damage::Reject`: an interval between restart markers has to end where its data ends.
+    strict: bool,
+}
+
+impl<'a> Bits<'a> {
+    fn new(data: &'a [u8], at: usize, damage: Damage) -> Self {
+        Self {
+            data,
+            at,
+            acc: 0,
+            count: 0,
+            marker: None,
+            padded: 0,
+            strict: damage == Damage::Reject,
+        }
+    }
 }
 
 impl Bits<'_> {
@@ -174,6 +203,33 @@ impl Bits<'_> {
 
     fn overrun(&self) -> bool {
         self.padded > self.count as usize
+    }
+
+    /// [`has_unused_data`] including the bytes already taken into the accumulator.
+    fn has_unused_data(&self) -> bool {
+        let read = (self.count as usize).saturating_sub(self.padded);
+        let whole = (self.acc << (read % 8)).to_be_bytes();
+        if whole.iter().take(read / 8).any(|&byte| is_data(byte)) {
+            return true;
+        }
+        if self.marker.is_some() {
+            return false;
+        }
+        has_unused_data(self.data.get(self.at..).unwrap_or_default())
+    }
+
+    /// With `Damage::Reject`: a damaged code, or bytes that got lost, leave the decoder with too few or too many bits at the end of the interval.
+    fn check_interval_end(&self) -> Result<()> {
+        if !self.strict {
+            return Ok(());
+        }
+        if self.overrun() {
+            return Err(corrupt("truncated scan").with_kind(crate::ErrorKind::Truncated));
+        }
+        if self.has_unused_data() {
+            return Err(corrupt("data left over in a scan"));
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -259,6 +315,7 @@ impl Bits<'_> {
     }
 
     fn restart(&mut self, expected: u8) -> Result<()> {
+        self.check_interval_end()?;
         self.acc = 0;
         self.count = 0;
         self.padded = 0;
@@ -454,7 +511,7 @@ enum Next {
 pub(crate) enum Damage {
     /// Decodes the padding as if it were data, as libjpeg-turbo does (with a warning).
     Tolerate,
-    /// Fails with "truncated scan": `Decode::strict`.
+    /// Fails when a scan has too little or too much data: `Decode::strict`.
     Reject,
     /// Keeps what decoded before the damage, the rest is mid gray: `Decode::partial`.
     Keep,
@@ -469,7 +526,7 @@ impl Damage {
         }
     }
 
-    fn keeps(self) -> bool {
+    pub(super) fn keeps(self) -> bool {
         self == Self::Keep
     }
 }
@@ -1313,14 +1370,7 @@ fn decode_sequential<const AVX2: bool>(
         .map(|k| stream.table(1, scan.ta[k], scan.tables))
         .collect::<Result<_>>()?;
     let quants: Vec<Quant> = frame.comps.iter().map(|c| Quant::new(&stream.qt[c.tq])).collect();
-    let mut bits = Bits {
-        data,
-        at: scan.start,
-        acc: 0,
-        count: 0,
-        marker: None,
-        padded: 0,
-    };
+    let mut bits = Bits::new(data, scan.start, damage);
     let mut preds = [0_i32; MAX_COMPS_IN_SCAN];
     let restart = scan.restart_interval;
     let mut next_rst = 0_u8;
@@ -1383,6 +1433,7 @@ fn decode_sequential<const AVX2: bool>(
             out.emit::<AVX2>(&frame.comps, my - 1);
         }
     }
+    bits.check_interval_end()?;
     out.emit::<AVX2>(&frame.comps, geo.mcus_y - 1);
     if partial {
         record_extent(frame, first_failed_row, out.height);
@@ -1482,14 +1533,7 @@ fn decode_sequential_banded<const AVX2: bool>(
         } else {
             markers[interval - 1]
         };
-        let mut bits = Bits {
-            data,
-            at,
-            acc: 0,
-            count: 0,
-            marker: None,
-            padded: 0,
-        };
+        let mut bits = Bits::new(data, at, damage);
         let mut comps = frame.comps.clone();
         let mut local = shared_out.band(m0..m1);
         let mut preds = [0_i32; MAX_COMPS_IN_SCAN];
@@ -1514,6 +1558,7 @@ fn decode_sequential_banded<const AVX2: bool>(
             }
         }
         if m1 == geo.mcus_y {
+            bits.check_interval_end()?;
             local.emit::<AVX2>(&comps, geo.mcus_y - 1);
         }
         Ok(local)
@@ -1626,14 +1671,7 @@ fn collect_coefficients(
             for &ci in &s.comps {
                 latched[ci].get_or_insert(parser.stream.qt[frame.comps[ci].tq]);
             }
-            let mut bits = Bits {
-                data: parser.data,
-                at: s.start,
-                acc: 0,
-                count: 0,
-                marker: None,
-                padded: 0,
-            };
+            let mut bits = Bits::new(parser.data, s.start, damage);
             let failed_row = Cell::new(None);
             let decoded = decode_scan(
                 frame,
@@ -1661,9 +1699,7 @@ fn collect_coefficients(
                 }
             } else {
                 decoded?;
-                if damage == Damage::Reject && bits.overrun() {
-                    return Err(corrupt("truncated scan").with_kind(crate::ErrorKind::Truncated));
-                }
+                bits.check_interval_end()?;
             }
             stop_at = bits.at;
         }

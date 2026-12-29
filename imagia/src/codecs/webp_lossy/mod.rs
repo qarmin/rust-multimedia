@@ -1,6 +1,6 @@
 //! VP8 key frame decoder and encoder, vendored from image-webp 0.2.5 (MIT OR Apache-2.0, Copyright the image-rs contributors;
 //! licences in `LICENSE_THIRD_PARTY` (image-webp)). Changes: `support.rs` replaces the crate-level error types and byteorder-lite, the
-//! benchmark modules are removed, import paths are adapted, and the encoder's RGB to YUV conversion (`yuv.rs`) pads odd and partial-macroblock edges by repeating the last pixel and converts grey values with the luma matrix, `idct4x4` fills a block with only a DC coefficient directly, the fancy upsampling of a row computes its chroma before converting, and `decode_frame_with` can skip the loop filter, and the tokens of a block are read in one loop on one copy of the bit reader state like libwebp's `GetCoeffs`, and the normal loop filter and the inverse DCT have SSE2 versions (`loop_filter_sse2.rs`, `transform_sse2.rs`), the inverse DCT added straight to the prediction like libwebp's `TransformAdd`. See LICENSE_THIRD_PARTY.
+//! benchmark modules are removed, import paths are adapted, and the encoder's RGB to YUV conversion (`yuv.rs`) pads odd and partial-macroblock edges by repeating the last pixel and converts grey values with the luma matrix, `idct4x4` fills a block with only a DC coefficient directly, the fancy upsampling of a row computes its chroma before converting, and `decode_frame_with` can skip the loop filter and tells how many bytes were left over, and the tokens of a block are read in one loop on one copy of the bit reader state like libwebp's `GetCoeffs`, and the normal loop filter and the inverse DCT have SSE2 versions (`loop_filter_sse2.rs`, `transform_sse2.rs`), the inverse DCT added straight to the prediction like libwebp's `TransformAdd`. See LICENSE_THIRD_PARTY.
 #![allow(
     dead_code,
 
@@ -164,6 +164,9 @@ pub struct Frame {
 
     /// The red plane of the frame
     pub vbuf: Vec<u8>,
+
+    /// The most bytes left over in one of the partitions
+    pub(crate) unused_bytes: usize,
 
     pub(crate) version: u8,
 
@@ -1261,6 +1264,12 @@ impl<R: Read> Vp8Decoder<R> {
             self.left_border_u = vec![129u8; 1 + 8];
             self.left_border_v = vec![129u8; 1 + 8];
         }
+
+        let residuals = &self.partitions[..usize::from(self.num_partitions)];
+        self.frame.unused_bytes = residuals
+            .iter()
+            .map(ArithmeticDecoder::unused_bytes)
+            .fold(self.b.unused_bytes(), usize::max);
 
         let decoded = self.macroblocks.len();
         self.fill_gray_from(decoded);

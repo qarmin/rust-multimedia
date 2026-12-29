@@ -2,6 +2,7 @@
 
 use super::{
     codestream::{self, Mct, Siz, corrupt, unsupported},
+    colour::{ENUMCS_CIELAB, ENUMCS_CMYK, ENUMCS_SYCC, ENUMCS_YCCK, cmyk_to_rgb, to_rgb, ycck_to_cmyk},
     jp2,
     tile::{self, Planes},
 };
@@ -195,7 +196,7 @@ pub(crate) fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Image> {
         width,
         height,
         precision,
-        planes,
+        mut planes,
         jp2,
         subsampled_chroma,
         ..
@@ -209,15 +210,18 @@ pub(crate) fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Image> {
     let max = (1i32 << precision) - 1;
     if let Some(inks) = ink_colourspace(&jp2, planes.len()) {
         let rgb = if inks == ENUMCS_YCCK {
-            cmyk_to_rgb_planes(&ycck_to_cmyk_planes(&planes, precision, max), max)
+            cmyk_to_rgb(&ycck_to_cmyk(&planes, precision, max), max)
         } else {
-            cmyk_to_rgb_planes(&planes, max)
+            cmyk_to_rgb(&planes, max)
         };
         return Image::from_planes(width as u32, height as u32, precision as u8, ColorType::Rgb, &rgb);
     }
-    if planes.len() == 3 && (jp2.enumerated_colourspace == Some(ENUMCS_SYCC) || subsampled_chroma) {
-        let rgb = sycc_to_rgb_planes(&planes, precision, max);
-        return Image::from_planes(width as u32, height as u32, precision as u8, color, &rgb);
+    let colourspace = jp2
+        .enumerated_colourspace
+        .filter(|&cs| !subsampled_chroma || cs == ENUMCS_CIELAB)
+        .or_else(|| subsampled_chroma.then_some(ENUMCS_SYCC));
+    if let Some(rgb) = colourspace.and_then(|cs| to_rgb(cs, &planes, precision, &jp2)) {
+        planes.splice(..3, rgb);
     }
     Image::from_planes(width as u32, height as u32, precision as u8, color, &planes)
 }
@@ -358,6 +362,11 @@ pub(super) fn decode_planes(bytes: &[u8], options: &DecodeOptions, request: Requ
                 }
                 Err(e) => return Err(e),
             };
+            if options.strict
+                && let Some(anomaly) = decoded.anomaly
+            {
+                return Err(corrupt(anomaly));
+            }
             for (c, info) in siz.comps.iter().enumerate() {
                 let rect = (
                     decoded.rect.0.div_ceil(info.dx << reduce),
@@ -501,50 +510,6 @@ pub(super) fn decode_planes(bytes: &[u8], options: &DecodeOptions, request: Requ
 /// `opj_decompress` treats three components with subsampled chroma as sYCC whatever the colour specification says.
 fn chroma_subsampled(channels: &[Channel]) -> bool {
     channels.len() == 3 && channels[0].dx == channels[0].dy && channels[1].dx != 1
-}
-
-pub(super) const ENUMCS_SYCC: u32 = 18;
-pub(super) const ENUMCS_YCCK: u32 = 13;
-pub(super) const ENUMCS_CMYK: u32 = 12;
-
-/// Inks are subtractive: `r = (1 - c) * (1 - k)`, the conversion `OpenJPEG`'s `opj_decompress` applies to CMYK files.
-fn cmyk_to_rgb_planes(planes: &[Vec<u16>], max: i32) -> Vec<Vec<u16>> {
-    let k = &planes[3];
-    (0..3)
-        .map(|ink| {
-            let inks = planes[ink].iter().zip(k);
-            inks.map(|(&c, &k)| ((max - i32::from(c)) * (max - i32::from(k)) / max) as u16)
-                .collect()
-        })
-        .collect()
-}
-
-/// YCbCr of the first three channels to inks (the sYCC conversion inverted), K kept.
-pub(super) fn ycck_to_cmyk_planes(planes: &[Vec<u16>], precision: u32, max: i32) -> Vec<Vec<u16>> {
-    let mut cmyk = sycc_to_rgb_planes(&planes[..3], precision, max);
-    for plane in &mut cmyk {
-        for v in plane.iter_mut() {
-            *v = (max - i32::from(*v)) as u16;
-        }
-    }
-    cmyk.push(planes[3].clone());
-    cmyk
-}
-
-/// Full-range YCbCr (JFIF matrix) to RGB with the truncation of `OpenJPEG`'s `sycc_to_rgb`.
-pub(super) fn sycc_to_rgb_planes(planes: &[Vec<u16>], precision: u32, max: i32) -> Vec<Vec<u16>> {
-    let offset = 1i32 << (precision - 1);
-    let mut out: Vec<Vec<u16>> = (0..3).map(|_| Vec::with_capacity(planes[0].len())).collect();
-    for ((&y, &cb), &cr) in planes[0].iter().zip(&planes[1]).zip(&planes[2]) {
-        let (y, cb, cr) = (i32::from(y), i32::from(cb) - offset, i32::from(cr) - offset);
-        let r = y + (1.402 * cr as f32) as i32;
-        let g = y - (0.344 * cb as f32 + 0.714 * cr as f32) as i32;
-        let b = y + (1.772 * cb as f32) as i32;
-        for (plane, v) in out.iter_mut().zip([r, g, b]) {
-            plane.push(v.clamp(0, max) as u16);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

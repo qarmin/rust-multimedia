@@ -45,7 +45,7 @@ use crate::decoders::common::{
 
 static TABLES: LazyLock<Tables> = LazyLock::new(Tables::new);
 
-/// Longest picture without any data; it only has a time.
+/// Longest picture that may have no data but a time.
 const PLACEHOLDER_BYTES: usize = 6;
 /// First bits of a picture of baseline H.263, which MPEG-4 streams may contain instead of their own.
 const SHORT_HEADER: u32 = 0b10_0000;
@@ -64,10 +64,38 @@ const GROUP: u8 = 0xB3;
 const VISUAL_OBJECT: u8 = 0xB5;
 const PICTURE: u8 = 0xB6;
 
-/// Kinds of the pictures in a packet. Those that are too short to be coded are left out.
+/// Kinds of the pictures in a packet. Those without content are left out.
 fn kinds(data: &[u8]) -> impl Iterator<Item = VopKind> {
-    let pictures = sections(data).filter(|&(_, code, _)| code == PICTURE);
-    pictures.filter_map(|(_, _, body)| Some(VopKind::of(*body.first().filter(|_| body.len() > PLACEHOLDER_BYTES)?)))
+    let pictures = sections(data).filter(|&(_, code, body)| code == PICTURE && !is_empty_picture(body));
+    pictures.filter_map(|(_, _, body)| Some(VopKind::of(*body.first()?)))
+}
+
+/// Whether a picture ends behind its time. Only the settings of the layer tell how many bits that has, and AVI files keep them in their first packet, so any number that leads to the end will do. Coded pictures are longer than that, unless a second has less than about ten ticks.
+fn is_empty_picture(body: &[u8]) -> bool {
+    const KIND_BITS: u32 = 2;
+    /// A zero behind the seconds, and a marker.
+    const SECONDS_END_BITS: u32 = 2;
+    /// Another marker, and that the picture is not coded.
+    const NOT_CODED: u64 = 0b10;
+    const NOT_CODED_BITS: u32 = 2;
+    const LONGEST_STUFFING: u32 = 8;
+    if body.len() > PLACEHOLDER_BYTES {
+        return false;
+    }
+    let Some(last) = body.iter().rposition(|&byte| byte != 0) else {
+        return true;
+    };
+    let bits = body[..=last].iter().fold(0, |bits, &byte| bits << 8 | u64::from(byte));
+    let written = (last as u32 + 1) * 8;
+    let seconds = (bits << (u64::BITS - written) << KIND_BITS).leading_ones();
+    // a zero and ones up to the end of a byte
+    let stuffing = bits.trailing_ones() + 1;
+    let other = KIND_BITS + seconds + SECONDS_END_BITS + NOT_CODED_BITS + stuffing;
+    let Some(time_bits) = written.checked_sub(other) else {
+        // cut off in its time
+        return true;
+    };
+    time_bits <= MAX_TIME_BITS && stuffing <= LONGEST_STUFFING && bits >> stuffing & 0b11 == NOT_CODED
 }
 
 /// Size of the picture if this is the header of a layer, the start code left out.
@@ -444,5 +472,36 @@ impl VideoDecoder for Mpeg4Decoder {
     fn flush(&mut self) -> Result<()> {
         self.order.flush();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_pictures_are_not_empty() {
+        let picture = |body: &[u8]| [&[0, 0, 1, PICTURE][..], body].concat();
+        // with times of 5 bits, in the last one behind six seconds
+        for empty in [
+            &[0x51, 0xCF][..],
+            &[0x53, 0x4F],
+            &[0x53, 0x4F, 0, 0],
+            &[0b0111_1111, 0b0100_0111, 0b0011_1111],
+            &[],
+        ] {
+            assert!(is_placeholder(&picture(empty)), "{empty:x?}");
+        }
+        // pictures of 16x16 without any change, as ffmpeg writes them
+        for coded in [
+            [0x50, 0xF0, 0x23, 0x7F],
+            [0x51, 0x60, 0x23, 0x7F],
+            [0x52, 0xF0, 0x23, 0x7F],
+            [0x51, 0xF1, 0xF3, 0x7F],
+        ] {
+            assert!(!is_placeholder(&picture(&coded)), "{coded:x?}");
+        }
+        let packed = [picture(&[0x51, 0xCF]), picture(&[0x52, 0xF0, 0x23, 0x7F])].concat();
+        assert_eq!(kinds(&packed).count(), 1);
     }
 }

@@ -208,6 +208,14 @@ pub enum AudioCodec {
     /// The same behind a header of four bytes in each packet, as on DVDs.
     Ac3Dvd,
     Flac,
+    /// The layers I to III of MPEG-1 and MPEG-2, among them MP3.
+    Mpeg,
+    /// The same with frames that need not match the packets.
+    MpegStream,
+    Opus,
+    Vorbis,
+    /// DTS and its extensions.
+    Dts,
     Other,
 }
 
@@ -217,6 +225,10 @@ impl fmt::Display for AudioCodec {
             Self::Aac | Self::AacStream => "aac",
             Self::Ac3 | Self::Ac3Stream | Self::Ac3Dvd => "ac3",
             Self::Flac => "flac",
+            Self::Mpeg | Self::MpegStream => "mpeg",
+            Self::Opus => "opus",
+            Self::Vorbis => "vorbis",
+            Self::Dts => "dts",
             Self::Other => "other",
         })
     }

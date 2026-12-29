@@ -56,11 +56,12 @@ impl Sounds {
         Ok(None)
     }
 
-    /// What was found in a track, `None` when nothing is known about it.
-    pub(super) fn finish(&mut self, track: u32) -> Option<Findings> {
+    /// What was found in a track, `None` when nothing is known about it, and whether damage would have been found anywhere in it.
+    pub(super) fn finish(&mut self, track: u32) -> Option<(Findings, bool)> {
         let index = self.sounds.iter().position(|sound| sound.track == track)?;
         let sound = self.sounds.swap_remove(index);
-        sound.is_understood().then_some(sound.findings)
+        let is_thorough = sound.checker.is_thorough();
+        sound.is_understood().then_some((sound.findings, is_thorough))
     }
 
     #[cfg(feature = "repair")]

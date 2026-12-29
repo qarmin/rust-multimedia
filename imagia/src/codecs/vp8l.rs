@@ -70,6 +70,11 @@ impl<'a> Bits<'a> {
         v
     }
 
+    /// Whole bytes that no value was read from.
+    fn unused_bytes(&self) -> usize {
+        self.data.len() - self.pos + self.count as usize / 8
+    }
+
     fn check(&self) -> Result<()> {
         if self.overrun {
             Err(corrupt("truncated data").with_kind(crate::ErrorKind::Truncated))
@@ -790,6 +795,7 @@ pub(crate) struct Decoded {
     pub has_alpha: bool,
     pub rgba: Vec<u8>,
     pub packed_rgb: bool,
+    pub unused_bytes: usize,
 }
 
 /// With `partial`, damaged or truncated pixel data keeps the pixels decoded so far and zeroes the rest.
@@ -828,12 +834,19 @@ pub(crate) fn decode(chunk: &[u8], limits: &Limits, partial: bool, rgb_ok: bool)
         has_alpha,
         rgba,
         packed_rgb,
+        unused_bytes: bits.unused_bytes(),
     })
 }
 
-/// The green channel of a headerless VP8L stream (the compressed form of the WebP `ALPH` chunk).
-pub(crate) fn decode_alpha_plane(data: &[u8], width: usize, height: usize, limits: &Limits) -> Result<Vec<u8>> {
+/// The green channel of a headerless VP8L stream (the compressed form of the WebP `ALPH` chunk) and the number of bytes left over after it.
+pub(crate) fn decode_alpha_plane(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    limits: &Limits,
+) -> Result<(Vec<u8>, usize)> {
     let mut bits = Bits::new(data);
     let pixels = decode_body(&mut bits, width, height, false, limits)?;
-    Ok(pixels.into_iter().map(|p| (p >> 8) as u8).collect())
+    let plane = pixels.into_iter().map(|p| (p >> 8) as u8).collect();
+    Ok((plane, bits.unused_bytes()))
 }

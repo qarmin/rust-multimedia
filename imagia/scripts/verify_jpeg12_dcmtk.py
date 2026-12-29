@@ -4,7 +4,6 @@ decoded by `examples/dicom_frame` and by dcmdjpeg, and our `Encode::Jpeg12` stre
 --example encode_to`, run `uv run --no-project --with pydicom --with numpy --with pillow python3 -I scripts/verify_jpeg12_dcmtk.py`."""
 
 import os
-import struct
 import subprocess
 import sys
 
@@ -20,53 +19,7 @@ from pathlib import Path
 
 import dicom_wrap as dw
 
-el, ui = dw.el, dw.ui
-
-
-def wrap(
-    path: str, rows: int, cols: int, spp: int, stored: int, data: bytes, ts: str, encapsulated: bool, photometric: str
-) -> None:
-    meta = (
-        el(2, 2, b"UI", ui("1.2.840.10008.5.1.4.1.1.7"))
-        + el(2, 3, b"UI", ui("1.2.3.4"))
-        + el(2, 0x10, b"UI", ui(ts))
-        + el(2, 0x12, b"UI", ui("1.2.3"))
-    )
-    out = b"\0" * 128 + b"DICM" + el(2, 0, b"UL", struct.pack("<I", len(meta))) + meta
-
-    def us(g: int, e: int, v: int) -> bytes:
-        return el(g, e, b"US", struct.pack("<H", v))
-
-    pi = photometric.encode()
-    pi += b" " * (len(pi) % 2)
-    body = (
-        el(8, 0x16, b"UI", ui("1.2.840.10008.5.1.4.1.1.7"))
-        + el(8, 0x18, b"UI", ui("1.2.3.4"))
-        + us(0x28, 2, spp)
-        + el(0x28, 4, b"CS", pi)
-    )
-    if spp == 3:
-        body += us(0x28, 6, 0)
-    body += (
-        us(0x28, 0x10, rows)
-        + us(0x28, 0x11, cols)
-        + us(0x28, 0x100, 16)
-        + us(0x28, 0x101, stored)
-        + us(0x28, 0x102, stored - 1)
-        + us(0x28, 0x103, 0)
-    )
-    if encapsulated:
-        if len(data) % 2:
-            data += b"\0"
-        px = (
-            b"\xe0\x7f\x10\x00OB\x00\x00\xff\xff\xff\xff\xfe\xff\x00\xe0\0\0\0\0\xfe\xff\x00\xe0"
-            + struct.pack("<I", len(data))
-            + data
-            + b"\xfe\xff\xdd\xe0\0\0\0\0"
-        )
-    else:
-        px = b"\xe0\x7f\x10\x00OW\x00\x00" + struct.pack("<I", len(data)) + data
-    Path(path).write_bytes(out + body + px)
+ALLOCATED = 16
 
 
 def native(path: str) -> np.ndarray:
@@ -87,7 +40,7 @@ for w, h, spp in [(64, 48, 1), (37, 29, 1), (61, 43, 3)]:
     src = ((x * 40 + y * 30)[..., None] + np.arange(spp) * 300 + rng.integers(0, 64, (h, w, spp))) % 4096
     src = src.astype("<u2").squeeze()
     pi = "RGB" if spp == 3 else "MONOCHROME2"
-    wrap(f"{W}/raw.dcm", h, w, spp, 12, src.tobytes(), "1.2.840.10008.1.2.1", False, pi)
+    dw.wrap(f"{W}/raw.dcm", h, w, spp, 12, ALLOCATED, src.tobytes(), "1.2.840.10008.1.2.1", False, pi)
     for flag in ["+ee", "+ep", "+es"]:
         r = subprocess.run(["dcmcjpeg", flag, "+bt", f"{W}/raw.dcm", f"{W}/c.dcm"], capture_output=True, text=True)
         if r.returncode:
@@ -106,12 +59,13 @@ for w, h, spp in [(64, 48, 1), (37, 29, 1), (61, 43, 3)]:
         f.write(src.astype(">u2").tobytes())
     subprocess.run([f"{EX}/encode_to", pgm, "jpeg12", f"{W}/o.jpg"], check=True)
     frame = Path(f"{W}/o.jpg").read_bytes()
-    wrap(
+    dw.wrap(
         f"{W}/o.dcm",
         h,
         w,
         spp,
         12,
+        ALLOCATED,
         frame,
         "1.2.840.10008.1.2.4.51",
         True,

@@ -296,6 +296,11 @@ impl ArithmeticDecoder {
         whole + usize::try_from(self.final_bytes_remaining).unwrap_or(0)
     }
 
+    /// Whole bytes no symbol has needed yet, loaded or not.
+    pub(crate) fn unused_bytes(&self) -> usize {
+        self.unread_bytes() + usize::try_from(self.state.bit_count / 8).unwrap_or(0)
+    }
+
     fn is_past_eof(&self) -> bool {
         self.final_bytes_remaining == Self::FINAL_BYTES_REMAINING_EOF
     }

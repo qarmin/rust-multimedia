@@ -15,7 +15,7 @@ pub(super) const KEYS: usize = 1 << (u32::BITS - KEY_SHIFT);
 /// Shifts that are looked at closely.
 const MAX_SHIFTS: usize = 12;
 /// Fewer equal words may happen by chance.
-const MIN_VOTES: u32 = 3;
+pub(super) const MIN_VOTES: u32 = 3;
 /// Words on both sides over which differing bits are averaged.
 const SMOOTHING: usize = 8;
 const BITS: f32 = 32.0;

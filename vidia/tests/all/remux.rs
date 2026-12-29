@@ -134,6 +134,7 @@ fn old_containers_have_pictures_in_their_order() {
         "mpegps/h264.vob",
         "asf/h264.wmv",
         "mpeg4/packed.avi",
+        "mpeg4/smallest.mp4",
         "flv/audio_aac.flv",
         "bare/bidirectional.m1v",
         "bare/interlaced.m2v",

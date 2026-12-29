@@ -106,3 +106,28 @@ fn tiff_zstd_writer_round_trips_and_libtiff_reads_it() {
         );
     }
 }
+
+/// `gray-alpha-jpeg.tif` was written by `ImageMagick`, the samples by libjpeg-turbo through tifffile.
+#[cfg(feature = "jpeg")]
+#[test]
+fn jpeg_strips_with_gray_and_alpha() {
+    let read = |name: &str| std::fs::read(format!("{}/tests/data/tiff/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let file = read("gray-alpha-jpeg.tif");
+    let image = imagia::decode(&file).unwrap();
+    assert_eq!(
+        (image.width(), image.height(), image.color()),
+        (67, 45, imagia::ColorType::GrayAlpha)
+    );
+    let info = imagia::info(&file).unwrap();
+    assert_eq!((info.bits, info.channels), (8, 2));
+    let expected = read("gray-alpha-jpeg.raw");
+    let difference = image
+        .as_u8()
+        .unwrap()
+        .iter()
+        .zip(&expected)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(difference.unwrap() <= 1, "{difference:?}");
+    assert_eq!(image.as_u8().unwrap().len(), expected.len());
+}

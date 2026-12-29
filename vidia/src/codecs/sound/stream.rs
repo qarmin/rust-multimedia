@@ -3,20 +3,19 @@
 
 use super::{Fault, aac, ac3, frames};
 
-/// What the header of a frame tells.
-pub(super) struct Header {
-    size: usize,
-    check: Box<dyn Fn(&[u8]) -> Result<(), Fault>>,
-}
+/// A codec whose frames tell their size.
+pub(super) trait Frames: Send {
+    /// Bytes of the frame that begins with the data.
+    fn size(&self, data: &[u8]) -> Option<usize>;
 
-/// Reads the header at the start of the data.
-type HeaderParser = fn(&[u8]) -> Option<Header>;
+    fn check(&mut self, frame: &[u8]) -> Result<(), Fault>;
+}
 
 /// Enough for the headers of all formats.
 const LONGEST_HEADER: usize = 7;
 
 pub(super) struct Stream {
-    header: HeaderParser,
+    frames: Box<dyn Frames>,
     /// The end of the packets before, from the start of a frame on.
     rest: Vec<u8>,
     /// Where in `rest` packets start, and their offsets.
@@ -26,9 +25,9 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    pub(super) const fn new(header: HeaderParser) -> Self {
+    pub(super) fn new(frames: impl Frames + 'static) -> Self {
         Self {
-            header,
+            frames: Box::new(frames),
             rest: Vec::new(),
             starts: Vec::new(),
             has_frames: false,
@@ -49,24 +48,25 @@ impl Stream {
         let mut result = Ok(());
         let mut at = 0;
         while let Some(rest) = data.get(at..).filter(|rest| rest.len() >= LONGEST_HEADER) {
-            let Some(header) = (self.header)(rest) else {
+            let Some(size) = self.frames.size(rest) else {
                 at += 1;
                 continue;
             };
-            let Some((frame, next)) = rest.split_at_checked(header.size) else {
+            let Some((frame, next)) = rest.split_at_checked(size) else {
                 break;
             };
             // a frame that ends with the packet is in place, others need the next header as a witness
             if !next.is_empty() && next.len() < LONGEST_HEADER {
                 break;
             }
-            if !next.is_empty() && (self.header)(next).is_none() {
+            if !next.is_empty() && self.frames.size(next).is_none() {
                 at += 1;
                 continue;
             }
             self.has_frames = true;
-            result = result.and_then(|()| (header.check)(frame).map_err(|what| (what, self.packet_at(at))));
-            at += header.size;
+            let checked = self.frames.check(frame);
+            result = result.and_then(|()| checked.map_err(|what| (what, self.packet_at(at))));
+            at += size;
         }
         let at = at.min(data.len());
         let first = self.packet_at(at);
@@ -79,35 +79,63 @@ impl Stream {
     }
 }
 
-pub(super) fn ac3_header(data: &[u8]) -> Option<Header> {
-    Some(Header {
-        size: ac3::frame_size(data)?,
-        check: Box::new(|frame| frames::check_ac3(frame).map_err(|(what, _)| what)),
-    })
+pub(super) struct Ac3;
+
+impl Frames for Ac3 {
+    fn size(&self, data: &[u8]) -> Option<usize> {
+        ac3::frame_size(data)
+    }
+
+    fn check(&mut self, frame: &[u8]) -> Result<(), Fault> {
+        frames::check_ac3(frame).map_err(|(what, _)| what)
+    }
 }
 
+pub(super) struct Adts;
+
 /// `adts_frame`, ISO/IEC 14496-3 section 1.A.2.2.
-pub(super) fn adts_header(data: &[u8]) -> Option<Header> {
-    const SYNC: u8 = 0xFF;
-    const CHECKSUM: usize = 2;
-    let &[SYNC, flags, format, channels, length, rest, last, ..] = data else {
-        return None;
-    };
-    let (sync, layer, has_no_checksum) = (flags >> 4, flags >> 1 & 3, flags & 1 == 1);
-    let config = aac::Config::of_adts(format >> 6, format >> 2 & 0xF)?;
-    let size = usize::from(channels & 3) << 11 | usize::from(length) << 3 | usize::from(rest >> 5);
-    let head = LONGEST_HEADER + if has_no_checksum { 0 } else { CHECKSUM };
-    let is_header = sync == 0xF && layer == 0 && size > head;
-    is_header.then(|| Header {
-        size,
-        check: Box::new(move |frame| {
-            let blocks = last & 3;
-            if blocks != 0 {
-                return Ok(());
+struct AdtsHeader {
+    config: aac::Config,
+    size: usize,
+    /// Bytes in front of the sound.
+    head: usize,
+    has_more_blocks: bool,
+}
+
+impl AdtsHeader {
+    fn parse(data: &[u8]) -> Option<Self> {
+        const SYNC: u8 = 0xFF;
+        const CHECKSUM: usize = 2;
+        let &[SYNC, flags, format, channels, length, rest, last, ..] = data else {
+            return None;
+        };
+        let (sync, layer, has_no_checksum) = (flags >> 4, flags >> 1 & 3, flags & 1 == 1);
+        let config = aac::Config::of_adts(format >> 6, format >> 2 & 0xF)?;
+        let size = usize::from(channels & 3) << 11 | usize::from(length) << 3 | usize::from(rest >> 5);
+        let head = LONGEST_HEADER + if has_no_checksum { 0 } else { CHECKSUM };
+        let is_header = sync == 0xF && layer == 0 && size > head;
+        is_header.then_some(Self {
+            config,
+            size,
+            head,
+            has_more_blocks: last & 3 != 0,
+        })
+    }
+}
+
+impl Frames for Adts {
+    fn size(&self, data: &[u8]) -> Option<usize> {
+        AdtsHeader::parse(data).map(|header| header.size)
+    }
+
+    fn check(&mut self, frame: &[u8]) -> Result<(), Fault> {
+        match AdtsHeader::parse(frame) {
+            Some(header) if !header.has_more_blocks => {
+                aac::check(&header.config, frame.get(header.head..).unwrap_or_default())
             }
-            aac::check(&config, frame.get(head..).unwrap_or_default())
-        }),
-    })
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -118,7 +146,7 @@ mod tests {
     const FRAME: [u8; 14] = [0xFF, 0xF1, 0x50, 0x40, 0x01, 0xDF, 0xFC, 0, 0, 0, 0b111, 0, 0, 0];
 
     fn stream() -> Stream {
-        Stream::new(adts_header)
+        Stream::new(Adts)
     }
 
     #[test]

@@ -11,6 +11,7 @@
 - Status: to report (not reported). Tiled LZW files whose tiles reach past the right edge and compress well fail with "no lzw end code found", whoever wrote them (libtiff, ImageMagick, imagia); the streams do end with the end code. Tiles that fit and strips are read.
 - Minimal example: `convert -size 130x97 'xc:gray(40%)' -depth 8 -define tiff:tile-geometry=64x64 -compress lzw out.tif` and a decode of `out.tif`.
 - Workaround: `tiff_crate_reads_tiled_and_bigtiff_files` in `verify/tests/all/tiff_encoder.rs` skips LZW, libtiff checks those files instead (`tiled_files_round_trip_and_libtiff_reads_them`).
+- Status: to report (not reported). The encoder and the decoder apply the Predictor tag also to uncompressed and PackBits strips, where libtiff, ImageMagick and Pillow ignore it, so all of them show the differences instead of the picture. Minimal example: `TiffEncoder::with_compression(Compression::Uncompressed).with_predictor(Predictor::Horizontal)`. We follow libtiff (`has_predictor` in `src/codecs/tiff/mod.rs`); `files_written_by_the_tiff_crate_decode_identically` in `verify/tests/all/tiff_differential.rs` gives the crate such files without the tag.
 
 ## OpenJPH 0.26.0 (Debian `openjph-tools`, `ojph_expand`)
 
@@ -53,3 +54,8 @@
 - Status: to report (not reported). A `wasm32-wasip1` module can crash the process with a segmentation fault: `uvwasi_fd_write` allocates through `NgLibMemoryManager`, which may start a garbage collection inside a V8 fast API call, and the stack walk fails (`InnerPointerToCodeCache::GetCacheEntry`).
 - Minimal example: none; `node scripts/check_wasm.mjs` with the wasip1 build of `examples/corpus_digest.rs` and `tests/corpus/tiff/src00-61x37-rgb12-packed.tif` crashed every time.
 - Workaround: `--no-turbo-fast-api-calls` in `scripts/check_wasm.sh`.
+
+## pydicom 3.0.2 (reference in `scripts/verify_dicom_display.py` only)
+
+- Status: to report (not reported). In Explicit VR Big Endian files `apply_color_lut` reads palette tables of OW words as little endian, segments of 8 bits without swapping the words, and `pixel_array` takes the words of single bits (Bits Allocated 1, OW) as bytes; `dcm2img` of DCMTK agrees with us on tables and single bits. `apply_modality_lut` subtracts the first mapped value in the type of the samples, so signed bytes overflow. Tables with an odd number of 8 bit entries are refused because of their padding byte. The offset of an indirect segment of 16 bit entries is used as a number of values instead of bytes.
+- Workaround: the script gives pydicom little endian copies, wider samples and an even number of entries.

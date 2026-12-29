@@ -10,7 +10,7 @@ license = "MIT AND BSD-2-Clause AND BSD-3-Clause"
 authors.workspace = true
 repository.workspace = true
 rust-version = "1.97"
-exclude = ["/tmp", "/scripts", "/fuzz", "/player", "/cli", "/.github", "/.gitattributes", "/justfile", "/tests", "/pyproject.toml", "/uv.lock"]
+exclude = ["/tmp", "/scripts", "/fuzz", "/player", "/cli", "/justfile", "/tests"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -82,7 +82,7 @@ dv = []
 mjpeg = ["imagia/jpeg"]
 # decoding by the graphics card through drivers opened at run time (VA-API on Linux, NVIDIA on Linux and Windows, Direct3D 11 on Windows, VideoToolbox on macOS; Media Foundation on Windows only encodes), only for those who ask for it; not in any group, as it brings `unsafe` code and the drivers of others
 hardware = ["dep:libloading", "dep:windows", "encoding", "h264", "hevc", "av1", "vp9"]
-# packets of AAC, AC-3 and FLAC are checked, not decoded; only of use together with `check`
+# packets of AAC, AC-3 and FLAC are checked, not decoded, those of MP3 and others only in part; only of use together with `check`
 sound = []
 
 # --- encoders and muxers ---

@@ -292,7 +292,7 @@ mod aac {
                 data: Cow::Borrowed(packet),
             };
             // Damage was already found by the one who decodes the sound, and leaves the levels as they were.
-            drop(self.decoder.decode(&packet, &mut self.samples));
+            drop(self.decoder.verify(&packet, &mut self.samples));
         }
 
         fn expect_good(&mut self, is_good: bool) {

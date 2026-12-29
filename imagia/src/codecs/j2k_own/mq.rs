@@ -88,12 +88,19 @@ impl ContextStates {
     }
 }
 
+/// The most bytes a healthy file leaves unread at the end of a segment: encoders that estimate the length of a truncated one add a few.
+pub(super) const MAX_UNUSED_BYTES: usize = 8;
+/// The most bytes that are read behind the end of a segment of a healthy file: encoders leave out what the decoder pads with, up to 14 bytes in files of Kakadu.
+pub(super) const MAX_PADDED_BYTES: usize = 32;
+
 pub(crate) struct Decoder<'a> {
     data: &'a [u8],
     pos: usize,
     c: u32,
     a: u32,
     ct: u32,
+    /// Bytes supplied after the end of the data.
+    padded: usize,
 }
 
 impl<'a> Decoder<'a> {
@@ -105,6 +112,7 @@ impl<'a> Decoder<'a> {
             c: 0,
             a: 0,
             ct: 0,
+            padded: 0,
         };
         d.c = u32::from(d.byte(0)) << 16;
         d.byte_in();
@@ -121,6 +129,7 @@ impl<'a> Decoder<'a> {
     fn byte_in(&mut self) {
         if self.byte(self.pos) == 0xFF {
             if self.byte(self.pos + 1) > 0x8F {
+                self.padded += usize::from(self.pos >= self.data.len());
                 self.c += 0xFF00;
                 self.ct = 8;
             } else {
@@ -184,6 +193,11 @@ impl<'a> Decoder<'a> {
             }
         }
         bit
+    }
+
+    /// Whether the data ends about where the decoder has stopped.
+    pub(crate) fn is_at_end(&self) -> bool {
+        self.data.len().saturating_sub(self.pos) <= MAX_UNUSED_BYTES && self.padded <= MAX_PADDED_BYTES
     }
 
     /// Bytes consumed so far (the position of the byte the coder currently works on).

@@ -461,7 +461,7 @@ fn main() -> Result<()> {
             let rows = jpeg_suite::bench(&inputs, args.runs, args.max_seconds)?;
             std::fs::create_dir_all(&args.out)?;
             let header = format!(
-                "# JPEG: dekodowanie (także skalowane w DCT), kodowanie, miniatury\n\nPolecenie: `{}`. Jeden obraz naraz, jeden wątek, najlepszy z {} powtórzeń, limit {} s na operację, CPU: {}. PSNR (cały obraz) i SSIMULACRA2 (środkowy wycinek 768x768) względem pełnego dekodowania jpeg-decoder (dla mniejszych wyników zmniejszonego Lanczos3); dla kodowania względem wejścia. Pamięć: szczyt sterty w trakcie operacji (biblioteki C alokują poza nią: n/d).\n",
+                "# JPEG: decoding (also scaled in the DCT), encoding, thumbnails\n\nCommand: `{}`. One image at a time, one thread, best of {} runs, limit {} s per operation, CPU: {}. PSNR (whole image) and SSIMULACRA2 (768x768 crop from the middle) against the full decoding of jpeg-decoder (reduced with Lanczos3 for smaller results); for encoding against the input. Memory: peak of the heap during the operation (C libraries allocate outside of it: n/a).\n",
                 std::env::args().collect::<Vec<_>>().join(" "),
                 args.runs,
                 args.max_seconds,
@@ -596,15 +596,15 @@ fn main() -> Result<()> {
             };
             std::fs::create_dir_all(&args.out)?;
             let header = format!(
-                "# Benchmark bezstratnych kodeków DICOM\n\nPolecenie: `{}`. Powtórzeń: {} (najlepszy czas), równoległych zadań: {}, limit na jedną operację: {} s, weryfikacja: {}, CPU: {}.\n",
+                "# Benchmark of lossless DICOM codecs\n\nCommand: `{}`. Runs: {} (best time), parallel jobs: {}, limit per operation: {} s, verification: {}, CPU: {}.\n",
                 std::env::args().collect::<Vec<_>>().join(" "),
                 args.runs,
                 args.jobs,
                 args.max_seconds,
                 if args.cross_decode {
-                    "każdy dekoder formatu"
+                    "every decoder of the format"
                 } else {
-                    "tylko dekoder referencyjny formatu (tryb --quick)"
+                    "only the reference decoder of the format (--quick)"
                 },
                 cpu_name()
             );
@@ -677,8 +677,8 @@ fn compare(before: &str, after: &str) -> Result<String> {
     }
     let mut rows: Vec<_> = totals.into_iter().collect();
     rows.sort_by(|x, y| ((y.1.1 / y.1.0) - 1.0).abs().total_cmp(&((x.1.1 / x.1.0) - 1.0).abs()));
-    let mut out = "| klucz | próbek | przed ms | po ms | zmiana czasu | zmiana rozmiaru |\n|---|---|---|---|---|---|\n"
-        .to_string();
+    let mut out =
+        "| key | samples | before ms | after ms | time change | size change |\n|---|---|---|---|---|---|\n".to_string();
     for (key, (ta, tb, ba, bb, n)) in rows {
         let size = if ba > 0.0 {
             format!("{:+.2}%", (bb / ba - 1.0) * 100.0)

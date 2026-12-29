@@ -276,6 +276,16 @@ fn jpeg_chunk(codec: &Codec, ifd: &Ifd, data: &[u8], g: &Geometry, width: usize,
             Err(corrupt("JPEG chunk does not match the tile or strip size"))
         };
     }
+    if g.per_chunk == 2 {
+        // gray and alpha, which no JPEG file has
+        let stored =
+            super::jpeg::components::decode(&joined, super::jpeg::components::YccOutput::Stored, &options.limits)?;
+        return if (stored.width as usize, stored.height as usize, stored.components) == (width, rows, g.per_chunk) {
+            Ok(stored.data)
+        } else {
+            Err(corrupt("JPEG chunk does not match the tile or strip size"))
+        };
+    }
     let (image, _) = super::jpeg::decode(&joined, &options)?;
     if (image.width() as usize, image.height() as usize) != (width, rows) || image.channels() != g.per_chunk {
         return Err(corrupt("JPEG chunk does not match the tile or strip size"));
@@ -966,7 +976,7 @@ fn finish(
     let (w32, h32) = (w as u32, h as u32);
     let base = match photometric {
         0 | 1 => 1,
-        2 => 3,
+        2 | 8 => 3,
         _ => 0,
     };
     if base > 0 && spp > base + 1 {
@@ -1037,6 +1047,19 @@ fn finish(
                 _ => Err(Error::unsupported(CODEC, format!("{bits}-bit CIELab"))),
             };
         }
+        (8, 4) => {
+            return match buf {
+                Buf::U8(v) if bits == 8 => {
+                    let rgb = lab_to_srgb(&strip_extra(&v, spp, 3));
+                    Image::from_u8(w32, h32, ColorType::Rgba, append_alpha(&rgb, &v, spp))
+                }
+                Buf::U16(v) if bits == 16 => {
+                    let rgb = lab_to_srgb(&strip_extra(&v, spp, 3));
+                    Image::from_u16(w32, h32, 16, ColorType::Rgba, append_alpha(&rgb, &v, spp))
+                }
+                _ => Err(Error::unsupported(CODEC, format!("{bits}-bit CIELab"))),
+            };
+        }
         _ => {
             return Err(Error::unsupported(
                 CODEC,
@@ -1096,12 +1119,12 @@ fn unassociate<T: Copy + Into<u32> + TryFrom<u32>>(samples: &mut [T], spp: usize
     }
 }
 
-/// RGB triplets followed by the sample at index 4 of every `spp`-sample source pixel.
+/// RGB triplets followed by the last sample of every `spp`-sample source pixel.
 fn append_alpha<T: Copy>(rgb: &[T], source: &[T], spp: usize) -> Vec<T> {
     let mut out = Vec::with_capacity(rgb.len() / 3 * 4);
     for (px, src) in rgb.as_chunks::<3>().0.iter().zip(source.chunks_exact(spp)) {
         out.extend_from_slice(px);
-        out.push(src[4]);
+        out.push(src[spp - 1]);
     }
     out
 }

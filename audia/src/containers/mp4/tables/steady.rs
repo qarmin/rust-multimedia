@@ -36,7 +36,9 @@ impl SampleTable {
                 let next = self.runs.get(index + 1).map_or(self.samples, |next| next.first);
                 too_short += next - run.first;
             }
-            let is_near = is_even || run.duration < duration && too_short <= self.samples / MOST_SHORT;
+            let is_near = is_even
+                || run.duration < duration && too_short <= self.samples / MOST_SHORT
+                || self.makes_up(index, duration, duration / PART);
             if !is_near || run.time.saturating_sub(time_of(run.first)) > MOST_LATE * i64::from(duration) {
                 return Ok(());
             }
@@ -70,6 +72,21 @@ impl SampleTable {
         }
         self.end = time_of(last_sample).saturating_add(last.into());
         Ok(())
+    }
+
+    /// Whether a run of longer steps only leads back to where samples of `duration` would be, because the ones before it were shorter. Some programs tell times in groups, such as 960 for each of six packets and then 1408.
+    fn makes_up(&self, index: usize, duration: u32, tolerance: u32) -> bool {
+        let Some(run) = self.runs.get(index) else {
+            return false;
+        };
+        let (next, end) = self
+            .runs
+            .get(index + 1)
+            .map_or((self.samples, self.end), |next| (next.first, next.time));
+        let usual_end = next.saturating_mul(duration.into()).saturating_add(tolerance.into());
+        // A lost packet would leave a gap of a whole one.
+        let longer = duration.saturating_add(1)..=duration.saturating_add(duration / 2);
+        longer.contains(&run.duration) && u64::try_from(end).is_ok_and(|end| end <= usual_end)
     }
 }
 
@@ -153,6 +170,33 @@ mod tests {
         let steady: Vec<_> = (0..6).map(|index| (index * 1024, 1024)).collect();
         assert_eq!(times(&wavering), steady);
         assert_eq!((start, end, wavering.end()), (1024 + 50, 6 * 1024, 6 * 1024));
+    }
+
+    #[test]
+    fn times_in_groups_become_steady() {
+        let groups = [&[960; 6][..], &[1408], &[960; 7], &[1472], &[960; 3]].concat();
+        let mut grouped = table(&groups);
+        let mut start = 960 * 6 + 100;
+        grouped
+            .make_steady(FRAME, [Some(&mut start), None], &Cancel::default())
+            .unwrap();
+        let steady: Vec<_> = (0..groups.len() as i64).map(|index| (index * 1024, 1024)).collect();
+        assert_eq!((times(&grouped), start), (steady, 1024 * 6 + 100));
+    }
+
+    #[test]
+    fn a_long_step_that_makes_up_for_nothing_is_a_gap() {
+        for durations in [
+            [1024, 1408, 1024, 1024, 1024, 1024],
+            [960, 960, 1408, 1024, 1024, 1024],
+            // A packet is lost where the times were early.
+            [930, 930, 930, 930, 930, 930 + 1024],
+        ] {
+            let mut with_gap = table(&[&durations[..], &[1024; 3]].concat());
+            let before = times(&with_gap);
+            with_gap.make_steady(FRAME, [None, None], &Cancel::default()).unwrap();
+            assert_eq!(times(&with_gap), before);
+        }
     }
 
     #[test]

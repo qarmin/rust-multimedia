@@ -140,7 +140,7 @@ impl Sound {
         let Some(decoder) = &mut self.decoder else {
             return Ok(true);
         };
-        match decoder.decode(&packet, &mut self.samples) {
+        match codecs::judge(&mut **decoder, &packet, &mut self.samples, self.md5.is_some()) {
             Ok(()) => {
                 if let Some(md5) = &mut self.md5 {
                     self.bytes.clear();

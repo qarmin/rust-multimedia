@@ -230,7 +230,7 @@ pub(crate) fn decode_float(bytes: &[u8], options: &DecodeOptions) -> Result<Floa
         }
     }
     if options.strict && at < bytes.len() {
-        return Err(corrupt("data after the last scanline"));
+        return Err(corrupt("data after the last scanline").with_kind(crate::ErrorKind::TrailingData));
     }
     let scales: [f32; 256] = core::array::from_fn(|e| if e == 0 { 0.0 } else { (e as f32 - 136.0).exp2() });
     let mut out = vec![0f32; width * height * 3];

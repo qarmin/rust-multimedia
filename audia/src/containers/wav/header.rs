@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 
 use super::{
-    EXTENSION_BYTES, GUID_OF_DFPWM, GUID_TAIL, TAG_ALAW, TAG_CREATIVE_ADPCM, TAG_DIALOGIC_ADPCM, TAG_EXTENSIBLE,
-    TAG_FLOAT, TAG_G722, TAG_G726, TAG_GSM, TAG_IMA_ADPCM, TAG_MS_ADPCM, TAG_MULAW, TAG_OKI_ADPCM, TAG_PCM,
-    TAG_YAMAHA_ADPCM,
+    EXTENSION_BYTES, GUID_OF_DFPWM, GUID_TAIL, OTHER_GUIDS, TAG_ALAW, TAG_CREATIVE_ADPCM, TAG_DIALOGIC_ADPCM,
+    TAG_EXTENSIBLE, TAG_FLOAT, TAG_G722, TAG_G726, TAG_GSM, TAG_IMA_ADPCM, TAG_MS_ADPCM, TAG_MULAW, TAG_OKI_ADPCM,
+    TAG_PCM, TAG_YAMAHA_ADPCM,
 };
 use crate::{
     bytes::ByteReader,
@@ -37,7 +37,8 @@ pub(super) fn parse(data: &[u8], offset: u64, endian: Endian, limits: &Limits) -
     }
 
     let extra_len = usize::from(reader.u16().unwrap_or_default());
-    let extra_start = reader;
+    let mut extra_start = reader;
+    let mut extra_bytes = extra_len;
     let mut channels = Channels::new(channel_count);
     let container_bits = bits;
     let mut is_dfpwm = false;
@@ -50,6 +51,9 @@ pub(super) fn parse(data: &[u8], offset: u64, endian: Endian, limits: &Limits) -
         if (1..=bits).contains(&valid_bits) {
             bits = valid_bits;
         }
+        // What the codec needs follows, as ffmpeg writes it for AAC with more than two channels.
+        extra_start = reader;
+        extra_bytes -= usize::from(EXTENSION_BYTES);
     }
 
     let layout = PcmFields {
@@ -107,8 +111,7 @@ pub(super) fn parse(data: &[u8], offset: u64, endian: Endian, limits: &Limits) -
         Vec::new()
     } else {
         let available = data.len().saturating_sub((extra_start.offset() - offset) as usize);
-        let mut extra_start = extra_start;
-        extra_start.bytes(extra_len.min(available))?.to_vec()
+        extra_start.bytes(extra_bytes.min(available))?.to_vec()
     };
     Ok(BlockFormat {
         codec,
@@ -125,8 +128,12 @@ pub(in crate::containers) fn parse_little_endian(data: &[u8], offset: u64, limit
     parse(data, offset, Endian::Little, limits)
 }
 
-/// The format tag at the start of a GUID; `None` for GUIDs that are not made from one.
-fn tag_of_guid([first, second, tail @ ..]: [u8; 16], endian: Endian) -> Option<u16> {
+/// The format tag of a codec with this GUID, which mostly begins with it.
+fn tag_of_guid(guid: [u8; 16], endian: Endian) -> Option<u16> {
+    if let Some((_, tag)) = OTHER_GUIDS.iter().find(|(other, _)| *other == guid) {
+        return Some(*tag);
+    }
+    let [first, second, tail @ ..] = guid;
     // Only the first fields of a GUID follow the byte order of the file; RIFX files that differ in them are not known.
     (tail == GUID_TAIL).then_some(match endian {
         Endian::Little => u16::from_le_bytes([first, second]),
@@ -238,6 +245,20 @@ mod tests {
             (format.block_bytes, format.codec_config.as_slice()),
             (256, [0xf9, 1].as_slice())
         );
+    }
+
+    #[test]
+    fn extra_bytes_follow_the_extensible_form() {
+        const TAG_AAC: u16 = 0xff;
+        let mut data = fields(TAG_EXTENSIBLE, 6, 1536, 16);
+        data.extend((EXTENSION_BYTES + 2).to_le_bytes());
+        data.extend([0, 0, 0x3f, 0, 0, 0]);
+        data.extend(TAG_AAC.to_le_bytes());
+        data.extend(GUID_TAIL);
+        data.extend([0x12, 0x30]);
+        let format = parse(&data, 0, Endian::Little, &Limits::default()).unwrap();
+        assert_eq!(format.codec, Codec::Other(CodecId::Wave(TAG_AAC)));
+        assert_eq!(format.codec_config, [0x12, 0x30]);
     }
 
     #[test]

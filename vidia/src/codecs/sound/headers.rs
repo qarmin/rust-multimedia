@@ -1,5 +1,9 @@
 //! Headers of the frames of coded sound.
 
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 use super::ac3;
 
 /// What the header of a frame tells.
@@ -11,14 +15,20 @@ pub(crate) struct Frame {
 }
 
 /// Enough for the headers of all formats.
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 pub(crate) const LONGEST_HEADER: usize = 7;
+
+/// Bit rates of layer II in kbit/s, for the codes from 1 on.
+pub(super) const LAYER_2: [u32; 14] = [32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
 
 /// `frame` of ISO/IEC 11172-3 section 2.4.1.3, and of 13818-3 with its lower rates.
 pub(crate) fn mpeg_frame(data: &[u8]) -> Option<Frame> {
     const RATES: [u32; 3] = [44_100, 48_000, 32_000];
     /// In kbit/s, for the codes from 1 on.
     const LAYER_1: [u32; 14] = [32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448];
-    const LAYER_2: [u32; 14] = [32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
     const LAYER_3: [u32; 14] = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
     const LOW_LAYER_1: [u32; 14] = [32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256];
     const LOW_LAYERS: [u32; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
@@ -55,6 +65,10 @@ pub(crate) fn mpeg_frame(data: &[u8]) -> Option<Frame> {
 }
 
 /// `adts_frame`, ISO/IEC 14496-3 section 1.A.2.2.
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 pub(crate) fn adts_frame(data: &[u8]) -> Option<Frame> {
     const SAMPLES: u32 = 1024;
     const RATES: [u32; 13] = [
@@ -78,6 +92,10 @@ pub(crate) fn adts_frame(data: &[u8]) -> Option<Frame> {
 
 /// `syncframe` of ETSI TS 102 366. One that adds channels to the one before has no time of its own, so such streams are
 /// not taken apart.
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 pub(crate) fn ac3_frame(data: &[u8]) -> Option<Frame> {
     const BLOCK: u32 = 256;
     const BLOCKS: [u32; 4] = [1, 2, 3, 6];

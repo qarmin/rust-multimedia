@@ -100,14 +100,14 @@ impl Silencer {
             && (decoder.has_high_bands() || !decoder.is_described())
         {
             // The other decoder has already found the packet to be right.
-            drop(decoder.decode(packet, &mut AudioBuffer::default()));
+            drop(decoder.verify(packet, &mut AudioBuffer::default()));
         }
         #[cfg(feature = "mp3")]
         if let Self::Mpeg(decoder) = self
             && !decoder.trusts_checksums()
             && FrameHeader::parse(&packet.data).is_some_and(|header| header.has_crc)
         {
-            drop(decoder.decode(packet, &mut AudioBuffer::default()));
+            drop(decoder.verify(packet, &mut AudioBuffer::default()));
         }
     }
 

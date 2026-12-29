@@ -472,3 +472,35 @@ fn float_pad_flatten_histogram_median_sobel() {
     assert_eq!(sobel.data()[0], 0.0);
     assert!(sobel.data()[1] > 0.0 && sobel.data()[2] > 0.0);
 }
+
+/// PHM is PFM with samples of 16 bits, rows from the bottom up.
+#[test]
+fn phm_holds_half_floats() {
+    const HALVES: [(u16, f32); 6] = [
+        (0x3C00, 1.0),
+        (0x3800, 0.5),
+        (0xC000, -2.0),
+        (0x7BFF, 65504.0),
+        (0x0001, 1.0 / 16_777_216.0),
+        (0x0000, 0.0),
+    ];
+    let expected: Vec<f32> = HALVES[3..]
+        .iter()
+        .chain(&HALVES[..3])
+        .map(|&(_, value)| value)
+        .collect();
+    for (header, to_bytes) in [
+        ("PH\n1 2\n1.0\n", u16::to_be_bytes as fn(u16) -> [u8; 2]),
+        ("PH\n1 2\n-1.0\n", u16::to_le_bytes),
+        ("Ph\n3 2\n-1.0\n", u16::to_le_bytes),
+    ] {
+        let mut file = header.as_bytes().to_vec();
+        file.extend(HALVES.iter().flat_map(|&(bits, _)| to_bytes(bits)));
+        assert_eq!(imagia::Format::detect(&file), Some(imagia::Format::Pnm));
+        assert_eq!(decode_float(&file).unwrap().data(), expected, "{header:?}");
+        assert_eq!(imagia::info(&file).unwrap().bits, 16);
+        imagia::Decode::new(&file).check().unwrap();
+        file.pop();
+        assert!(imagia::Decode::new(&file).check().is_err());
+    }
+}

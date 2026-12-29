@@ -5,6 +5,7 @@ mod clock;
 mod estimate;
 #[cfg(all(feature = "repair", any(feature = "aac", feature = "opus", feature = "pcm")))]
 mod framing;
+mod layout;
 #[cfg(feature = "std")]
 mod live;
 #[cfg(feature = "opus")]
@@ -32,6 +33,7 @@ pub(crate) use self::writer::TsWriter;
 pub(crate) use self::writer::{TICKS, TIME_RATE, duration_of};
 use self::{
     estimate::Estimate,
+    layout::{LONGEST_STRIDE, Layout, PACKET_BYTES, RTP_HEADER_BYTES, SURE_PACKETS, SYNC, is_rtp_header},
     rest::walk_from_start,
     streams::{Kind, has_others, language_of, others_beside, programs_of, sound_of},
     unnamed::Unnamed,
@@ -53,41 +55,12 @@ use crate::{
     problem::{Problem, Problems},
 };
 
-const SYNC: u8 = 0x47;
-const PACKET_BYTES: usize = 188;
-/// Packets of Blu-ray and cameras begin with a time of 4 bytes, those of some receivers end with 16 bytes for correction.
-const LAYOUTS: [Layout; 3] = [
-    Layout { stride: 188, start: 0 },
-    Layout { stride: 192, start: 4 },
-    Layout { stride: 204, start: 0 },
-];
-/// Packets that have to follow each other when a file is recognized.
-const SURE_PACKETS: usize = 5;
-const LONGEST_STRIDE: usize = 204;
+const NO_KNOWN_SOUND: &str = "MPEG-TS without known sound";
 const TABLE_OF_PROGRAMS: u16 = 0;
 const TABLE_OF_SERVICES: u16 = 0x11;
 /// Below are only tables, above only filler.
 const PIDS_OF_STREAMS: Range<u16> = 0x20..0x1fff;
 const READ_PACKETS: usize = 512;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Layout {
-    stride: usize,
-    start: usize,
-}
-
-impl Layout {
-    fn find(start: &[u8]) -> Option<Self> {
-        LAYOUTS.into_iter().find(|layout| {
-            let syncs = start
-                .iter()
-                .skip(layout.start)
-                .step_by(layout.stride)
-                .take(SURE_PACKETS);
-            start.len() >= layout.stride * 2 && syncs.copied().all(|byte| byte == SYNC)
-        })
-    }
-}
 
 pub(super) fn is_start(start: &[u8]) -> bool {
     Layout::find(start).is_some()
@@ -165,6 +138,8 @@ struct Found {
     programs: Vec<u16>,
     program: Option<u16>,
     sound: Option<(u16, Kind)>,
+    /// Only a few bytes of private data told the codec.
+    is_guess: bool,
     language: Option<[u8; 3]>,
     /// The same of the other streams of sound of the program.
     others: Vec<Self>,
@@ -221,6 +196,7 @@ impl Found {
             programs: self.programs.clone(),
             program: self.program,
             sound: self.sound,
+            is_guess: self.is_guess,
             others: self.others.iter().map(Self::same_sound).collect(),
             ..Self::default()
         }
@@ -352,6 +328,7 @@ impl Found {
             && let Some(codec) = private::codec_of(payload.data.get(skipped..).unwrap_or_default())
         {
             self.sound = Some((pid, Kind::Known(codec)));
+            self.is_guess = true;
         }
         self.header_left -= skipped;
         let bytes = payload.data.len() - skipped;
@@ -373,10 +350,23 @@ fn step(
     size: u64,
     (layout, packets): (Layout, usize),
 ) -> Result<Option<u64>> {
-    let len = (size - offset).min((layout.stride * packets) as u64);
-    let data = input.up_to(offset, len as usize)?;
+    let wanted = if layout.has_rtp {
+        layout.group_bytes()
+    } else {
+        layout.stride * packets
+    };
+    let len = (size - offset).min(wanted as u64);
+    let mut offset = offset;
+    let mut data = input.up_to(offset, len as usize)?;
     if data.is_empty() {
         return Ok(None);
+    }
+    if layout.has_rtp
+        && is_rtp_header(data)
+        && let Some(packets) = data.get(RTP_HEADER_BYTES..).filter(|packets| !packets.is_empty())
+    {
+        data = packets;
+        offset += RTP_HEADER_BYTES as u64;
     }
     let mut done = 0;
     while let Some(packet) = data.get(done..done + PACKET_BYTES) {
@@ -404,6 +394,9 @@ fn step(
         }
         return Ok(Some(place));
     }
+    if layout.has_rtp && done > 0 && is_rtp_header(rest) {
+        return Ok(Some(place));
+    }
     let next = (1..rest.len()).find(|&next| {
         let sync = |place: usize| rest.get(place).is_none_or(|&byte| byte == SYNC);
         rest.get(next) == Some(&SYNC) && sync(next + layout.stride) && sync(next + 2 * layout.stride)
@@ -424,6 +417,15 @@ fn walk(input: &mut Input<'_>, mut found: Found, part: Range<u64>, layout: Layou
         }
     }
     Ok(found)
+}
+
+/// Private data may just begin like the header of a frame, as FLAC does, so sound without frames is no damage there.
+fn doubted(error: Error, is_guess: bool) -> Error {
+    if is_guess && error.is_damage() {
+        Error::unsupported(NO_KNOWN_SOUND)
+    } else {
+        error
+    }
 }
 
 /// Everything about the sound of a file but the sound itself.
@@ -452,7 +454,7 @@ impl TsFile {
             }
             Some((pid, Kind::Known(codec))) => (pid, codec),
             Some((_, Kind::Other(name))) => return Err(Error::unsupported(format!("{name} in MPEG-TS"))),
-            Some((_, Kind::Private)) | None => return Err(Error::unsupported("MPEG-TS without known sound")),
+            Some((_, Kind::Private)) | None => return Err(Error::unsupported(NO_KNOWN_SOUND)),
         };
         let pieces = Arc::new(core::mem::take(&mut found.pieces));
         let units = Arc::new(core::mem::take(&mut found.units));
@@ -506,7 +508,9 @@ impl TsFile {
         let stream = Stream::new(input, self.pieces, self.found.size, self.units);
         // Receivers stop recording wherever a packet ends.
         let stream = stream.ending_anywhere(!self.found.is_cut_off);
-        let demuxer = pieces::open(stream, (ContainerFormat::MpegTs, self.codec), self.found.problems)?;
+        let is_guess = self.found.is_guess;
+        let demuxer = pieces::open(stream, (ContainerFormat::MpegTs, self.codec), self.found.problems)
+            .map_err(|error| doubted(error, is_guess))?;
         let Some(language) = self.found.language else {
             return Ok(demuxer);
         };

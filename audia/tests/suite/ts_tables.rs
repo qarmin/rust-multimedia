@@ -3,7 +3,7 @@
 use std::io::Cursor;
 
 use audia::{
-    ErrorKind, ReaderOptions,
+    ErrorKind, ReaderOptions, StreamSource,
     check::{CheckOptions, Verdict, check},
     cut::{CutOptions, cut},
     decode, overview, probe,
@@ -96,6 +96,34 @@ fn the_frames_know_the_codec_better_than_the_table() {
         assert_eq!(verdict(&changed), Verdict::Intact, "{name}");
         assert_eq!(sound(&changed), sound(&data), "{name}");
     }
+}
+
+#[test]
+fn private_data_like_a_header_are_no_damaged_sound() {
+    const PRIVATE: u8 = 0x06;
+    const START_OF_FLAC: [u8; 4] = [0xff, 0xf8, 0xc9, 0x18];
+    let mut data = file("mpegts", "mp3.ts");
+    let table = table_of_streams(&mut data);
+    table[ENTRY] = PRIVATE;
+    let pid = [table[ENTRY + 1] & 0x1f, table[ENTRY + 2]];
+    for packet in data.chunks_mut(PACKET_BYTES) {
+        if [packet[1] & 0x1f, packet[2]] != pid {
+            continue;
+        }
+        let has_adaptation = packet[3] & 0x20 != 0;
+        let body = if has_adaptation { 5 + usize::from(packet[4]) } else { 4 };
+        if packet[1] & 0x40 == 0 {
+            packet[body..].fill(0x55);
+        } else {
+            let sound = body + 9 + usize::from(packet[body + 8]);
+            packet[sound..].fill(0x55);
+            packet[sound..sound + START_OF_FLAC.len()].copy_from_slice(&START_OF_FLAC);
+        }
+    }
+    assert_eq!(verdict(&data), Verdict::Unsupported);
+    let live = StreamSource::new(Cursor::new(data));
+    let error = decode::<f32>(live, &ReaderOptions::default()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
 }
 
 #[test]

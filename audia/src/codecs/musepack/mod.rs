@@ -130,6 +130,10 @@ impl Decoder for Decoder7 {
         Ok(())
     }
 
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.prepare(packet, out, u64::MAX)
+    }
+
     fn reset(&mut self) {
         self.bands.reset();
         self.last = LastLevels::default();
@@ -152,6 +156,8 @@ pub(super) struct Decoder8 {
     bands: Box<Bands>,
     /// Grows with the frames that are read, because a few bytes can claim many of them.
     planes: [Vec<f32>; CHANNELS],
+    /// Whether somebody needs the sound and not only the verdict.
+    is_heard: bool,
 }
 
 impl Decoder8 {
@@ -163,6 +169,7 @@ impl Decoder8 {
             cancel: cancel.clone(),
             bands: Box::default(),
             planes: Default::default(),
+            is_heard: true,
         })
     }
 
@@ -191,7 +198,9 @@ impl Decoder8 {
             for (channel, plane) in self.planes.iter_mut().enumerate().take(form.channels.into()) {
                 let old_len = plane.len();
                 plane.resize(old_len + FRAME_LEN, 0.0);
-                if let Some(plane) = plane.last_chunk_mut() {
+                if self.is_heard
+                    && let Some(plane) = plane.last_chunk_mut()
+                {
                     self.bands.play(channel, plane);
                 }
             }
@@ -220,6 +229,13 @@ impl Decoder for Decoder8 {
             output.copy_from_slice(plane);
         }
         Ok(())
+    }
+
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.is_heard = false;
+        let result = self.decode(packet, out);
+        self.is_heard = true;
+        result
     }
 
     fn reset(&mut self) {

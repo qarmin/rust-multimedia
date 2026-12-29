@@ -1,0 +1,9 @@
+{
+  "container": "mp4",
+  "codec": "mp2",
+  "sample_rate": 32000,
+  "channels": 1,
+  "format": "f32",
+  "samples": 5919,
+  "problems": 0
+}

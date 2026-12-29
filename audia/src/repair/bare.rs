@@ -170,7 +170,7 @@ impl<'w> Rebuilder<'w, '_> {
                 self.run.add(foreign, expected, lost, &[]);
             }
             expected = time.saturating_add(duration);
-            match self.decoder.decode(&packet, &mut samples) {
+            match self.decoder.verify(&packet, &mut samples) {
                 Ok(()) => {
                     let is_first = !std::mem::replace(&mut self.has_good, true);
                     let silent = self.silent_like(&packet.data, duration);

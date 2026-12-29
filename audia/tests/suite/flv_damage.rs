@@ -423,3 +423,37 @@ fn notes_of_realplayer_are_no_damage() {
     data[end] ^= 1;
     assert_eq!(verdict(&data), Verdict::Damaged);
 }
+
+/// Where every tag begins.
+fn tag_places(data: &[u8]) -> Vec<usize> {
+    let mut places = vec![HEADER_BYTES];
+    while let Some(&[_, high, middle, low]) = data.get(places[places.len() - 1]..).and_then(<[u8]>::first_chunk) {
+        let bytes = u32::from_be_bytes([0, high, middle, low]) as usize;
+        places.push(places[places.len() - 1] + TAG_HEADER_BYTES + bytes + SIZE_BYTES);
+    }
+    places
+}
+
+#[test]
+fn places_of_channels_may_stand_beside_aac_of_the_older_form() {
+    /// As ffmpeg writes it for 5.1.
+    const PLACES: &[u8] = b"\x94mp4a\x01\x06\0\0\0\x3f";
+    let healthy = lossy("aac.flv");
+    let mut note = vec![SOUND, 0, 0, PLACES.len() as u8, 0, 0, 0, 0, 0, 0, 0];
+    note.extend(PLACES);
+    note.extend(((TAG_HEADER_BYTES + PLACES.len()) as u32).to_be_bytes());
+    let tags = tag_places(&healthy);
+    for place in [tags[1], tags[2], tags[5]] {
+        let mut described = [&healthy[..place], &note, &healthy[place..]].concat();
+        assert_eq!(verdict(&described), Verdict::Intact);
+        assert!(decoded(&described) == decoded(&healthy));
+        let last = described.len() - 60;
+        described.truncate(last);
+        let mut out = Cursor::new(Vec::new());
+        let report = repair(&described[..], &mut out, &RepairOptions::default()).unwrap();
+        assert_eq!(report.outcome, Outcome::Repaired);
+        let repaired = out.into_inner();
+        assert_eq!(verdict(&repaired), Verdict::Intact);
+        assert!(repaired.windows(PLACES.len()).any(|bytes| bytes == PLACES));
+    }
+}

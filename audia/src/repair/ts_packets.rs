@@ -97,7 +97,7 @@ pub(super) fn write(
             decoder.reset();
         }
         expected = Some(time + duration);
-        match decoder.decode(&packet, &mut samples) {
+        match decoder.verify(&packet, &mut samples) {
             Ok(()) => {
                 rebuilder.has_high_bands = rebuilder.track.codec == Codec::Aac && samples.len() > CORE_SAMPLES;
                 rebuilder.take(&packet.data, duration, packet.trim.end)?;

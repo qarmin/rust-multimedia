@@ -1,64 +1,20 @@
 """Decodes OpenJPEG (opj_compress, opj_decompress) streams of several shapes, depths and coding options with `examples/dicom_frame` and compares
-with the tool's own decode; also decodes our encoder's output with the tool. Tools in tmp/tools/bin, examples built with
+with the tool's own decode; also decodes our encoder's output with the tool. Tools in tmp/tools/bin or of the system, examples built with
 `cargo build --profile rdebug --features jpeg,jpeg-lossless,jpeg-ls,jpeg2000,htj2k,rle,png,pnm --example dicom_frame
 --example encode_to`. Run: `uv run --no-project --with numpy python3 -I scripts/verify_j2k_openjpeg.py`."""
 
 import os
 import subprocess
-from pathlib import Path
+import sys
 
 import numpy as np
 
-R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-B = f"{R}/tmp/tools/bin"
-EX = f"{R}/../target/rdebug/examples"
-W = f"{R}/tmp/scratch/j2k_reference"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from j2k_reference import EXAMPLES, ROOT, ours_decode, picture, read_pnm, tool, write_pnm
+
+W = f"{ROOT}/tmp/scratch/j2k_reference"
 os.makedirs(W, exist_ok=True)
 rng = np.random.default_rng(1)
-
-
-def picture(w: int, h: int, c: int, bits: int) -> np.ndarray:
-    y, x = np.mgrid[0:h, 0:w]
-    base = (x * 3 + y * 5)[..., None] + np.arange(c) * 17
-    v = base * ((1 << bits) - 1) // (w * 3 + h * 5 + 40) + rng.integers(0, 1 << max(bits - 5, 1), (h, w, c))
-    return np.clip(v, 0, (1 << bits) - 1).astype(np.uint16)
-
-
-def write_pnm(path: str, a: np.ndarray, bits: int) -> None:
-    h, w, c = a.shape
-    with open(path, "wb") as f:
-        f.write(f"P{6 if c == 3 else 5}\n{w} {h}\n{(1 << bits) - 1}\n".encode())
-        f.write(a.astype(">u2" if bits > 8 else "u1").tobytes())
-
-
-def read_pnm(path: str) -> np.ndarray:
-    d = Path(path).read_bytes()
-    parts, at = [], 0
-    while len(parts) < 4:
-        while d[at : at + 1].isspace():
-            at += 1
-        if d[at : at + 1] == b"#":
-            at = d.index(b"\n", at)
-            continue
-        s = at
-        while not d[at : at + 1].isspace():
-            at += 1
-        parts.append(d[s:at])
-    at += 1
-    w, h, mx = int(parts[1]), int(parts[2]), int(parts[3])
-    c = 3 if parts[0] == b"P6" else 1
-    dt = ">u2" if mx > 255 else "u1"
-    return np.frombuffer(d[at:], dtype=dt, count=w * h * c).reshape(h, w, c).astype(np.int64)
-
-
-def ours_decode(path: str, w: int, h: int, bits: int, c: int, uid: str) -> np.ndarray:
-    out = path + ".raw"
-    subprocess.run(
-        [f"{EX}/dicom_frame", uid, str(w), str(h), str(bits), str(c), "RGB" if c == 3 else "MONOCHROME2", path, out],
-        check=True,
-    )
-    return np.fromfile(out, dtype="<u2").reshape(h, w, c).astype(np.int64)
-
 
 rows = []
 for w, h, c, bits in [
@@ -69,7 +25,7 @@ for w, h, c, bits in [
     (130, 70, 3, 10),
     (31, 300, 1, 16),
 ]:
-    src = picture(w, h, c, bits)
+    src = picture(rng, w, h, c, bits)
     name = f"{W}/s_{w}x{h}_{c}_{bits}"
     ext = ".ppm" if c == 3 else ".pgm"
     write_pnm(name + ext, src, bits)
@@ -86,11 +42,11 @@ for w, h, c, bits in [
         ("rev_nomct", ["-mct", "0"]),
     ]:
         j = f"{name}_{label}.j2k"
-        r = subprocess.run([f"{B}/opj_compress", "-i", name + ext, "-o", j, *extra], capture_output=True)
+        r = subprocess.run([tool("opj_compress"), "-i", name + ext, "-o", j, *extra], capture_output=True)
         if r.returncode:
             rows.append((os.path.basename(j), "opj_compress failed", r.stderr.decode()[-200:]))
             continue
-        subprocess.run([f"{B}/opj_decompress", "-i", j, "-o", j + ext], check=True, capture_output=True)
+        subprocess.run([tool("opj_decompress"), "-i", j, "-o", j + ext], check=True, capture_output=True)
         ref = read_pnm(j + ext)
         try:
             ours = ours_decode(j, w, h, bits, c, "1.2.840.10008.1.2.4.91")
@@ -105,8 +61,8 @@ for w, h, c, bits in [
             rows.append((os.path.basename(j), "OURS FAILED", ""))
     for enc in ["j2kll", "j2kq90"]:
         j = f"{name}_ours_{enc}.j2k"
-        subprocess.run([f"{EX}/encode_to", name + ext, enc, j], check=True)
-        r = subprocess.run([f"{B}/opj_decompress", "-i", j, "-o", j + ext], capture_output=True)
+        subprocess.run([f"{EXAMPLES}/encode_to", name + ext, enc, j], check=True)
+        r = subprocess.run([tool("opj_decompress"), "-i", j, "-o", j + ext], capture_output=True)
         if r.returncode:
             rows.append((os.path.basename(j), "OPJ DECOMPRESS FAILED", r.stderr.decode()[-200:]))
             continue

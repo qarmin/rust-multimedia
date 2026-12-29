@@ -20,7 +20,7 @@ use crate::decoders::{
         motion::{Motion, MotionNeighbours, Shape, Vector},
         vop::{
             INTER_WITH_FOUR_VECTORS, INTER_WITH_FOUR_VECTORS_AND_QUANTIZER, INTER_WITH_QUANTIZER, INTRA,
-            INTRA_WITH_QUANTIZER, MAX_UNREAD_BYTES, STUFFING, Tables, block_place,
+            INTRA_WITH_QUANTIZER, STUFFING, Tables, block_place, has_surplus,
         },
     },
 };
@@ -144,7 +144,7 @@ impl Decoding<'_> {
             }
             *done = index + 1;
         }
-        if self.bits.remaining() / 8 > MAX_UNREAD_BYTES {
+        if has_surplus(&self.bits) {
             return Err("data behind the last macroblock");
         }
         Ok(())

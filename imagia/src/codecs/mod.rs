@@ -43,6 +43,8 @@ mod fail;
 mod gif;
 #[cfg(feature = "gif")]
 mod gif_placed;
+#[cfg(any(feature = "exr", feature = "pnm"))]
+mod half;
 #[cfg(feature = "hdr")]
 mod hdr;
 #[cfg(any(feature = "heif", feature = "avif"))]

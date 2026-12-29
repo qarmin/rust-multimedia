@@ -268,7 +268,9 @@ fn float_encoder(encoder: Encoder) -> Option<EncodeFloat> {
 fn float_input(args: &ConvertArgs, bytes: &[u8]) -> Result<Option<(FloatImage, String)>> {
     let always_float = match Format::detect(bytes) {
         Some(Format::Exr | Format::Hdr) => true,
-        Some(Format::Pnm) => bytes.starts_with(b"PF") || bytes.starts_with(b"Pf"),
+        Some(Format::Pnm) => [b"PF", b"Pf", b"PH", b"Ph"]
+            .iter()
+            .any(|magic| bytes.starts_with(*magic)),
         Some(Format::Tiff | Format::Dds | Format::Psd | Format::Jxl) => false,
         _ => return Ok(None),
     };

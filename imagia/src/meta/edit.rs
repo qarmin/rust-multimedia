@@ -648,7 +648,8 @@ fn frame_xmp(format: Format, xml: &[u8]) -> Result<Vec<u8>> {
 #[allow(
     clippy::unnecessary_wraps,
     clippy::needless_pass_by_ref_mut,
-    reason = "only some of the fix-ups can fail or write"
+    clippy::branches_sharing_code,
+    reason = "only some of the fix-ups can fail or write, and few arms are left with few formats"
 )]
 pub(super) fn finish(format: Format, out: &mut [u8], old_len: usize) -> Result<()> {
     match format {

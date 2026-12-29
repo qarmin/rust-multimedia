@@ -46,6 +46,8 @@ pub enum ErrorKind {
     BadHeader,
     /// Other damaged data.
     Corrupt,
+    /// The picture is complete, but unknown data follows it in the file (only [`crate::Decode::strict`] and [`crate::Decode::check`] report it).
+    TrailingData,
     LimitExceeded,
     InvalidArgument,
     Io,

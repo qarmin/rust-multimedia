@@ -130,7 +130,8 @@ pub(crate) fn info(bytes: &[u8]) -> Option<Info> {
     let layout = match photometric {
         WHITE_IS_ZERO | BLACK_IS_ZERO => (bits, kept_channels(1, spp, &ifd)?),
         RGB => (bits, kept_channels(3, spp, &ifd)?),
-        YCBCR | CIELAB if spp == 3 && matches!(bits, 8 | 16) => (bits, 3),
+        YCBCR if spp == 3 && matches!(bits, 8 | 16) => (bits, 3),
+        CIELAB if spp >= 3 && matches!(bits, 8 | 16) => (bits, kept_channels(3, spp, &ifd)?),
         CMYK if spp == 4 => (bits, 3),
         CMYK if spp == 5 => (
             bits,

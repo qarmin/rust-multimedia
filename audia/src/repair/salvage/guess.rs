@@ -94,7 +94,7 @@ fn faults(input: &mut Input<'_>, track: &Track, place: std::ops::Range<u64>) -> 
     for piece in &found.pieces {
         if let Place::File { offset, bytes } = piece.place {
             let data = input.exactly(offset, bytes as usize, "a packet")?;
-            faults += usize::from(decoder.decode(&packet_of(data, offset), &mut samples).is_err());
+            faults += usize::from(decoder.verify(&packet_of(data, offset), &mut samples).is_err());
         }
     }
     Ok(faults)

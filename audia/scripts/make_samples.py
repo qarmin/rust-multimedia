@@ -695,6 +695,7 @@ ADPCM = [
     Sample("adpcm/ms_mono.wav", sound(8000, "mono"), MS_ADPCM),
     Sample("adpcm/ms_stereo.wav", sound(16000), MS_ADPCM),
     Sample("adpcm/ms_stereo.mov", sound(16000), [*MS_ADPCM, "-movie_timescale", "16000"]),
+    Sample("adpcm/ms_stereo.caf", sound(16000), MS_ADPCM),
     Sample("adpcm/quicktime_mono.aifc", sound(8000, "mono"), ["-c:a", "adpcm_ima_qt", "-f", "aiff"]),
     Sample("adpcm/quicktime_stereo.caf", sound(16000), ["-c:a", "adpcm_ima_qt"]),
     Sample("adpcm/quicktime_stereo.mov", sound(16000), ["-c:a", "adpcm_ima_qt"]),
@@ -715,6 +716,7 @@ ADPCM = [
     ),
     Sample("adpcm_ima/mono.wav", sound(8000, "mono"), IMA_ADPCM),
     Sample("adpcm_ima/stereo.wav", sound(16000), IMA_ADPCM),
+    Sample("adpcm_ima/stereo.caf", sound(16000), IMA_ADPCM),
     Sample("adpcm_ima/mono_2_bits.wav", sound(8000, "mono"), change=partial(ima_adpcm.from_wav, bits=2)),
     Sample("adpcm_ima/stereo_3_bits.wav", sound(16000), change=partial(ima_adpcm.from_wav, bits=3)),
     Sample("adpcm_ima/stereo_5_bits.wav", sound(16000), change=partial(ima_adpcm.from_wav, bits=5)),
@@ -756,6 +758,7 @@ MATROSKA = [
     Sample("flv/adpcm.flv", sound(22050, seconds=0.5), ["-c:a", "adpcm_swf"]),
     Sample("flv/adpcm_mono.flv", sound(11025, "mono", 0.9), ["-c:a", "adpcm_swf"]),
     Sample("wav_frames/mp2.wav", sound(48000), ["-c:a", "mp2", "-b:a", "192k"]),
+    Sample("wav_frames/eac3.wav", sound(48000, "mono", 0.256), ["-c:a", "eac3", "-b:a", "448k"]),
     Sample("wav_aac/adts.wav", *HE_CORE_MONO, partial(aac_in_wav, tag=TAG_ADTS, rate=22050, channels=1)),
     Sample(
         "wav_latm/latm.wav",
@@ -795,6 +798,7 @@ MATROSKA = [
     Sample("mpegps/ac3.vob", sound(48000, "mono"), ["-c:a", "ac3", "-b:a", "448k"]),
     Sample("avi_lossy/mp3.avi", sound(22050, "mono", 0.5), [*LAME, "-b:a", "32k"]),
     Sample("avi_lossy/aac.avi", sound(22050, "stereo", 0.5), [*AAC, "-b:a", "48k"]),
+    Sample("avi_lossy/surround.avi", sound(48000, "5.1", 0.15), [*AAC, "-b:a", "200k"]),
     Sample(
         "avi_lossy/he_aac_info.avi",
         sound(22050, "stereo", 0.5),
@@ -835,6 +839,7 @@ MATROSKA = [
     Sample("webm/mp3.mka", sound(32000, "mono"), [*LAME, "-b:a", "40k"]),
     Sample("webm/aac.mka", sound(), [*AAC, "-b:a", "64k"]),
     Sample("mpeg_boxes/mp3.mp4", sound(32000, "mono"), [*LAME, "-b:a", "40k"]),
+    Sample("mpeg_boxes/mp2.mov", sound(32000, "mono"), ["-c:a", "mp2", "-b:a", "192k", "-movie_timescale", "32000"]),
     Sample("mpeg_boxes/mp3.caf", sound(32000, "mono"), [*LAME, "-b:a", "40k"]),
     Sample("webm/he_v2.mka", *HE_CORE_FOR_STEREO, partial(he_in, ".mka")),
 ]
@@ -1118,7 +1123,7 @@ def describe(path: Path, played: str | None = None) -> dict[str, object]:
         return description | describe_g726(path.read_bytes())
     if stream["codec_name"] in LOSSY:
         # ffmpeg plays the padding of the encoder at the end of MP4 and of blocks of ADPCM. Its length of IMA ADPCM with 2 bits is wrong, and those files have none.
-        is_padded = path.suffix in {".m4a", ".mp4", ".wav"} and "_bits" not in path.stem
+        is_padded = path.suffix in {".m4a", ".mp4", ".mov", ".wav"} and "_bits" not in path.stem
         trim = f"end_sample={stream['duration_ts']}" if is_padded else None
         if path.suffix == ".mka" and stream.get("initial_padding"):
             # In Matroska it plays the delay of the encoder as well.

@@ -3,7 +3,7 @@
 use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::{Found, Kind, LONGEST_STRIDE, Layout, SURE_PACKETS, step};
+use super::{Found, Kind, LONGEST_STRIDE, Layout, NO_KNOWN_SOUND, SURE_PACKETS, doubted, step};
 use crate::{
     containers::{
         ContainerFormat, Demuxer,
@@ -215,7 +215,7 @@ pub(super) fn open(mut input: Input<'_>, start: u64) -> Result<Box<dyn Demuxer +
             Some((_, Kind::Known(codec))) if sound.found.size > 0 => break codec,
             Some((_, Kind::Other(name))) => return Err(Error::unsupported(format!("{name} in MPEG-TS"))),
             _ if sound.has_ended || sound.offset - start > MOST_START_BYTES => {
-                return Err(Error::unsupported("MPEG-TS without known sound"));
+                return Err(Error::unsupported(NO_KNOWN_SOUND));
             }
             _ => sound.pull()?,
         }
@@ -227,9 +227,10 @@ pub(super) fn open(mut input: Input<'_>, start: u64) -> Result<Box<dyn Demuxer +
         ));
     }
     let language = sound.found.language;
+    let is_guess = sound.found.is_guess;
     let control = sound.input.control().clone();
-    let sound =
-        pieces::open_stream(codec, Input::new(Box::new(sound), control)).map_err(|error| moved(&notes, error))?;
+    let sound = pieces::open_stream(codec, Input::new(Box::new(sound), control))
+        .map_err(|error| doubted(moved(&notes, error), is_guess))?;
     let demuxer: Box<dyn Demuxer + '_> = Box::new(LiveDemuxer { sound, notes });
     Ok(match language {
         Some(language) => {

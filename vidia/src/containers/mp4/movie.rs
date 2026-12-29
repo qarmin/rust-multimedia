@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::{
     FIRST_DESCRIPTION,
     boxes::{Mp4Box, kind},
+    doubt::correct_count,
     edits::{LastShown, Shifts, apply_edits, length_of_samples, parse_edits},
     runs::Runs,
     sample_entry::{Handler, SampleEntry},
@@ -83,7 +84,7 @@ impl<'a> Movie<'a> {
                     break;
                 }
             };
-            if child.kind != kind::TRAK {
+            if child.kind != kind::TRAK || is_empty(&child) {
                 continue;
             }
             if movie.tracks.len() >= max_tracks {
@@ -188,6 +189,14 @@ fn parse_track_header(tkhd: &Mp4Box<'_>) -> Result<(u32, Orientation, Option<Pix
         _ => Orientation::UPRIGHT,
     };
     Ok((id, orientation, stretch((a, b), (c, d))))
+}
+
+/// `QuickTime` leaves tracks whose content was moved or deleted in the file, with nothing in their tables.
+fn is_empty(trak: &Mp4Box<'_>) -> bool {
+    let media = trak.child(kind::MDIA).and_then(|mdia| mdia.child(kind::MINF));
+    media
+        .and_then(|minf| minf.child(kind::STBL))
+        .is_some_and(|stbl| stbl.payload.is_empty())
 }
 
 impl<'a> Mp4Track<'a> {
@@ -366,7 +375,7 @@ fn parse_table<'a>(stbl: &Mp4Box<'a>, entry: &SampleEntry) -> Result<Option<Samp
         }),
         _ => None,
     };
-    Ok(Some(SampleTable {
+    let mut table = SampleTable {
         time_to_sample: Records::parse(&mut time_to_sample)?.into(),
         composition: full_box(stbl, kind::CTTS, "ctts box")?
             .map(|mut reader| Records::parse(&mut reader))
@@ -385,5 +394,7 @@ fn parse_table<'a>(stbl: &Mp4Box<'a>, entry: &SampleEntry) -> Result<Option<Samp
         has_steps_back: false,
         #[cfg(feature = "repair")]
         keeps_homeless: false,
-    }))
+    };
+    correct_count(&mut table);
+    Ok(Some(table))
 }

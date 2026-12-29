@@ -147,7 +147,7 @@ impl<'w> Rebuilder<'w, '_> {
                 self.decoder.reset();
             }
             // Without lost frames the sound has to go on, unless the bytes belong into the last frame.
-            let result = self.decoder.decode(&packet, &mut samples);
+            let result = self.decoder.verify(&packet, &mut samples);
             let data = packet.data.into_owned();
             let Some(header) = FrameHeader::parse(&data) else {
                 continue;

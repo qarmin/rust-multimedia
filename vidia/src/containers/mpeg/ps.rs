@@ -25,6 +25,8 @@ const FIRST_VIDEO: u8 = 0xE0;
 const LAST_VIDEO: u8 = 0xEF;
 /// The lowest code of a packet; lower ones belong to coded video.
 const FIRST_STREAM: u8 = 0xB9;
+/// Of sectors behind an end code.
+const FILLER: u8 = 0xFF;
 /// Private streams of DVDs that hold sound: AC-3, DTS and PCM.
 const PRIVATE_AUDIO: RangeInclusive<u8> = 0x80..=0xAF;
 const PRIVATE_AC3: RangeInclusive<u8> = 0x80..=0x87;
@@ -84,7 +86,12 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
         loop {
             let rest = self.data.get(self.position..)?;
             let offset = self.position as u64;
-            // zeros between packets and behind the last one are padding
+            // zeros between packets and behind the last one are padding, and so are ones where a new sector begins with the next packet
+            let ones = rest.iter().take_while(|&&byte| byte == FILLER).count();
+            if ones > 0 && (ones == rest.len() || rest.get(ones..).is_some_and(|next| next.starts_with(START_CODE))) {
+                self.position += ones;
+                continue;
+            }
             let zeros = rest.iter().take_while(|&&byte| byte == 0).count();
             if zeros == rest.len() {
                 return None;
@@ -146,7 +153,7 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
                     u32::from(code)
                 }
                 FIRST_AUDIO..=LAST_AUDIO => {
-                    self.register(u32::from(code), || Kind::Audio(AudioCodec::Other));
+                    self.register(u32::from(code), || Kind::Audio(AudioCodec::MpegStream));
                     u32::from(code)
                 }
                 PRIVATE => {

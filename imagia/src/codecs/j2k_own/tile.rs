@@ -606,9 +606,10 @@ impl Sample for f32 {
 }
 
 /// Decodes every code block of the component and runs the inverse wavelet transform; the plane is the size of the
-/// tile-component.
-fn reconstruct<T: Sample>(tc: &TileComponent, reduce: usize, threads: usize) -> Vec<T> {
+/// tile-component. The flag tells whether damage was noticed in a block.
+fn reconstruct<T: Sample>(tc: &TileComponent, reduce: usize, threads: usize) -> (Vec<T>, bool) {
     let mut ll: Vec<T> = Vec::new();
+    let mut damaged = false;
     let kept = tc.resolutions.len() - reduce.min(tc.resolutions.len() - 1);
     for (r, res) in tc.resolutions.iter().take(kept).enumerate() {
         let mut band_planes: Vec<Vec<T>> = res
@@ -629,7 +630,7 @@ fn reconstruct<T: Sample>(tc: &TileComponent, reduce: usize, threads: usize) -> 
             let planes = band.max_planes - block.zero_planes as i32;
             let (w, h) = (block.rect.2 - block.rect.0, block.rect.3 - block.rect.1);
             let segments: Vec<&[u8]> = block.segments.iter().map(Vec::as_slice).collect();
-            let mut values = if tc.style & t1::STYLE_HT != 0 {
+            let (mut values, damaged) = if tc.style & t1::STYLE_HT != 0 {
                 ht_dec::decode_block_half(
                     &segments,
                     w,
@@ -638,9 +639,14 @@ fn reconstruct<T: Sample>(tc: &TileComponent, reduce: usize, threads: usize) -> 
                     block.passes,
                     tc.style & t1::STYLE_CAUSAL != 0,
                 )
-                .unwrap_or_else(|| vec![0; w * h])
+                .map_or_else(|| (vec![0; w * h], true), |values| (values, false))
             } else {
-                t1::decode_block_half(&segments, w, h, band.orientation, tc.style, planes as u32, block.passes)
+                let decoded =
+                    t1::decode_block_half(&segments, w, h, band.orientation, tc.style, planes as u32, block.passes);
+                (
+                    decoded.values,
+                    decoded.lost_place && planes as u32 <= t1::MAX_BIT_PLANES,
+                )
             };
             if tc.roi > 0 {
                 for v in &mut values {
@@ -650,9 +656,10 @@ fn reconstruct<T: Sample>(tc: &TileComponent, reduce: usize, threads: usize) -> 
                     }
                 }
             }
-            values
+            (values, damaged)
         });
-        for (&(b, block), values) in jobs.iter().zip(&decoded) {
+        damaged |= decoded.iter().any(|&(_, damaged)| damaged);
+        for (&(b, block), (values, _)) in jobs.iter().zip(&decoded) {
             let band = &res.bands[b];
             let band_w = band.rect.2 - band.rect.0;
             let (w, h) = (block.rect.2 - block.rect.0, block.rect.3 - block.rect.1);
@@ -674,7 +681,7 @@ fn reconstruct<T: Sample>(tc: &TileComponent, reduce: usize, threads: usize) -> 
         T::inverse(&mut plane, w, h, parity, threads);
         ll = plane;
     }
-    ll
+    (ll, damaged)
 }
 
 /// Decoded samples of one tile: integer planes for the reversible path, float planes for the irreversible one.
@@ -686,6 +693,8 @@ pub(super) enum Planes {
 pub(super) struct DecodedTile {
     pub rect: Rect,
     pub planes: Planes,
+    /// Damage that is not an error of its own: see `Decode::strict`.
+    pub anomaly: Option<&'static str>,
 }
 
 /// Decodes tile number `index` of the grid described by `siz` from its concatenated tile-part data, without its
@@ -760,21 +769,28 @@ pub(super) fn decode_tile(
     }
     let outer = crate::threading::resolve(threads).min(comps.len()).max(1);
     let inner = (crate::threading::resolve(threads) / outer).max(1);
-    let planes = if reversible {
-        Planes::Int(crate::threading::map_parallel(&comps, outer, |tc| {
-            reconstruct::<i32>(tc, reduce, inner)
-        }))
+    let (planes, damaged): (_, Vec<bool>) = if reversible {
+        let decoded = crate::threading::map_parallel(&comps, outer, |tc| reconstruct::<i32>(tc, reduce, inner));
+        let (planes, damaged) = decoded.into_iter().unzip();
+        (Planes::Int(planes), damaged)
     } else {
-        Planes::Float(crate::threading::map_parallel(&comps, outer, |tc| {
+        let decoded = crate::threading::map_parallel(&comps, outer, |tc| {
             if tc.reversible {
-                reconstruct::<i32>(tc, reduce, inner)
-                    .into_iter()
-                    .map(|v| v as f32)
-                    .collect()
+                let (plane, damaged) = reconstruct::<i32>(tc, reduce, inner);
+                (plane.into_iter().map(|v| v as f32).collect(), damaged)
             } else {
                 reconstruct::<f32>(tc, reduce, inner)
             }
-        }))
+        });
+        let (planes, damaged) = decoded.into_iter().unzip();
+        (Planes::Float(planes), damaged)
     };
-    Ok(DecodedTile { rect, planes })
+    let anomaly = if damaged.contains(&true) {
+        Some("code-block data does not end with its coding passes")
+    } else if pos < data.len() {
+        Some("data left over behind the last packet of a tile")
+    } else {
+        None
+    };
+    Ok(DecodedTile { rect, planes, anomaly })
 }

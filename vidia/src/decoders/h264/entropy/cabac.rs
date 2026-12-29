@@ -53,9 +53,10 @@ impl<'a> Cabac<'a> {
         has_large_flags: bool,
     ) -> Result<Self> {
         let start = position.div_ceil(8);
-        let is_aligned =
-            (position..start * 8).all(|bit| payload.get(bit / 8).is_some_and(|byte| byte >> (7 - bit % 8) & 1 == 1));
-        if !is_aligned {
+        let mut filler = (position..start * 8).map(|bit| payload.get(bit / 8).map(|byte| byte >> (7 - bit % 8) & 1));
+        // they have to be ones, but an encoder of Flash videos writes zeros
+        let first = filler.next().flatten();
+        if position < start * 8 && (first.is_none() || !filler.all(|bit| bit == first)) {
             return Err(Fault::Invalid("H.264 slice: bits in front of its data"));
         }
         Ok(Self {
@@ -346,11 +347,14 @@ impl Entropy for Cabac<'_> {
     }
 
     fn finish(&self) -> Result<()> {
-        // the last bit that the engine took is the one that ends the data, but x264 fills its byte up before it ends it
+        /// The encoder of `YouTube` writes 4 to 6 bits more than the arithmetic decoder takes and an older one ends the data twice, x264
+        /// fills up the byte.
+        const MOST_EXTRA_BITS: usize = 8;
+        // the last bit that the engine took is the one that ends the data
         let (last, end) = (self.engine.position() - 1, self.end);
         if last > end {
             Err(Fault::Truncated)
-        } else if last / 8 < end / 8 {
+        } else if end - last > MOST_EXTRA_BITS {
             Err(Fault::SurplusData)
         } else {
             Ok(())

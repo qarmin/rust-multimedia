@@ -1,4 +1,4 @@
-//! Decodes every path read from stdin and prints one tab-separated line per file: `path OK w h channels bits pixel-hash` or `path ERR message`.
+//! Decodes every path read from stdin and prints one tab-separated line per file: `path OK w h channels bits pixel-hash check` or `path ERR message`, where `check` is `intact` or what `Decode::check` finds in a file that decodes.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 use std::{
     hash::{Hash, Hasher},
@@ -16,18 +16,23 @@ fn main() {
         let result = std::panic::catch_unwind(|| {
             let data = std::fs::read(&path).map_err(|e| e.to_string())?;
             let image = Decode::new(&data).run().map_err(|e| e.to_string())?;
+            let check = match Decode::new(&data).check() {
+                Ok(()) => "intact".to_string(),
+                Err(e) => format!("{:?}: {e}", e.kind()).replace(['\n', '\t'], " "),
+            };
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             match image.pixels() {
                 Pixels::U8(v) => v.hash(&mut hasher),
                 Pixels::U16(v) => v.hash(&mut hasher),
             }
             Ok::<_, String>(format!(
-                "OK\t{}\t{}\t{}\t{}\t{:016x}",
+                "OK\t{}\t{}\t{}\t{}\t{:016x}\t{}",
                 image.width(),
                 image.height(),
                 image.channels(),
                 image.bits(),
-                hasher.finish()
+                hasher.finish(),
+                check
             ))
         });
         let text = match result {

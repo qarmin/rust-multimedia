@@ -6,7 +6,6 @@ Build first: cargo build --release --example encode_to --example dump_png --feat
 ffmpeg is not usable as the reference: it decodes sample-interleaved (ILV 2) streams wrongly.
 """
 
-import importlib.util
 import os
 import subprocess
 import sys
@@ -15,28 +14,15 @@ from pathlib import Path
 
 from PIL import Image
 
-_spec = importlib.util.spec_from_file_location(
-    "dicom_wrap", os.path.join(os.path.dirname(os.path.abspath(__file__)), "dicom_wrap.py")
-)
-if _spec is None or _spec.loader is None:
-    sys.exit("dicom_wrap.py is missing")
-_w = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_w)
-dicom, fragment, run, png_of, same, TS_RAW, TS_LS = (
-    _w.dicom,
-    _w.fragment,
-    _w.run,
-    _w.png_of,
-    _w.same,
-    _w.TS_RAW,
-    _w.TS_LS,
-)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dicom_wrap import TS_LS, TS_RAW, dicom, fragment, png_of, run, same
 
 EX = "../target/release/examples/"
+SHOWN: dict[bool | str, str] = {True: "SAME", False: "DIFF"}
 
 
 def main() -> None:
-    results = []
+    results: list[tuple[str, str, bool | str]] = []
     with tempfile.TemporaryDirectory(dir="tmp") as t:
 
         def p(n: str) -> str:
@@ -81,7 +67,7 @@ def main() -> None:
                     verdict = "ours failed"
                 results.append((name, "CharLS->ours " + label, verdict))
     for name, what, verdict in results:
-        print(f"{'SAME' if verdict is True else 'DIFF' if verdict is False else verdict}\t{name}\t{what}")
+        print(f"{SHOWN.get(verdict, verdict)}\t{name}\t{what}")
     sys.exit(0 if all(v is True for *_, v in results) else 1)
 
 

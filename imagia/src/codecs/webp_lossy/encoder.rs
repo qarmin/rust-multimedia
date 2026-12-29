@@ -662,6 +662,7 @@ impl<W: Write> Vp8Encoder<W> {
             ubuf: u_buf,
             vbuf: v_buf,
 
+            unused_bytes: 0,
             version: 0,
 
             keyframe: true,

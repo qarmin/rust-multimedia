@@ -32,7 +32,7 @@ pub(super) fn icns(bytes: &[u8]) -> Result<()> {
         return Err(bad("file is shorter than the length in the header").with_kind(ErrorKind::Truncated));
     }
     if total < bytes.len() {
-        return Err(bad("data after the length in the header"));
+        return Err(bad("data after the length in the header").with_kind(ErrorKind::TrailingData));
     }
     let mut at = ICNS_HEADER;
     while at < bytes.len() {

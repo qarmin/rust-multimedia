@@ -179,7 +179,11 @@ impl AacConfig {
         if depends_on_core {
             reader.bits(14);
         }
-        reader.bit();
+        let has_more = reader.bit();
+        if has_more {
+            // Marks a later extension, whatever the type.
+            reader.bit();
+        }
         let Program { elements, has_coupling } = if channels == 0 {
             let program = read_program(reader)?;
             super::program::skip_comment(reader);
@@ -419,6 +423,13 @@ mod tests {
         let tags: Vec<_> = coupled.elements.iter().map(|element| element.tag).collect();
         assert_eq!(tags, [0, 0, 1, 0].map(Some));
         assert!(!config(&[0x12, 0x00, 0x05, 0x08, 0x00, 0x00, 0x01, 0x00, 0x00]).has_coupling);
+    }
+
+    #[test]
+    #[cfg(feature = "mpegts")]
+    fn a_mark_of_extensions_takes_a_bit() {
+        assert_eq!(AacConfig::bits_of(&[0x13, 0x10, 0xff]), Ok(16));
+        assert_eq!(AacConfig::bits_of(&[0x13, 0x11, 0x7f]), Ok(17));
     }
 
     #[test]

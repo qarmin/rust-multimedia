@@ -23,7 +23,7 @@ impl Format {
         let parse = match codec {
             AudioCodec::AacStream => adts_frame,
             AudioCodec::Ac3Stream | AudioCodec::Ac3Dvd => ac3_frame,
-            AudioCodec::Other => mpeg_frame,
+            AudioCodec::MpegStream | AudioCodec::Other => mpeg_frame,
             _ => return None,
         };
         Some(Self {

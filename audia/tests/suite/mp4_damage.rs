@@ -116,6 +116,31 @@ fn wavering_times_are_no_gaps() {
     cut(&*wavering, &mut part, &options).unwrap();
 }
 
+/// A part begins at the same sound wherever it lies in a group.
+#[test]
+fn times_in_groups_are_no_gaps() {
+    const ENTRIES: [[u32; 2]; 5] = [[1, 1024], [5, 960], [1, 1344], [2, 1024], [1, 628]];
+    let whole = file("mp4", "aac_stereo.m4a");
+    let numbers = [0, ENTRIES.len() as u32]
+        .into_iter()
+        .chain(ENTRIES.into_iter().flatten());
+    let body: Vec<u8> = numbers.flat_map(u32::to_be_bytes).collect();
+    let grouped = with_table(&whole, &[b"stbl", b"stts"], &body);
+    assert!(decoded(&whole).0 == decoded(&grouped).0);
+    for start in (0..200).step_by(17) {
+        let options = CutOptions {
+            start: Duration::from_millis(start),
+            ..CutOptions::default()
+        };
+        let part_of = |file: &[u8]| {
+            let mut part = Cursor::new(Vec::new());
+            cut(file, &mut part, &options).unwrap();
+            decoded(&part.into_inner()).0
+        };
+        assert!(part_of(&whole) == part_of(&grouped), "from {start} ms");
+    }
+}
+
 fn renamed(whole: &[u8], old: [u8; 4], new: [u8; 4]) -> Vec<u8> {
     let place = whole.windows(4).position(|bytes| bytes == old).unwrap();
     let mut file = whole.to_vec();

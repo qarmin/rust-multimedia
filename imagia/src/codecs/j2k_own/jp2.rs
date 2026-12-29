@@ -1,6 +1,9 @@
 //! JP2 file format boxes (T.800 annex I) that change the channels: palette (`pclr`, `cmap`) and channel definitions (`cdef`).
 
-use super::codestream::corrupt;
+use super::{
+    codestream::corrupt,
+    colour::{ENUMCS_CIELAB, LabRange},
+};
 use crate::{Result, prelude::*};
 
 #[derive(Clone, Debug)]
@@ -32,6 +35,8 @@ pub(super) struct Jp2 {
     pub definitions: Vec<ChannelDefinition>,
     /// `EnumCS` of the first colour specification box with method 1 (12 is CMYK).
     pub enumerated_colourspace: Option<u32>,
+    /// The parameters behind the `EnumCS` of `CIELab`.
+    pub lab: Option<LabRange>,
     /// Colour space signature (`RGB `, `GRAY`, `CMYK`, ...) of the ICC profile of the first colour specification box
     /// with method 2 or 3; `Some([0; 4])` when the profile is too short to have one.
     pub icc_colour_space: Option<[u8; 4]>,
@@ -122,6 +127,31 @@ fn parse_palette(body: &[u8]) -> Result<Palette> {
     })
 }
 
+/// `None` when the file leaves the parameters out.
+fn parse_lab(body: &[u8]) -> Option<LabRange> {
+    let (values, _) = body.as_chunks::<4>();
+    let &[range_l, offset_l, range_a, offset_a, range_b, offset_b, illuminant] = values.get(..7)? else {
+        return None;
+    };
+    Some(LabRange {
+        range: [range_l, range_a, range_b].map(u32::from_be_bytes),
+        offset: [offset_l, offset_a, offset_b].map(u32::from_be_bytes),
+        illuminant: u32::from_be_bytes(illuminant),
+    })
+}
+
+/// Some files name the palette column in the first channel only and leave the others at zero.
+fn correct_map(map: &mut [ComponentMap], palette: &Palette) {
+    let columns = palette.columns.len();
+    let is_named = |column: usize| map.iter().any(|m| m.palette_column == Some(column));
+    if map.len() != columns || map.iter().any(|m| m.component != 0) || (0..columns).all(is_named) {
+        return;
+    }
+    for (column, entry) in map.iter_mut().enumerate() {
+        entry.palette_column = Some(column);
+    }
+}
+
 fn parse_map(body: &[u8]) -> Result<Vec<ComponentMap>> {
     let (entries, rest) = body.as_chunks::<4>();
     if !rest.is_empty() {
@@ -177,7 +207,11 @@ impl Jp2 {
             b"cmap" if in_header || self.map.is_empty() => self.map = parse_map(data)?,
             b"cdef" if in_header || self.definitions.is_empty() => self.definitions = parse_definitions(data)?,
             b"colr" if self.enumerated_colourspace.is_none() && data.len() >= 7 && data[0] == 1 => {
-                self.enumerated_colourspace = Some(be(&data[3..7]));
+                let colourspace = be(&data[3..7]);
+                self.enumerated_colourspace = Some(colourspace);
+                if colourspace == ENUMCS_CIELAB {
+                    self.lab = parse_lab(&data[7..]);
+                }
             }
             b"colr" if self.icc_colour_space.is_none() && matches!(data.first(), Some(2 | 3)) => {
                 let signature = data.get(3 + ICC_COLOUR_SPACE..3 + ICC_COLOUR_SPACE + 4);
@@ -210,6 +244,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Jp2> {
     if jp2.palette.is_some() == jp2.map.is_empty() {
         jp2.palette = None;
         jp2.map.clear();
+    }
+    if let Some(palette) = &jp2.palette {
+        correct_map(&mut jp2.map, palette);
     }
     Ok(jp2)
 }

@@ -1,8 +1,8 @@
 //! The Netpbm family: PBM, PGM, PPM (P1-P6, ASCII and binary) and PAM (P7), plus decoding of XV 3-3-2 thumbnails (`P7 332`). Samples with a maximum value other than
-//! 2^n-1 are scaled to n bits, PBM is returned as 1-bit gray with 1 = white. PFM (float) is decoded to 16-bit gray or RGB: values are
+//! 2^n-1 are scaled to n bits, PBM is returned as 1-bit gray with 1 = white. PFM (float) and PHM (half floats) are decoded to 16-bit gray or RGB: values are
 //! clamped to 0..1 and scaled, as stored (no gamma), NaN becomes 0.
 
-use super::DecodeOptions;
+use super::{DecodeOptions, half::half_to_f32};
 use crate::{ColorType, Error, FloatImage, Image, Pixels, Result, prelude::*};
 
 const CODEC: &str = "pnm";
@@ -179,7 +179,7 @@ fn parse_fields(bytes: &[u8]) -> Result<Header> {
         .ok_or_else(|| Error::corrupt(CODEC, "missing magic").with_kind(crate::ErrorKind::BadHeader))?;
     let kind = match magic {
         [b'P', k @ b'1'..=b'7'] => *k,
-        [b'P', b'F' | b'f'] => return Err(Error::unsupported(CODEC, "float samples (PFM)")),
+        [b'P', b'F' | b'f' | b'H' | b'h'] => return Err(Error::unsupported(CODEC, "float samples (PFM, PHM)")),
         _ => return Err(Error::corrupt(CODEC, "bad magic").with_kind(crate::ErrorKind::BadHeader)),
     };
     if kind == b'7' {
@@ -214,14 +214,16 @@ fn bit_length(maxval: u32) -> u8 {
     (32 - maxval.leading_zeros()) as u8
 }
 
+/// PFM, or PHM with samples of 16 bits.
 fn is_pfm(bytes: &[u8]) -> bool {
-    matches!(bytes.get(..2), Some(b"PF" | b"Pf"))
+    matches!(bytes.get(..2), Some(b"PF" | b"Pf" | b"PH" | b"Ph"))
 }
 
 struct PfmHeader {
     width: u32,
     height: u32,
     color: ColorType,
+    sample_bytes: usize,
     little: bool,
     data: usize,
 }
@@ -231,10 +233,11 @@ fn parse_pfm_header(bytes: &[u8]) -> Result<PfmHeader> {
     let magic = t
         .token()
         .ok_or_else(|| Error::corrupt(CODEC, "missing magic").with_kind(crate::ErrorKind::BadHeader))?;
-    let color = if magic == b"PF" {
-        ColorType::Rgb
-    } else {
-        ColorType::Gray
+    let (color, sample_bytes) = match magic {
+        b"PF" => (ColorType::Rgb, 4),
+        b"PH" => (ColorType::Rgb, 2),
+        b"Ph" => (ColorType::Gray, 2),
+        _ => (ColorType::Gray, 4),
     };
     let (width, height) = (t.number()?, t.number()?);
     let scale: f32 = t
@@ -249,6 +252,7 @@ fn parse_pfm_header(bytes: &[u8]) -> Result<PfmHeader> {
         width,
         height,
         color,
+        sample_bytes,
         little: scale < 0.0,
         data: t.binary_start(),
     })
@@ -259,6 +263,7 @@ fn decode_pfm(bytes: &[u8], options: &DecodeOptions) -> Result<FloatImage> {
         width,
         height,
         color,
+        sample_bytes,
         little,
         data,
     } = parse_pfm_header(bytes)?;
@@ -267,12 +272,12 @@ fn decode_pfm(bytes: &[u8], options: &DecodeOptions) -> Result<FloatImage> {
     let row = w * channels;
     let body_len = row
         .checked_mul(h)
-        .and_then(|n| n.checked_mul(4))
+        .and_then(|n| n.checked_mul(sample_bytes))
         .ok_or_else(|| Error::corrupt(CODEC, "size overflows"))?;
     let data = bytes.get(data.min(bytes.len())..).unwrap_or_default();
     let padded;
     let body = if options.partial && data.len() < body_len {
-        crate::report::record_rows_from_bottom(data.len() / (row * 4), h);
+        crate::report::record_rows_from_bottom(data.len() / (row * sample_bytes), h);
         padded = [data, &vec![0; body_len - data.len()]].concat();
         &padded[..body_len]
     } else {
@@ -280,15 +285,24 @@ fn decode_pfm(bytes: &[u8], options: &DecodeOptions) -> Result<FloatImage> {
             .ok_or_else(|| Error::corrupt(CODEC, "truncated pixel data").with_kind(crate::ErrorKind::Truncated))?
     };
     let mut out = vec![0f32; row * h];
-    for (y, line) in body.chunks_exact(row * 4).enumerate() {
+    for (y, line) in body.chunks_exact(row * sample_bytes).enumerate() {
         let dest = &mut out[(h - 1 - y) * row..][..row];
-        for (slot, sample) in dest.iter_mut().zip(line.as_chunks::<4>().0) {
-            let value = if little {
-                f32::from_le_bytes(*sample)
-            } else {
-                f32::from_be_bytes(*sample)
-            };
-            *slot = value;
+        if sample_bytes == 2 {
+            for (slot, sample) in dest.iter_mut().zip(line.as_chunks::<2>().0) {
+                *slot = half_to_f32(if little {
+                    u16::from_le_bytes(*sample)
+                } else {
+                    u16::from_be_bytes(*sample)
+                });
+            }
+        } else {
+            for (slot, sample) in dest.iter_mut().zip(line.as_chunks::<4>().0) {
+                *slot = if little {
+                    f32::from_le_bytes(*sample)
+                } else {
+                    f32::from_be_bytes(*sample)
+                };
+            }
         }
     }
     FloatImage::new(width, height, color, out)

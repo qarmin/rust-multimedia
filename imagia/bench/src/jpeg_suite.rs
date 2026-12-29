@@ -35,12 +35,12 @@ impl Op {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Decode => "dekodowanie 1/1",
-            Self::DecodeHalf => "dekodowanie 1/2",
-            Self::DecodeQuarter => "dekodowanie 1/4",
-            Self::DecodeEighth => "dekodowanie 1/8",
-            Self::Encode => "kodowanie q90 4:2:0",
-            Self::Thumbnail => "miniatura 512 q90",
+            Self::Decode => "decode 1/1",
+            Self::DecodeHalf => "decode 1/2",
+            Self::DecodeQuarter => "decode 1/4",
+            Self::DecodeEighth => "decode 1/8",
+            Self::Encode => "encode q90 4:2:0",
+            Self::Thumbnail => "thumbnail 512 q90",
         }
     }
 
@@ -454,12 +454,12 @@ pub fn turbo_progressive_variants(inputs: &[(String, Vec<u8>)]) -> Result<Vec<(S
             turbojpeg::Subsamp::Sub2x2
         };
         let bytes = turbo::encode_progressive(&p, 90, subsamp, true)?;
-        out.push((name.replace(" q90 4:2:0]", " q90 4:2:0 progresywny SA]"), bytes));
+        out.push((name.replace(" q90 4:2:0]", " q90 4:2:0 progressive SA]"), bytes));
     }
     Ok(out)
 }
 
-/// Re-encodes of the `[plik]`/`q90 4:2:0` inputs in layouts the suite's variants lack: libjpeg-turbo progressive
+/// Re-encodes of the `[file]`/`q90 4:2:0` inputs in layouts the suite's variants lack: libjpeg-turbo progressive
 /// (successive approximation, which `jpeg-encoder` does not write) in every subsampling, `jpeg-encoder` sequential
 /// with one scan per component (optimised tables) and progressive with restart markers.
 #[cfg(feature = "c-reference")]
@@ -480,7 +480,7 @@ pub fn identity_extra_inputs(inputs: &[(String, Vec<u8>)]) -> Result<Vec<(String
         for &(label, subsamp) in modes {
             for q in [75, 95] {
                 let bytes = turbo::encode_progressive(&p, q, subsamp, true)?;
-                out.push((format!("{name} -> turbo progresywny q{q} {label}"), bytes));
+                out.push((format!("{name} -> turbo progressive q{q} {label}"), bytes));
             }
         }
         let color = if p.channels == 1 {
@@ -488,7 +488,8 @@ pub fn identity_extra_inputs(inputs: &[(String, Vec<u8>)]) -> Result<Vec<(String
         } else {
             jpeg_encoder::ColorType::Rgb
         };
-        for (label, progressive, restart) in [("skan na komponent", false, 0), ("progresywny restart 3", true, 3)] {
+        for (label, progressive, restart) in [("one scan per component", false, 0), ("progressive restart 3", true, 3)]
+        {
             let mut bytes = Vec::new();
             let mut e = jpeg_encoder::Encoder::new(&mut bytes, 90);
             e.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
@@ -762,7 +763,7 @@ pub fn inputs(sources: &[(String, FImage, Option<Vec<u8>>)]) -> Result<Vec<(Stri
     let mut out = Vec::new();
     for (name, image, original) in sources {
         if let Some(jpeg) = original {
-            out.push((format!("{name} [plik]"), jpeg.clone()));
+            out.push((format!("{name} [file]"), jpeg.clone()));
         }
         let p = Pixels::from_imagia(image)?;
         let color = if p.channels == 1 {
@@ -776,7 +777,7 @@ pub fn inputs(sources: &[(String, FImage, Option<Vec<u8>>)]) -> Result<Vec<(Stri
             ("q90 4:2:2", 90, jpeg_encoder::SamplingFactor::F_2_1, false, 0),
             ("q75 4:2:0", 75, jpeg_encoder::SamplingFactor::F_2_2, false, 0),
             (
-                "q90 4:2:0 progresywny",
+                "q90 4:2:0 progressive",
                 90,
                 jpeg_encoder::SamplingFactor::F_2_2,
                 true,
@@ -785,7 +786,7 @@ pub fn inputs(sources: &[(String, FImage, Option<Vec<u8>>)]) -> Result<Vec<(Stri
             ("q90 4:2:0 restart 4", 90, jpeg_encoder::SamplingFactor::F_2_2, false, 4),
         ];
         for &(label, q, sampling, progressive, restart) in variants {
-            if p.channels == 1 && label != "q90 4:2:0" && label != "q90 4:2:0 progresywny" {
+            if p.channels == 1 && label != "q90 4:2:0" && label != "q90 4:2:0 progressive" {
                 continue;
             }
             let mut jpeg = Vec::new();
@@ -937,11 +938,11 @@ impl InputKind {
 
     fn of(input: &str) -> Option<Self> {
         let label = input.rsplit_once('[')?.1;
-        Some(if label.starts_with("plik") {
+        Some(if label.starts_with("file") {
             Self::File
-        } else if label.contains("progresywny SA") {
+        } else if label.contains("progressive SA") {
             Self::ProgressiveSa
-        } else if label.contains("progresywny") {
+        } else if label.contains("progressive") {
             Self::Progressive
         } else if label.contains("restart") {
             Self::Restart
@@ -958,14 +959,14 @@ impl InputKind {
 
     fn label(self) -> &'static str {
         match self {
-            Self::File => "plik",
+            Self::File => "file",
             Self::Gray => "gray",
             Self::S420 => "4:2:0",
             Self::S422 => "4:2:2",
             Self::S444 => "4:4:4",
             Self::Restart => "restart",
-            Self::Progressive => "progresywny",
-            Self::ProgressiveSa => "progresywny SA",
+            Self::Progressive => "progressive",
+            Self::ProgressiveSa => "progressive SA",
         }
     }
 }
@@ -974,7 +975,7 @@ impl InputKind {
 #[cfg(feature = "c-reference")]
 fn ratios_by_kind(rows: &[Row]) -> String {
     let mut out = String::from(
-        "\n## imagia / libjpeg-turbo według rodzaju wejścia (suma czasów, wejścia zmierzone u obu)\n\n| operacja |",
+        "\n## imagia / libjpeg-turbo by kind of input (sum of times, inputs measured for both)\n\n| operation |",
     );
     for kind in InputKind::ALL {
         let _ = write!(out, " {} |", kind.label());
@@ -990,18 +991,18 @@ fn ratios_by_kind(rows: &[Row]) -> String {
     for op in Op::ALL {
         let _ = write!(out, "| {} |", op.label());
         for kind in InputKind::ALL {
-            let (mut frey, mut turbo) = (0.0, 0.0);
+            let (mut ours, mut turbo) = (0.0, 0.0);
             for r in rows.iter().filter(|r| r.op == op && r.implementation == Imp::Imagia) {
                 if InputKind::of(&r.input) != Some(kind) {
                     continue;
                 }
                 if let (Some(f), Some(t)) = (r.ms, time(&r.input, op, Imp::Turbo)) {
-                    frey += f;
+                    ours += f;
                     turbo += t;
                 }
             }
             let cell = if turbo > 0.0 {
-                format!("{:.3}", frey / turbo)
+                format!("{:.3}", ours / turbo)
             } else {
                 "-".into()
             };
@@ -1014,7 +1015,7 @@ fn ratios_by_kind(rows: &[Row]) -> String {
 
 pub fn markdown(rows: &[Row], header: &str) -> String {
     let mut out = String::from(header);
-    out.push_str("\n## Zbiorczo (suma czasów po wszystkich wejściach, średnie jakości)\n\n| operacja | implementacja | język | czas łącznie ms | szczyt pamięci MB (max) | PSNR dB (śr.) | SSIMULACRA2 (śr.) | błędy / za wolne |\n|---|---|---|---|---|---|---|---|\n");
+    out.push_str("\n## Summary (sum of times over all inputs, mean qualities)\n\n| operation | implementation | language | total time ms | peak memory MB (max) | PSNR dB (mean) | SSIMULACRA2 (mean) | errors / too slow |\n|---|---|---|---|---|---|---|---|\n");
     for op in Op::ALL {
         for imp in Imp::for_op(op) {
             let sel: Vec<&Row> = rows.iter().filter(|r| r.op == op && r.implementation == imp).collect();
@@ -1043,7 +1044,7 @@ pub fn markdown(rows: &[Row], header: &str) -> String {
                 imp.label(),
                 if imp.is_c() { "C" } else { "Rust" },
                 total,
-                peak.map_or("n/d".into(), |p| format!("{p:.1}")),
+                peak.map_or("n/a".into(), |p| format!("{p:.1}")),
                 mean(|r| r.psnr),
                 mean(|r| r.ssimulacra2),
                 if bad > 0 {
@@ -1056,7 +1057,7 @@ pub fn markdown(rows: &[Row], header: &str) -> String {
     }
     #[cfg(feature = "c-reference")]
     out.push_str(&ratios_by_kind(rows));
-    out.push_str("\n## Wszystkie pomiary\n\n| wejście | operacja | implementacja | wynik | ms | MB | KB | PSNR | SSIMU2 |\n|---|---|---|---|---|---|---|---|---|\n");
+    out.push_str("\n## All measurements\n\n| input | operation | implementation | result | ms | MB | KB | PSNR | SSIMU2 |\n|---|---|---|---|---|---|---|---|---|\n");
     for r in rows {
         let f = |v: Option<f64>, p: usize| v.map_or("-".into(), |v| format!("{v:.p$}"));
         let result = r.error.as_ref().map_or(format!("{}x{}", r.width, r.height), |e| {

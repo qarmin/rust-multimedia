@@ -1,8 +1,8 @@
 //! Finding the headers of an AVI file whose beginning is lost.
 
 use super::{
-    AviDemuxer, ChunkIndex, HDRL, IDX1, IndexReader, MOVI, STRL,
-    chunk::{Chunk, LIST},
+    AviDemuxer, ChunkIndex, HDRL, IndexReader, MOVI, STRL,
+    chunk::{Chunk, IDX1, LIST},
 };
 use crate::{Cancel, Limits, containers::Demuxer, search::occurrences};
 

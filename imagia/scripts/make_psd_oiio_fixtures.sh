@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes tests/data/psd_oiio/magick_{layers,bitmap,indexed_trans}.psd with ImageMagick from corpuss/photo_01.jpg and prints the
 # expected.txt lines (8-bit read of OpenImageIO, colour of fully transparent pixels set to 0)
-# Needs magick, oiiotool, Pillow; run from the repository root.
+# Needs magick, oiiotool, Pillow; run from `imagia/`.
 set -euo pipefail
 photo=corpuss/photo_01.jpg
 out=tests/data/psd_oiio

@@ -27,6 +27,17 @@ pub(super) const INTER_WITH_FOUR_VECTORS_AND_QUANTIZER: u8 = 6;
 /// Stuffing up to the next whole byte, and a few bytes that some encoders add.
 pub(super) const MAX_UNREAD_BYTES: usize = 8;
 
+/// Whether something was not read behind the last macroblock. Zeros, with which Xvid fills up small key pictures, are
+/// nothing: no macroblock can be read from them, so what was wiped inside of a picture is found before its end.
+pub(super) fn has_surplus(bits: &BitReader<'_>) -> bool {
+    if bits.remaining() / 8 <= MAX_UNREAD_BYTES {
+        return false;
+    }
+    let mut padding = bits.clone();
+    padding.skip(8 - padding.position() as u32 % 8);
+    !padding.is_rest_zero()
+}
+
 pub(super) type Fault = &'static str;
 
 pub(super) struct Tables {
@@ -201,7 +212,7 @@ impl Decoding<'_> {
     }
 
     pub(super) fn finish(&self) -> Result<(), Fault> {
-        if self.bits.remaining() / 8 > MAX_UNREAD_BYTES {
+        if has_surplus(&self.bits) {
             return Err("data behind the last macroblock");
         }
         Ok(())

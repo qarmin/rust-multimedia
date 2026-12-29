@@ -3,7 +3,7 @@
 //! one layer are decoded as a Y, Cb, Cr triple; every 8x8 block is dequantised by the encoder already (the coefficients
 //! are half floats), so decoding is an inverse DCT in a gamma-like space followed by the conversion to linear light.
 
-use super::{Channel, corrupt, interleave, rle_decode, undo_predictor};
+use super::{Channel, corrupt, half_to_f32, interleave, rle_decode, undo_predictor};
 use crate::{Result, prelude::*};
 
 pub(super) const HEADER_SIZES: usize = 11;
@@ -184,11 +184,6 @@ impl DctFactors {
         }
         data
     }
-}
-
-/// Half float bits to f32.
-fn half_to_f32(bits: u16) -> f32 {
-    super::half_to_f32(bits)
 }
 
 /// Half bits of the nonlinear value to half bits of the linear one, for every half.

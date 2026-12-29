@@ -38,7 +38,7 @@ pub(super) fn find(input: Input<'_>, start: u64) -> Result<Patches> {
             };
             *byte ^= bit;
             let right = *byte;
-            if decoder.decode(&packet, &mut samples).is_ok() {
+            if decoder.verify(&packet, &mut samples).is_ok() {
                 patches.insert(packet.offset + place as u64, right);
                 break;
             }

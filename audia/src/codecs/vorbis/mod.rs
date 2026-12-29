@@ -139,6 +139,8 @@ pub(super) struct VorbisDecoder {
     /// Halves of the current block.
     left: Vec<f32>,
     right: Vec<f32>,
+    /// Whether somebody needs the sound and not only the verdict.
+    is_heard: bool,
 }
 
 impl VorbisDecoder {
@@ -167,6 +169,7 @@ impl VorbisDecoder {
             room: Room::default(),
             left: Vec::new(),
             right: Vec::new(),
+            is_heard: true,
         })
     }
 
@@ -185,6 +188,10 @@ impl VorbisDecoder {
             channel.spectrum.resize(half, 0.0);
         }
         let result = self.read_spectra(&mut reader, start.mode);
+        if !self.is_heard {
+            self.skip_block(half, out);
+            return result;
+        }
         if result.is_err() {
             self.channels.iter_mut().for_each(|channel| channel.spectrum.fill(0.0));
         }
@@ -221,6 +228,9 @@ impl VorbisDecoder {
                 .collect();
             residues[residue].read(reader, books, &mut spectra, &mut self.room)?;
         }
+        if !self.is_heard {
+            return Ok(());
+        }
         for &coupling in mapping.couplings.iter().rev() {
             let Ok([first, second]) = self.channels.get_disjoint_mut(coupling) else {
                 continue;
@@ -237,11 +247,21 @@ impl VorbisDecoder {
         Ok(())
     }
 
+    /// Samples between the middle of the last block, which is replaced, and that of the new one.
+    fn follow(&mut self, half: usize) -> (Option<usize>, usize) {
+        let last = self.last_block.replace(half);
+        (last, last.map_or(0, |last| usize::midpoint(last, half)))
+    }
+
+    fn skip_block(&mut self, half: usize, out: &mut AudioBuffer) {
+        let (_, len) = self.follow(half);
+        let _ = out.start_f32(self.identification.sample_rate, self.identification.layout(), len);
+    }
+
     /// Transforms the spectra and joins them with the last block. The first block gives no samples yet.
     #[expect(clippy::indexing_slicing, reason = "all lengths follow from the two sizes of blocks")]
     fn overlap(&mut self, size: usize, half: usize, out: &mut AudioBuffer) {
-        let last = self.last_block.replace(half);
-        let len = last.map_or(0, |last| usize::midpoint(last, half));
+        let (last, len) = self.follow(half);
         let overlap = last.map_or(half, |last| last.min(half));
         let slope = &self.slopes[usize::from(overlap * 2 != usize::from(self.identification.blocks[0]))];
         let layout = self.identification.layout();
@@ -309,6 +329,13 @@ impl Decoder for VorbisDecoder {
     fn decode(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
         self.decode_packet(&packet.data, out)
             .map_err(|fault| Error::damaged(fault, packet.offset))
+    }
+
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.is_heard = false;
+        let result = self.decode(packet, out);
+        self.is_heard = true;
+        result
     }
 
     fn reset(&mut self) {

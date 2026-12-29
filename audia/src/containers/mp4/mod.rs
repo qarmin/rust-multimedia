@@ -331,6 +331,11 @@ impl super::correction::SetOutput for Mp4Demuxer<'_> {
     }
 
     #[cfg(feature = "mp3")]
+    fn set_layer(&mut self, index: usize, codec: Codec) -> bool {
+        self.tracks.get_mut(index).map(|track| track.codec = codec).is_some()
+    }
+
+    #[cfg(feature = "mp3")]
     fn set_frames(&mut self, index: usize, frame: crate::codecs::mpeg::header::FrameHeader) {
         let (Some(track), Some(stream)) = (self.tracks.get_mut(index), self.streams.get_mut(index)) else {
             return;

@@ -1,6 +1,18 @@
 # Recipes of imagia only. `just <recipe>` here, `just imagia <recipe>` from the root; what the projects share (fix, lint, doctor, binaries, ...) is in the justfile of the root and is found from here as well.
 set fallback
-set shell := ["bash", "-cu"]
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+## run
+
+# debug
+[group('run')]
+run *args:
+    cargo run -p imagia-cli --bin imagia {{args}}
+
+# release
+[group('run')]
+runr *args:
+    cargo run --release -p imagia-cli --bin imagia {{args}}
 
 ## test
 # unit and integration tests of both crates, with every feature

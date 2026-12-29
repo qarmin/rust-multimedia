@@ -2,7 +2,7 @@
 
 Written by `uv run scripts/measure_detection.py`: seeded damage inside the video packets of the generated samples, 40 times for each sample and kind. Damage counts when ffmpeg decodes other frames than from the healthy file or reports an error. "ffmpeg" found it when `ffmpeg -v error` printed anything.
 
-Damage without any effect: 1303 files, 537 of them reported by vidia.
+Damage without any effect: 1311 files, 538 of them reported by vidia.
 
 | codec and damage | damaged | vidia | ffmpeg | only vidia | only ffmpeg |
 |---|---|---|---|---|---|
@@ -54,10 +54,10 @@ Damage without any effect: 1303 files, 537 of them reported by vidia.
 | mpeg2, 8 random bytes | 314 | 99.7% | 98.1% | 5 | 0 |
 | mpeg2, 64 random bytes | 316 | 100.0% | 98.4% | 5 | 0 |
 | mpeg2, 512 zeros | 314 | 100.0% | 98.4% | 5 | 0 |
-| mpeg4, one bit | 423 | 67.8% | 49.6% | 80 | 3 |
-| mpeg4, 8 random bytes | 426 | 96.0% | 80.0% | 76 | 8 |
-| mpeg4, 64 random bytes | 428 | 99.3% | 94.6% | 23 | 3 |
-| mpeg4, 512 zeros | 429 | 99.1% | 100.0% | 0 | 4 |
+| mpeg4, one bit | 455 | 67.3% | 51.9% | 81 | 11 |
+| mpeg4, 8 random bytes | 466 | 94.6% | 80.3% | 81 | 14 |
+| mpeg4, 64 random bytes | 468 | 97.4% | 94.0% | 27 | 11 |
+| mpeg4, 512 zeros | 469 | 97.9% | 100.0% | 0 | 10 |
 | mpegps, one bit | 75 | 73.3% | 52.0% | 16 | 0 |
 | mpegps, 8 random bytes | 89 | 95.5% | 83.1% | 14 | 3 |
 | mpegps, 64 random bytes | 90 | 100.0% | 82.2% | 16 | 0 |
@@ -201,6 +201,7 @@ Damage without any effect: 1303 files, 537 of them reported by vidia.
 | mpeg4/partitioned | 160 | 85.6% | 83.1% | 7 | 3 |
 | mpeg4/quarter_samples | 160 | 100.0% | 85.0% | 24 | 0 |
 | mpeg4/simple | 160 | 93.1% | 82.5% | 17 | 0 |
+| mpeg4/smallest | 152 | 76.3% | 88.2% | 10 | 28 |
 | mpeg4/video_packets | 160 | 85.0% | 73.8% | 21 | 3 |
 | mpeg4/weighted | 160 | 88.8% | 73.8% | 24 | 0 |
 | mpeg4/xvid_b | 160 | 100.0% | 91.2% | 14 | 0 |

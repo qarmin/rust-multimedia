@@ -290,11 +290,11 @@ impl Quantizer {
     }
 }
 
-/// Decodes a frame of which `body` is what follows the header and the checksum. Returns the bits of `body` that the checksum covers.
+/// Decodes a frame of which `body` is what follows the header and the checksum. Without `filters` it is only read. Returns the bits of `body` that the checksum covers.
 pub(super) fn decode(
     header: FrameHeader,
     body: &[u8],
-    filters: &mut [Synthesis; 2],
+    mut filters: Option<&mut [Synthesis; 2]>,
     out: &mut [&mut [f32]],
 ) -> Result<usize, Fault> {
     let mut reader = BitReader::new(body);
@@ -330,7 +330,8 @@ pub(super) fn decode(
         if reader.is_overrun() {
             return Err("a frame is too short for its samples");
         }
-        for ((samples, filter), out) in samples.iter().zip(&mut *filters).zip(&mut *out) {
+        let filters = filters.iter_mut().flat_map(|filters| filters.iter_mut());
+        for ((samples, filter), out) in samples.iter().zip(filters).zip(&mut *out) {
             let len = PART_SAMPLES * BANDS;
             filter.run(samples, &mut out[part * len..(part + 1) * len]);
         }

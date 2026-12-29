@@ -129,6 +129,13 @@ pub(super) enum ChunkOffsets<'a> {
 }
 
 impl ChunkOffsets<'_> {
+    pub(super) const fn count(&self) -> u32 {
+        match self {
+            Self::Bits32(records) => records.len() as u32,
+            Self::Bits64(records) => records.len() as u32,
+        }
+    }
+
     pub(super) fn get(&self, chunk: usize) -> Option<u64> {
         match self {
             Self::Bits32(records) => records.field(chunk, 0).map(u64::from),

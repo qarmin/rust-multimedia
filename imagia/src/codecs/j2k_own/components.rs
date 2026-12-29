@@ -2,7 +2,8 @@
 //! the colour space read the way `hayro-jpeg2000` reads it, palettes optionally left as indices.
 
 use super::{
-    decoder::{self, Decoded, ENUMCS_CMYK, ENUMCS_SYCC, ENUMCS_YCCK, Request},
+    colour::{self, ENUMCS_CIELAB, ENUMCS_CMYK, ENUMCS_ES_YCC, ENUMCS_SYCC, ENUMCS_YCCK},
+    decoder::{self, Decoded, Request},
     jp2::Jp2,
 };
 use crate::{Limits, Result, codecs::DecodeOptions, prelude::*};
@@ -11,7 +12,6 @@ const ENUMCS_SRGB: u32 = 16;
 const ENUMCS_GREYSCALE: u32 = 17;
 const ENUMCS_ES_RGB: u32 = 20;
 const ENUMCS_ROMM_RGB: u32 = 21;
-const ENUMCS_CIELAB: u32 = 14;
 
 /// The colour space of the colour channels of a JPEG 2000 image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,15 +118,16 @@ pub(crate) fn decode(bytes: &[u8], request: Jpeg2000Request, limits: &Limits) ->
         jp2.enumerated_colourspace
     };
     match conversion {
-        Some(ENUMCS_SYCC) if planes.len() >= 3 => {
-            let rgb = decoder::sycc_to_rgb_planes(&planes[..3], precision, max);
-            planes.splice(..3, rgb);
-        }
         Some(ENUMCS_YCCK) if planes.len() >= 4 => {
-            let cmyk = decoder::ycck_to_cmyk_planes(&planes[..4], precision, max);
+            let cmyk = colour::ycck_to_cmyk(&planes[..4], precision, max);
             planes.splice(..4, cmyk);
         }
-        _ => {}
+        Some(colourspace) => {
+            if let Some(rgb) = colour::to_rgb(colourspace, &planes, precision, &jp2) {
+                planes.splice(..3, rgb);
+            }
+        }
+        None => {}
     }
     Ok(Jpeg2000Components {
         width: width as u32,
@@ -148,7 +149,9 @@ fn colour_and_alpha(jp2: &Jp2, channels: usize, bare: bool) -> (Jpeg2000Colour, 
         match enumerated {
             ENUMCS_CMYK | ENUMCS_YCCK => Jpeg2000Colour::Cmyk,
             ENUMCS_GREYSCALE => Jpeg2000Colour::Gray,
-            ENUMCS_SRGB | ENUMCS_ES_RGB | ENUMCS_ROMM_RGB | ENUMCS_SYCC | ENUMCS_CIELAB => Jpeg2000Colour::Rgb,
+            ENUMCS_SRGB | ENUMCS_ES_RGB | ENUMCS_ROMM_RGB | ENUMCS_SYCC | ENUMCS_ES_YCC | ENUMCS_CIELAB => {
+                Jpeg2000Colour::Rgb
+            }
             _ => Jpeg2000Colour::from_channels(channels - usize::from(has_alpha)),
         }
     } else if let Some(signature) = jp2.icc_colour_space {

@@ -62,17 +62,17 @@ impl Layer3 {
         self.is_joining = true;
     }
 
-    /// Decodes a frame whose side information starts `body`. In place of what cannot be decoded, the sound of the frame before fades out, as if this one were silent.
+    /// Decodes a frame whose side information starts `body`. In place of what cannot be decoded, the sound of the frame before fades out, as if this one were silent. Without `filters` the frame is only read.
     pub(super) fn decode(
         &mut self,
         header: FrameHeader,
         body: &[u8],
-        filters: &mut [Synthesis; 2],
+        mut filters: Option<&mut [Synthesis; 2]>,
         out: &mut [&mut [f32]],
     ) -> Result<(), Fault> {
         let mut granules = 0;
-        let result = self.decode_granules(header, body, filters, out, &mut granules);
-        if result != Ok(Heard::Sound) {
+        let result = self.decode_granules(header, body, filters.as_deref_mut(), out, &mut granules);
+        if let Some(filters) = filters.filter(|_| result != Ok(Heard::Sound)) {
             let silence = [0.0; LINES];
             for ((state, filter), out) in self.channels.iter_mut().zip(filters).zip(out) {
                 for out in out.as_chunks_mut::<LINES>().0.iter_mut().skip(granules) {
@@ -90,7 +90,7 @@ impl Layer3 {
         &mut self,
         header: FrameHeader,
         body: &[u8],
-        filters: &mut [Synthesis; 2],
+        mut filters: Option<&mut [Synthesis; 2]>,
         out: &mut [&mut [f32]],
         done: &mut usize,
     ) -> Result<Heard, Fault> {
@@ -127,8 +127,11 @@ impl Layer3 {
                 *used = read_part(header, part, state, (data, position, end), is_shared, spectrum)?;
                 position = end;
             }
+            let Some(filters) = &mut filters else {
+                continue;
+            };
             join_stereo(header, granule, &self.channels, &mut spectra, &mut used);
-            let parts = granule.iter().flatten().zip(&mut self.channels).zip(&mut *filters);
+            let parts = granule.iter().flatten().zip(&mut self.channels).zip(filters.iter_mut());
             for (((part, state), filter), ((spectrum, used), out)) in
                 parts.zip(spectra.iter_mut().zip(used).zip(&mut *out))
             {

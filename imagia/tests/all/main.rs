@@ -39,6 +39,8 @@ mod dds_snorm;
 mod decode_report;
 mod decode_rgba;
 mod decode_strict;
+mod decode_strict_entropy;
+mod decode_strict_healthy;
 mod decode_strict_jpeg_variants;
 mod decode_strict_simple;
 #[cfg(feature = "dicom-object")]
@@ -96,6 +98,8 @@ mod icon_selection;
 mod image_sequences;
 #[cfg(all(feature = "common", feature = "professional", feature = "raw"))]
 mod info_matches_decode;
+#[cfg(feature = "jpeg2000")]
+mod j2k_colour;
 #[cfg(feature = "jpeg2000")]
 mod j2k_components;
 #[cfg(feature = "jpeg2000")]

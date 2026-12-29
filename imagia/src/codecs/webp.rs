@@ -99,15 +99,33 @@ fn unfilter_alpha(rgba: &mut [u8], plane: &[u8], width: usize, filter: u8) {
     }
 }
 
+/// How many bytes the encoder of VP8 may flush after the last symbol of a partition (libvpx pads by 32 bits, libwebp by less).
+const MAX_PARTITION_FLUSH_BYTES: usize = 4;
+
+/// Bytes left over behind the last pixel show damage that made the decoder lose its place.
+fn check_left_over(unused: usize, allowed: usize, options: &DecodeOptions) -> Result<()> {
+    if options.strict && unused > allowed {
+        return Err(corrupt("data left over behind the picture"));
+    }
+    Ok(())
+}
+
 fn alpha_plane(chunk: &[u8], width: usize, height: usize, options: &DecodeOptions) -> Result<(Vec<u8>, u8)> {
     let (&info, data) = chunk.split_first().ok_or_else(|| corrupt("empty ALPH chunk"))?;
     let filter = (info >> 2) & 3;
     let plane = match info & 3 {
-        0 => data
-            .get(..width * height)
-            .ok_or_else(|| corrupt("ALPH chunk too short").with_kind(crate::ErrorKind::Truncated))?
-            .to_vec(),
-        1 => super::vp8l::decode_alpha_plane(data, width, height, &options.limits)?,
+        0 => {
+            let (plane, rest) = data
+                .split_at_checked(width * height)
+                .ok_or_else(|| corrupt("ALPH chunk too short").with_kind(crate::ErrorKind::Truncated))?;
+            check_left_over(rest.len(), 0, options)?;
+            plane.to_vec()
+        }
+        1 => {
+            let (plane, unused) = super::vp8l::decode_alpha_plane(data, width, height, &options.limits)?;
+            check_left_over(unused, 0, options)?;
+            plane
+        }
         _ => return Err(corrupt("unknown ALPH compression")),
     };
     Ok((plane, filter))
@@ -132,6 +150,7 @@ fn decode_lossy(vp8: &[u8], alpha: Option<&[u8]>, options: &DecodeOptions, rgb_o
         .integer_factor()
         .is_some_and(|f| f >= UNFILTERED_MIN_FACTOR);
     let frame = Vp8Decoder::decode_frame_with(vp8, options.partial, !shrunk).map_err(corrupt)?;
+    check_left_over(frame.unused_bytes, MAX_PARTITION_FLUSH_BYTES, options)?;
     let (width, height) = (u32::from(frame.width), u32::from(frame.height));
     options.limits.check(width, height, 4, 1)?;
     if alpha.is_none() && rgb_ok {
@@ -175,6 +194,7 @@ fn decode_bitstream(
 ) -> Result<Bitstream> {
     if &kind == b"VP8L" {
         let image = super::vp8l::decode(chunk, &options.limits, options.partial, rgb_ok)?;
+        check_left_over(image.unused_bytes, 0, options)?;
         Ok(Bitstream {
             width: image.width,
             height: image.height,

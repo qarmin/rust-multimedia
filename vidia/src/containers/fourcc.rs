@@ -1,4 +1,4 @@
-//! Codec identifiers of `BITMAPINFOHEADER`, used by AVI and by the Video for Windows mode of Matroska; IVF uses the same names.
+//! Codec identifiers of `BITMAPINFOHEADER`, used by AVI and by the Video for Windows mode of Matroska; IVF and some `QuickTime` files use the same names.
 
 #[cfg(any(feature = "mkv", feature = "avi", feature = "asf"))]
 pub(super) use bitmap::BitmapInfo;
@@ -64,7 +64,7 @@ pub(super) fn codec_of(id: [u8; 4]) -> VideoCodec {
         b"VP90" | b"VP09" => VideoCodec::Vp9,
         b"MPG4" | b"MP41" | b"DIV1" => VideoCodec::MsMpeg4V1,
         b"MP42" | b"DIV2" => VideoCodec::MsMpeg4V2,
-        b"MP43" | b"MPG3" | b"DIV3" | b"DIV4" | b"DIV5" | b"DIV6" | b"DVX3" | b"AP41" | b"COL0" | b"COL1" => {
+        b"MP43" | b"MPG3" | b"DIV3" | b"DIV4" | b"DIV5" | b"DIV6" | b"DVX3" | b"AP41" | b"COL0" | b"COL1" | b"3IVD" => {
             VideoCodec::MsMpeg4V3
         }
         b"WMV1" => VideoCodec::Wmv1,

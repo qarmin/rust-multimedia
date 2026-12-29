@@ -6,6 +6,7 @@ use crate::{
     Result,
     codecs::jpeg::{
         arith::{self, Conditioning},
+        dec::{Damage, has_unused_data},
         enc::NATURAL_ORDER,
     },
     prelude::*,
@@ -298,7 +299,7 @@ pub(super) struct Setup<'t> {
     pub restart_interval: usize,
     pub arithmetic: Option<Conditioning>,
     pub progressive: bool,
-    pub partial: bool,
+    pub damage: Damage,
 }
 
 /// One component of a scan: its place in the frame and its tables.
@@ -365,6 +366,17 @@ impl<'a> Reader<'a> {
             Entropy::Huffman(h) => h.bits.starved,
             Entropy::Arithmetic { decoder, .. } => decoder.position() >= self.data.len(),
         }
+    }
+
+    /// A damaged code, or bytes that got lost, leave too little or too much data for the units up to the next marker. An arithmetic encoder may leave out zeros at the end, so there too little is no sign.
+    fn check_interval_end(&self) -> Result<()> {
+        if matches!(&self.entropy, Entropy::Huffman(h) if h.bits.starved) {
+            return Err(corrupt("truncated scan").with_kind(crate::ErrorKind::Truncated));
+        }
+        if has_unused_data(self.data.get(self.position()..).unwrap_or_default()) {
+            return Err(corrupt("data left over in a scan"));
+        }
+        Ok(())
     }
 
     /// Moves behind the next `RSTn` marker and gives the unit it starts: that of interval `next`, or of a later one when the
@@ -501,6 +513,8 @@ pub(super) fn decode_scan(
         (f.width.div_ceil(8 * f.hmax), f.height.div_ceil(8 * f.vmax), 8 * f.vmax)
     };
     let interval = setup.restart_interval;
+    let partial = setup.damage == Damage::Keep;
+    let strict = setup.damage == Damage::Reject;
     let mut first_failed_row = None;
     // The unit where reading continues after damage.
     let mut resume = None;
@@ -512,7 +526,7 @@ pub(super) fn decode_scan(
             }
             let fresh = resume.take().is_some();
             if !fresh && interval > 0 && index > 0 && index.is_multiple_of(interval) {
-                if setup.partial {
+                if partial {
                     let at = reader.skip_to_restart(index / interval, interval);
                     if at != index {
                         first_failed_row.get_or_insert(uy);
@@ -520,17 +534,20 @@ pub(super) fn decode_scan(
                         continue;
                     }
                 } else {
+                    if strict {
+                        reader.check_interval_end()?;
+                    }
                     reader.restart()?;
                 }
             }
             let mut step = decode_unit(f, &mut reader, &members, pass, setup, (ux, uy));
-            if step.is_ok() && setup.partial && reader.ran_out() {
+            if step.is_ok() && partial && reader.ran_out() {
                 step = Err(corrupt("truncated scan").with_kind(crate::ErrorKind::Truncated));
             }
             let Err(error) = step else {
                 continue;
             };
-            if !setup.partial || index == 0 {
+            if !partial || index == 0 {
                 return Err(error);
             }
             first_failed_row.get_or_insert(uy);
@@ -542,6 +559,9 @@ pub(super) fn decode_scan(
                 None => usize::MAX,
             });
         }
+    }
+    if strict {
+        reader.check_interval_end()?;
     }
     let rows = first_failed_row.map_or(f.height, |uy| (uy * unit_rows).min(f.height));
     // the scans after the first one only refine what it gave

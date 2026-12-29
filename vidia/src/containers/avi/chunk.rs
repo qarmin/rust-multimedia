@@ -6,6 +6,8 @@ pub(super) type FourCc = [u8; 4];
 
 pub(super) const RIFF: FourCc = *b"RIFF";
 pub(super) const LIST: FourCc = *b"LIST";
+pub(super) const IDX1: FourCc = *b"idx1";
+pub(super) const JUNK: FourCc = *b"JUNK";
 const HEADER: usize = 8;
 const LIST_HEADER: usize = 12;
 
@@ -59,9 +61,16 @@ impl Chunk {
         self.end + self.len() % 2
     }
 
-    /// The same for a chunk without a list, of which only the place and the size are known.
-    pub(super) const fn behind(offset: usize, size: usize) -> usize {
-        offset + HEADER + size + size % 2
+    /// A chunk without a list, of which only the place and the size are known.
+    pub(super) const fn of_size(offset: usize, size: usize) -> Self {
+        let start = offset + HEADER;
+        Self {
+            id: [0; 4],
+            list: None,
+            offset,
+            start,
+            end: start + size,
+        }
     }
 
     pub(super) fn payload<'a>(&self, data: &'a [u8]) -> &'a [u8] {
@@ -74,7 +83,10 @@ impl Chunk {
         let mut position = self.start;
         std::iter::from_fn(move || {
             let chunk = (position < end).then(|| Self::read(data, position).ok())??;
-            position = chunk.next();
+            // some old programs left out the byte that fills up odd sizes
+            let name = data.get(chunk.end..).and_then(|rest| rest.first_chunk::<4>());
+            let is_unpadded = name.is_some_and(|name| matches!(*name, RIFF | LIST | IDX1 | JUNK));
+            position = if is_unpadded { chunk.end } else { chunk.next() };
             Some(chunk)
         })
     }

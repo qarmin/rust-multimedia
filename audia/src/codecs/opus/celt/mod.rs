@@ -73,6 +73,8 @@ pub(super) struct Celt {
     lines: [Vec<f32>; 2],
     room: Vec<f32>,
     copied: Copied,
+    /// Frames are only read, and what they give to `out` is silent.
+    pub(super) is_unheard: bool,
 }
 
 impl core::fmt::Debug for Celt {
@@ -97,6 +99,7 @@ impl Default for Celt {
             lines: [vec![0.0; LONGEST], vec![0.0; LONGEST]],
             room: vec![0.0; LONGEST],
             copied: NOTHING_COPIED,
+            is_unheard: false,
         }
     }
 }
@@ -205,10 +208,20 @@ impl Celt {
         let filled = forms.read(range, &mut self.seed, &mut self.lines, &mut self.copied);
         let needs_noise = has_noise_flag && range.plain(1) == 1;
         read_last(range, shape, &allocation, &mut self.levels);
-        if needs_noise {
-            self.fill_holes(shape, &allocation.form, &filled);
+        if !self.is_unheard {
+            if needs_noise {
+                self.fill_holes(shape, &allocation.form, &filled);
+            }
+            self.add_to_voices(shape, is_short);
         }
+        self.finish(range, shape, is_short, filter, out);
+        if range.used_bits() > range.all_bits() {
+            return Err("a frame needs more bits than it has");
+        }
+        Ok(())
+    }
 
+    fn add_to_voices(&mut self, shape: Shape, is_short: bool) {
         self.scale(shape);
         let blocks = if is_short { 1 << shape.doublings } else { 1 };
         let [left, right] = &mut self.voices;
@@ -222,11 +235,6 @@ impl Celt {
                 voice.add(lines, blocks, transform, &mut self.room, &self.window);
             }
         }
-        self.finish(range, shape, is_short, filter, out);
-        if range.used_bits() > range.all_bits() {
-            return Err("a frame needs more bits than it has");
-        }
-        Ok(())
     }
 
     /// Lets the last frame end, followed by silence.
@@ -310,11 +318,17 @@ impl Celt {
     ) {
         let samples = shape.samples();
         let [last, before_last] = self.filters;
-        self.hand_out(out, |voice, window, out| {
-            voice.filter(0, BLOCK, before_last, last, window);
-            voice.filter(BLOCK, samples - BLOCK, last, filter, window);
-            voice.finish(samples, out);
-        });
+        if self.is_unheard {
+            for channel in out {
+                channel.resize(channel.len() + samples, 0.0);
+            }
+        } else {
+            self.hand_out(out, |voice, window, out| {
+                voice.filter(0, BLOCK, before_last, last, window);
+                voice.filter(BLOCK, samples - BLOCK, last, filter, window);
+                voice.finish(samples, out);
+            });
+        }
         self.filters = [filter, if shape.doublings > 0 { filter } else { last }];
 
         if shape.channels == 1 {

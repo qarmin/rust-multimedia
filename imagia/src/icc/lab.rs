@@ -5,7 +5,7 @@ use super::{XYZ_D50_TO_SRGB, transform::RGB_CHANNELS};
 use crate::{Error, Result, prelude::*};
 
 const LEVELS: usize = 256;
-pub(super) const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
+pub(crate) const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
 
 type Matrix = [[f64; 3]; 3];
 
@@ -33,15 +33,7 @@ pub(super) struct LabTables {
 impl LabTables {
     /// Tables of L*a*b* relative to `white` (XYZ), which is adapted to the white of sRGB.
     pub(super) fn new(white: [f64; 3]) -> Self {
-        let (from, to) = (apply(&BRADFORD, white), apply(&BRADFORD, D50));
-        let columns: Matrix = core::array::from_fn(|c| {
-            let mut axis = [0.0; 3];
-            axis[c] = white[c];
-            let cones = apply(&BRADFORD, axis);
-            let adapted = core::array::from_fn(|i| cones[i] / from[i] * to[i]);
-            apply(&XYZ_D50_TO_SRGB, apply(&BRADFORD_INVERSE, adapted))
-        });
-        let to_linear = core::array::from_fn(|r| core::array::from_fn(|c| columns[c][r] as f32));
+        let to_linear = relative_to_linear(white).map(|row| row.map(|v| v as f32));
         let centred = |level: usize| level as f64 - 128.0;
         Self {
             fy: core::array::from_fn(|l| ((l as f64 * 100.0 / 255.0 + 16.0) / 116.0) as f32),
@@ -68,6 +60,49 @@ impl LabTables {
         let y = tristimulus(fy);
         let z = tristimulus(fy + self.fz_minus_fy[usize::from(b)]);
         self.to_linear.map(|row| row[0] * x + row[1] * y + row[2] * z)
+    }
+}
+
+/// From tristimulus values relative to `white`, which is adapted to the white of sRGB, to linear sRGB.
+fn relative_to_linear(white: [f64; 3]) -> Matrix {
+    let (from, to) = (apply(&BRADFORD, white), apply(&BRADFORD, D50));
+    let columns: Matrix = core::array::from_fn(|c| {
+        let mut axis = [0.0; 3];
+        axis[c] = white[c];
+        let cones = apply(&BRADFORD, axis);
+        let adapted = core::array::from_fn(|i| cones[i] / from[i] * to[i]);
+        apply(&XYZ_D50_TO_SRGB, apply(&BRADFORD_INVERSE, adapted))
+    });
+    core::array::from_fn(|r| core::array::from_fn(|c| columns[c][r]))
+}
+
+/// L*a*b* values of any precision to sRGB, for pictures that store them instead of RGB.
+#[cfg(any(feature = "tiff", feature = "jpeg2000"))]
+pub(crate) struct LabToSrgb {
+    to_linear: Matrix,
+}
+
+#[cfg(any(feature = "tiff", feature = "jpeg2000"))]
+impl LabToSrgb {
+    pub(crate) fn new(white: [f64; 3]) -> Self {
+        Self {
+            to_linear: relative_to_linear(white),
+        }
+    }
+
+    /// sRGB values from 0 to 1.
+    pub(crate) fn convert(&self, [l, a, b]: [f64; 3]) -> [f64; 3] {
+        const LINEAR_BELOW: f64 = 6.0 / 29.0;
+        let tristimulus = |f: f64| {
+            if f > LINEAR_BELOW {
+                f * f * f
+            } else {
+                3.0 * LINEAR_BELOW * LINEAR_BELOW * (f - 4.0 / 29.0)
+            }
+        };
+        let fy = (l + 16.0) / 116.0;
+        let relative = [fy + a / 500.0, fy, fy - b / 200.0].map(tristimulus);
+        apply(&self.to_linear, relative).map(super::srgb_encode)
     }
 }
 

@@ -388,6 +388,22 @@ fn pattern(n: usize, max: u32, seed: u32) -> Vec<u32> {
         .collect()
 }
 
+/// A copy of a little endian classic TIFF whose Predictor tag says "none".
+fn without_predictor(bytes: &[u8]) -> Vec<u8> {
+    const PREDICTOR: u16 = 317;
+    const ENTRY_LEN: usize = 12;
+    assert_eq!(&bytes[..4], b"II*\0");
+    let u16_at = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let entry = (0..usize::from(u16_at(ifd)))
+        .map(|k| ifd + 2 + ENTRY_LEN * k)
+        .find(|&e| u16_at(e) == PREDICTOR)
+        .expect("a Predictor tag");
+    let mut copy = bytes.to_vec();
+    copy[entry + 8..entry + 10].copy_from_slice(&1u16.to_le_bytes());
+    copy
+}
+
 macro_rules! write_with {
     ($compression:expr, $predictor:expr, $ty:ty, $w:expr, $h:expr, $data:expr) => {{
         let mut out = Cursor::new(Vec::new());
@@ -409,6 +425,8 @@ fn files_written_by_the_tiff_crate_decode_identically() {
     let mut checked = 0;
     for (w, h) in [(1u32, 1u32), (7, 5), (64, 3), (61, 37), (300, 2)] {
         for (ci, &compression) in compressions.iter().enumerate() {
+            // the tiff crate differences these too, libtiff ignores the tag and gives the samples as they are stored
+            let ignores_predictor = matches!(compression, Compression::Uncompressed | Compression::Packbits);
             for predictor in [Predictor::None, Predictor::Horizontal] {
                 let n = (w * h) as usize;
                 let g8: Vec<u8> = pattern(n, 255, w + h).iter().map(|&v| v as u8).collect();
@@ -430,7 +448,12 @@ fn files_written_by_the_tiff_crate_decode_identically() {
                     write_with!(compression, predictor, colortype::Gray32Float, w, h, &f32s),
                 ];
                 for (k, file) in files.iter().flatten().enumerate() {
-                    let expected = reference(file).unwrap_or_else(|e| panic!("reference {w}x{h} #{k}: {e}"));
+                    let as_libtiff = if ignores_predictor {
+                        without_predictor(file)
+                    } else {
+                        file.clone()
+                    };
+                    let expected = reference(&as_libtiff).unwrap_or_else(|e| panic!("reference {w}x{h} #{k}: {e}"));
                     let got =
                         ours(file).unwrap_or_else(|e| panic!("{w}x{h} #{k} compression #{ci} {predictor:?}: {e}"));
                     assert_eq!(got, expected, "{w}x{h} #{k} compression #{ci} {predictor:?}");

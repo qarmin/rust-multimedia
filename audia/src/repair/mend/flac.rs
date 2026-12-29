@@ -97,7 +97,7 @@ fn damaged_frames(source: &mut dyn Source, control: &Control) -> Result<Option<D
             control.report(packet.offset, size);
         }
         let place = match packet {
-            Ok(Some(packet)) if decoder.decode(&packet, &mut samples).is_ok() => {
+            Ok(Some(packet)) if decoder.verify(&packet, &mut samples).is_ok() => {
                 packet.offset..packet.offset + packet.data.len() as u64
             }
             Ok(Some(packet)) => {
@@ -156,7 +156,7 @@ fn damaged_packets(source: &mut dyn Source, control: &Control) -> Result<Option<
     let mut frames = Vec::new();
     while let Some(packet) = demuxer.next_packet()? {
         control.report(packet.offset, size);
-        if packet.track != track.id || decoder.decode(&packet, &mut samples).is_ok() {
+        if packet.track != track.id || decoder.verify(&packet, &mut samples).is_ok() {
             continue;
         }
         // Bytes that the container packed are others in the file.

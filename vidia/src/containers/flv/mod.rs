@@ -110,7 +110,7 @@ impl<'a> FlvDemuxer<'a> {
             self.clock.start_file();
         }
         let start = self.position;
-        if start >= self.data.len() {
+        if start >= self.data.len() || Tag::is_foreign_end(self.data, start) {
             return Ok(None);
         }
         let offset = start as u64;
@@ -136,6 +136,7 @@ impl<'a> FlvDemuxer<'a> {
         let is_sound = tag.is_confirmed(self.data)
             || self.position >= self.data.len()
             || Tag::parse(self.data, self.position).is_some()
+            || Tag::is_foreign_end(self.data, self.position)
             || self.next_file(self.position).is_some();
         if !is_sound {
             self.position = self.find_tag(start + 1).unwrap_or(self.data.len());
@@ -396,6 +397,22 @@ mod tests {
         assert_eq!(rest(&mut demuxer), [0, 40, 80, 120]);
         demuxer.seek(VIDEO.into(), 100).unwrap();
         assert_eq!(rest(&mut demuxer), [80, 120]);
+    }
+
+    #[test]
+    fn a_foreign_tag_may_only_end_the_file() {
+        const OF_REAL: u8 = 0xFA;
+        const ONE_WRONG_BIT: u8 = VIDEO ^ 0x40;
+        let check = |kinds: [u8; 2]| {
+            let [second, third] = kinds.map(|kind| tag(kind, 40, &[0x22, 2]));
+            let data = file(&[tag(VIDEO, 0, &[0x12, 1]), second, third]);
+            let mut demuxer = FlvDemuxer::new(&data, Limits::default(), &Cancel::default()).unwrap();
+            while let Some(_packet) = demuxer.next_packet()? {}
+            Ok::<_, Error>(())
+        };
+        check([VIDEO, OF_REAL]).unwrap();
+        check([OF_REAL, VIDEO]).unwrap_err();
+        check([VIDEO, ONE_WRONG_BIT]).unwrap_err();
     }
 
     #[test]

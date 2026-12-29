@@ -63,6 +63,8 @@ struct Stream {
     room: [Vec<f32>; 2],
     /// The packet at 48 kHz.
     sound: [Vec<f32>; 2],
+    /// Only the verdict about the packet matters, and the sound means nothing.
+    is_unheard: bool,
     /// An encoder has the same number at the end of the packet.
     #[cfg(test)]
     range: u32,
@@ -197,11 +199,12 @@ impl Stream {
         let old = self.mode.replace(kind.mode);
         let had_bridge = core::mem::take(&mut self.has_bridge);
         let mut bridge = None;
-        if kind.mode == Mode::Celt {
+        if kind.mode == Mode::Celt || self.is_unheard {
             for channel in &mut self.sound {
                 channel.resize(channel.len() + samples, 0.0);
             }
-        } else {
+        }
+        if kind.mode != Mode::Celt {
             if old == Some(Mode::Celt) {
                 self.silk = Silk::default();
                 self.upsamplers = None;
@@ -223,9 +226,7 @@ impl Stream {
         let mut between = [Vec::new(), Vec::new()];
         if let Some(Bridge { data, is_first: true }) = bridge {
             let mut range = RangeDecoder::new(data);
-            self.celt
-                .get_or_insert_default()
-                .decode(&mut range, shape, &mut between)?;
+            celt_of(&mut self.celt, self.is_unheard).decode(&mut range, shape, &mut between)?;
             #[cfg(test)]
             {
                 self.range = range.state();
@@ -245,7 +246,7 @@ impl Stream {
             }
         }
         if kind.mode != Mode::Silk {
-            let celt = self.celt.get_or_insert_default();
+            let celt = celt_of(&mut self.celt, self.is_unheard);
             if old.is_some_and(|old| old != kind.mode) && !had_bridge {
                 celt.reset();
             }
@@ -288,7 +289,7 @@ impl Stream {
         }
         if let Some(Bridge { data, is_first: false }) = bridge {
             let mut range = RangeDecoder::new(data);
-            let celt = self.celt.get_or_insert_default();
+            let celt = celt_of(&mut self.celt, self.is_unheard);
             celt.reset();
             celt.decode(&mut range, shape, &mut between)?;
             for (sound, between) in self.sound.iter_mut().zip(&between) {
@@ -319,11 +320,18 @@ impl Stream {
         let speed = speed_of(kind);
         let milliseconds = (kind.samples / PER_MILLISECOND) as usize;
         self.speech.iter_mut().for_each(Vec::clear);
+        self.silk.is_unheard = self.is_unheard;
         self.silk
             .decode(range, speed, milliseconds, kind.is_stereo, &mut self.speech);
         self.set_speed(speed);
         self.upsample();
     }
+}
+
+fn celt_of(celt: &mut Option<Box<Celt>>, is_unheard: bool) -> &mut Celt {
+    let celt = celt.get_or_insert_default();
+    celt.is_unheard = is_unheard;
+    celt
 }
 
 const fn speed_of(kind: Kind) -> Speed {
@@ -379,6 +387,8 @@ pub(super) struct OpusDecoder {
     streams: Vec<Stream>,
     /// A packet had other bytes than zeros.
     has_heard: bool,
+    /// Whether somebody needs the sound and not only the verdict.
+    is_heard: bool,
 }
 
 impl OpusDecoder {
@@ -401,6 +411,7 @@ impl OpusDecoder {
             streams: (0..head.streams).map(|_| Stream::default()).collect(),
             head,
             has_heard: false,
+            is_heard: true,
         })
     }
 
@@ -412,11 +423,17 @@ impl OpusDecoder {
             return Err("a packet has nothing but zeros");
         }
         self.has_heard |= !is_blank;
+        let is_heard = self.is_heard;
         let samples = self.each_packet(data, |stream, packet| {
+            stream.is_unheard = !is_heard;
             stream.decode(packet)?;
             Ok(packet.samples())
         })?;
-        self.hand_out(samples as usize, out);
+        if is_heard {
+            self.hand_out(samples as usize, out);
+        } else {
+            let _ = out.start_f32(SAMPLE_RATE, self.head.layout(), samples as usize);
+        }
         Ok(())
     }
 
@@ -548,6 +565,13 @@ impl Decoder for OpusDecoder {
     fn decode(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
         self.decode_packet(&packet.data, out)
             .map_err(|fault| Error::damaged(fault, packet.offset))
+    }
+
+    fn verify(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<()> {
+        self.is_heard = false;
+        let result = self.decode(packet, out);
+        self.is_heard = true;
+        result
     }
 
     fn recover(&mut self, packet: &Packet<'_>, out: &mut AudioBuffer) -> Result<bool> {

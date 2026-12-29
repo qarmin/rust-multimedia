@@ -23,13 +23,12 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - FLV: several tracks in one tag were only read from bytes made by hand; their names, which newer programs may write into the notes, are not read
 - AAC with two languages and no list of channels (broadcasts of Japan): only one real file, whose second language is a steady tone
 - ADPCM of Flash in FLV with gaps between its times: silence is put into them, ffmpeg puts none; which one is right was not looked at
-- AAC in LATM: HE-AAC, version 1 of the description, a stream that begins inside of a frame
+- AAC in LATM: version 1 of the description
 - AU: old files of Sun whose size counts the header
 - chapters of MP4: texts without a letter count as gaps, edit lists of the track are not looked at; whether iTunes and Books show the track of text that is written
 - FLAC in CAF: files of Apple; ffmpeg writes senseless lengths, which are replaced by those of the frames
 - `COMT` of AIFF: comments that belong to a mark are shown and removed like all others
 - `earlier_clipping`: the rule was only tried with made up tones, never with real music
-- speed: `earlier_clipping` and `waveform` were not measured, neither `similar_behind` with many files since it uses a `BTreeMap`, nor the repair of a large damaged MP3, which reads the file three times more
 - Opus in MPEG-TS: seeking and stopping are not tested
 - Opus in MP4: files whose tables are lost (`salvage/ruler.rs`), fragments
 - Musepack: play a cut and a repaired file with `mpcdec`
@@ -41,7 +40,7 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - cut and repaired files in players: DVD players with program streams (also PCM), Opus in MPEG-TS whose first 50 packets are hidden, the table for seeking in Musepack 8
 - repair of films in program streams without their start, whose new file begins with the rest of a frame; files whose first whole pack has a system header are not recognized without their start
 - AVI without its start: tables of more than 4 MiB at the end (films of about two hours) are not found
-- AAC in LATM in WAV: only a sample of our own; HE-AAC in LATM in MPEG-TS
+- AAC in LATM in WAV: only a sample of our own
 - AC-3 with gains for a smaller range of levels: ffmpeg writes none, so no sample shows what `full_range` changes
 - `ReaderOptions::conceal`: only tried with tones, never listened to with real music
 - seeking by `Cues` in a film of some GB, compared with playing through
@@ -89,14 +88,14 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - QuickTime with MP3 whose table counts samples: a repair is refused when frames go on in other chunks, and a source that only goes forward is refused; MACE (`MAC3`, `MAC6`) is found but not decoded
 - QuickTime with a packed description (`cmov`): changing tags is refused, and a repair of a file that also lost bytes in front of the description does not find it and guesses
 - MP4 and QuickTime: when the chunks of a track have several descriptions, a repair that needs new tables is refused (damaged packets are still made silent), and so is a cut across a change. `decode` cannot write such sound into one WAV; `--mix mono` puts it into one form, and `--raw` changes its form without a word
-- MP4: `cut` refuses a healthy file with "sound is missing here" when its times are grouped, as in a film from the web whose frames of AAC are 960 samples apart for some packets and then once 1408 or 1472. `Selection::add` in `src/cut/select.rs` compares every time only with the end of the packet before it, while the reader counts the sound of all packets; a part can also begin inside of such a group, where the count does not know yet how much is still to come. `check` calls the file intact, so the advice to repair it leads nowhere
+- MP4: times of AAC in groups (960 ticks for some packets, then once 1408 or 1472) are evened out only in the table of `moov` and when the time unit gives a frame a whole number of ticks; in fragments and with other units `cut` still refuses them with "sound is missing here", and a seek into a group puts silence behind it
 - MP4: of an edit list with several pieces that do not go on from each other only the start is respected
 - MP4, verify: files of iTunes, phones and other encoders than ffmpeg
 - tags: longer ones in Wave64 leave no room for later changes; links of a chained Ogg behind the first one, Ogg whose headers are mixed with another stream
 - tags: a list INFO that does not fit into the unused room of an AVI of several parts (more than 1 or 2 GB)
 - tags: the block of FLAC with a cue sheet is read as chapters, but new chapters are written as `CHAPTER001` beside it, and only removing all of them removes the block; chapters of MP4 with fragments are not written as a track of text, and every change of chapters in MP4 leaves the old texts (some kilobytes) in the file
 - tags, verify: files of iTunes, MusicBrainz Picard, Mp3tag and foobar2000
-- fingerprints, verify: `compare` with covers, live versions and other masters of the same song, size and speed of the index with 100 000 files; `fpcalc` itself, compared so far with Chromaprint inside of ffmpeg
+- fingerprints, verify: `compare` with covers, live versions and other masters of the same song; `fpcalc` itself, compared so far with Chromaprint inside of ffmpeg
 - fingerprints: tempo and pitch changes are not found; a copy that was made much louder and brighter until it clips has no equal words left by which its place is found (1 of 32 with more bass and treble in `results/SIMILAR.md`)
 
 ## Replacing Symphonia
@@ -141,7 +140,7 @@ Wishes that come up again and again in the titles of issues of Symphonia, not ne
 - DFPWM: two channels, whose order of bits is not known, and bare files, which nothing tells from other data
 - MPEG-TS: other streams of sound than the first one are played and checked, but builds without `std` do not know them, and `repair` mends only the first one; Opus whose descriptor names other channels than the usual ones; a stream that only goes forward needs its tables in the first 8 MiB; it keeps the sound in front of the first tables only as far as `StreamSource` still has it
 - MPEG-TS, PCM of broadcasts and studios (SMPTE ST 302): the loudspeakers of more than two channels are not told and stay unknown; coded sound inside of it (Dolby E, AC-3 and others in bursts of SMPTE ST 337) makes the whole stream unsupported, also when only one of its pairs of channels has it, and when such a stream is the first one, a second one with PCM is not played; `repair` and `cut` write the four bits that AES3 sends along with every sample anew, which loses emphasis, time codes and the number of the first channel; a recording of a real broadcast was never seen
-- MPEG-TS: packets with 12 bytes of RTP in front of every seven of them are not recognized (`01c56b0dc1.ts` of samples.ffmpeg.org)
+- MPEG-TS with headers of RTP: other numbers of packets behind a header than seven, headers with extensions, a file that begins between two headers
 - MPEG-TS, repair: the packets of other streams are copied with their own damage; a file with checksums behind its packets (204 bytes) loses them; a file that ends too early next to pictures is not filled up
 - MPEG-TS, verify: repaired files next to real video and with a clock of its own, on players other than ffmpeg; `.m2ts` of cameras; recordings of broadcasts
 - DTS: `.dtshd` has no tags, `repair` and `cut`, which would have to change the numbers in its other chunks; DTS-HD without a core (DTS Express), files with 14 bits in a word (discs of music, also inside of WAV), silent frames, without which `repair` can only leave damaged ones out; how long a termination frame is was read from the standard, no file with one was at hand
