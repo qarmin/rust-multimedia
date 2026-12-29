@@ -41,6 +41,7 @@ pub(super) struct Item<'a> {
     pub(super) packet: Packet<'a>,
     pub(super) restart: Option<u64>,
     /// Fewer bytes than its header announced.
+    #[cfg(feature = "rewrite")]
     pub(super) is_cut: bool,
 }
 
@@ -153,6 +154,7 @@ impl Units {
                 data: Cow::Owned(data),
             },
             restart: unit.has_settings.then_some(restart),
+            #[cfg(feature = "rewrite")]
             is_cut: false,
         })
     }
@@ -285,6 +287,7 @@ impl Stream {
             out.push_back(Ok(Item {
                 packet,
                 restart: Some(self.restart),
+                #[cfg(feature = "rewrite")]
                 is_cut,
             }));
         }

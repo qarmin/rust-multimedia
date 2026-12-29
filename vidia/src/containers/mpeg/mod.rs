@@ -473,11 +473,12 @@ impl<'a> Demuxer<'a> for MpegDemuxer<'a> {
     fn next_packet(&mut self) -> Result<Option<Packet<'a>>> {
         loop {
             if let Some(item) = self.ready.pop_front() {
-                let Item { mut packet, is_cut, .. } = item?;
+                let item = item?;
+                let mut packet = item.packet;
                 packet.pts = packet.pts.map(|time| time - self.origin);
                 packet.dts = packet.dts.map(|time| time - self.origin);
                 #[cfg(feature = "rewrite")]
-                self.remember(&packet, is_cut);
+                self.remember(&packet, item.is_cut);
                 return Ok(Some(packet));
             }
             if self.is_finished {
