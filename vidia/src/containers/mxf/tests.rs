@@ -45,6 +45,9 @@ const fn container(mapping: u8) -> [u8; 16] {
     [6, 14, 43, 52, 4, 1, 1, 1, 13, 1, 3, 1, 2, mapping, 1, 0]
 }
 
+/// Of uncompressed sound, as `GStreamer` writes it.
+const UNDEFINED_CODING: [u8; 16] = [6, 14, 43, 52, 4, 1, 1, 1, 4, 2, 2, 1, 0x7F, 0, 0, 0];
+
 /// Pictures of `ProRes` with 25 a second and uncompressed sound with this number of its elements.
 fn metadata(sound: u32) -> Vec<u8> {
     let length = (UNITS as i64).to_be_bytes();
@@ -100,6 +103,7 @@ fn metadata(sound: u32) -> Vec<u8> {
                 (0x3004, &container(6)),
                 (0x3D01, &number(16)),
                 (0x3D03, &ratio(48000, 1)),
+                (0x3D06, &UNDEFINED_CODING),
                 (0x3D07, &number(1)),
             ],
         ),

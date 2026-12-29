@@ -276,9 +276,12 @@ fn sound(number: u32, descriptor: Option<&Set<'_>>, mapping: Mapping) -> (TrackK
 fn is_uncompressed(descriptor: &Set<'_>) -> bool {
     /// Bytes 9 to 11, those of all codings of sound.
     const SOUND: [u8; 3] = [4, 2, 2];
+    const UNCOMPRESSED: u8 = 1;
+    /// Without a name for the coding, which `GStreamer` writes for PCM.
+    const UNDEFINED: u8 = 0x7F;
     let label: Option<&Label> = descriptor.get(SOUND_CODING).and_then(|value| value.first_chunk());
     label.is_none_or(|label| {
         let [.., group, coding, _, _, _] = *label;
-        label.get(8..11) != Some(&SOUND[..]) || (group == 1 && coding <= 1)
+        label.get(8..11) != Some(&SOUND[..]) || (group == UNCOMPRESSED && matches!(coding, 0 | 1 | UNDEFINED))
     })
 }
