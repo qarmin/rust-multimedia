@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decodes every image file below the given roots with examples/survey (deduplicated by content) and writes a TSV report.
+"""Decodes every image file below the given roots with examples/survey (deduplicated by content) and writes a TSV report. Files that decode although `Decode::check` calls them damaged are listed at the end: among files of unknown origin they are the candidates for false alarms.
 
 Usage: python3 -I scripts/survey_tree.py OUT.tsv ROOT [ROOT...]
 Build first: cargo build --release --example survey --features common,professional,raw
@@ -131,6 +131,12 @@ def main() -> None:
         k = r.split("\t")[1] if "\t" in r else "?"
         kinds[k] = kinds.get(k, 0) + 1
     print(kinds, file=sys.stderr)
+    suspicious = sorted(
+        (r.split("\t")[-1], r.split("\t")[0]) for r in results if "\tOK\t" in r and not r.endswith("\tintact")
+    )
+    print(f"{len(suspicious)} files decode, but `Decode::check` calls them damaged:", file=sys.stderr)
+    for reason, path in suspicious:
+        print(f"  {reason}\t{path}", file=sys.stderr)
 
 
 main()

@@ -199,6 +199,19 @@ impl Info {
     }
 }
 
+/// The offset where the pixels of an uncompressed file end; of a compressed one where they begin.
+pub(crate) fn least_len(bytes: &[u8]) -> Option<usize> {
+    let info = read_info(bytes).ok()?;
+    if !matches!(
+        info.compression,
+        Compression::None | Compression::Bitfields | Compression::AlphaBitfields
+    ) {
+        return Some(info.data);
+    }
+    let stride = info.width.checked_mul(info.bpp as usize)?.div_ceil(32) * 4;
+    info.data.checked_add(stride.checked_mul(info.height)?)
+}
+
 /// Size and layout from the headers alone, the same as [`decode`] gives; `None` for bare DIBs, embedded JPEG/PNG and
 /// a plain 32-bit file cut before its last pixel (whether it has alpha depends on every pixel).
 pub(crate) fn info(bytes: &[u8]) -> Option<crate::Info> {

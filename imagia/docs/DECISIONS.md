@@ -117,6 +117,8 @@
 
 `Decode::strict` is mostly a container check in `codecs/strict/` that runs before the decoder, not a flag threaded through every decoder; its documentation names the checks of every format, the formats missing there are as strict as the default decode, which already fails on truncated pixel data.
 
+A healthy file called damaged is the worst error of `strict` and `check`, so what cameras, phones and old programs write besides the picture passes: further pictures, films and maker blocks behind a JPEG, a restart marker after its last interval, zero padding, size fields of BMP that cannot be meant as the size of the file, the tables of TGA 2.0 files. Unknown data behind a complete picture is still reported, but with a kind of its own (`ErrorKind::TrailingData`), so that a file finder can leave it out. After a stricter rule run `scripts/survey_tree.py` over directories with real files; it lists those that decode and are called damaged.
+
 One exception is the own Huffman JPEG decoder: it pads a scan that runs out of data with zero bits like libjpeg-turbo, so a scan cut short and closed with an EOI passes every container check; strict reaches it as `dec::Damage::Reject` (the same switch as `partial`, `Damage::Keep`) and fails with "truncated scan" when padding was consumed. Camera-stream tools (frey-mediakit) count such frames as damaged.
 
 HEVC pictures of HEIC files are compared with the decoded picture hash (SEI message) of their stream in strict mode only, because hashing costs time and most files have none. Of a CRC hash only the luma value is compared: x265 writes wrong ones for chroma (`docs/EXTERNAL_DEPS.md`), and a sound file must not be reported as damaged.

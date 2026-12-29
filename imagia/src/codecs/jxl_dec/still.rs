@@ -114,7 +114,7 @@ impl FrameStream {
             }
         }
         if at < self.body.len() {
-            return Err(Error::corrupt(CODEC, "data after the last frame"));
+            return Err(Error::corrupt(CODEC, "data after the last frame").with_kind(crate::ErrorKind::TrailingData));
         }
         Ok(())
     }

@@ -24,6 +24,17 @@ fn broken(codec: &'static str, message: &str) -> Error {
     Error::corrupt(codec, message)
 }
 
+/// Zero bytes that fill up a cluster or a buffer behind a picture are no damage.
+#[allow(dead_code, reason = "only the enabled formats use it")]
+fn only_zeros(rest: &[u8]) -> bool {
+    rest.iter().all(|&byte| byte == 0)
+}
+
+#[allow(dead_code, reason = "only the enabled formats use it")]
+fn trailing(codec: &'static str, message: &str) -> Error {
+    broken(codec, message).with_kind(crate::ErrorKind::TrailingData)
+}
+
 #[allow(unused_variables, reason = "only the enabled formats read the bytes")]
 #[allow(clippy::unnecessary_wraps, reason = "only the enabled formats can fail")]
 pub(crate) fn check(format: Format, bytes: &[u8]) -> Result<()> {
@@ -96,7 +107,7 @@ pub(crate) fn declared_size(
     Ok(())
 }
 
-/// Every block is complete, the stream ends with the trailer byte and nothing follows it.
+/// Every block is complete, the stream ends with the trailer byte and only zero padding follows it.
 #[cfg(feature = "gif")]
 fn gif(bytes: &[u8]) -> Result<()> {
     let bad = |m: &str| broken("gif", m);
@@ -124,10 +135,10 @@ fn gif(bytes: &[u8]) -> Result<()> {
             .ok_or_else(|| bad("missing trailer").with_kind(crate::ErrorKind::Truncated))?
         {
             0x3B => {
-                return if at + 1 == bytes.len() {
+                return if only_zeros(&bytes[at + 1..]) {
                     Ok(())
                 } else {
-                    Err(bad("data after the trailer"))
+                    Err(trailing("gif", "data after the trailer"))
                 };
             }
             0x21 => at = sub_blocks(at + 2)?,
@@ -145,7 +156,7 @@ fn gif(bytes: &[u8]) -> Result<()> {
     }
 }
 
-/// The RIFF size matches the file (one pad byte allowed).
+/// The RIFF size matches the file (zero padding allowed).
 #[cfg(feature = "webp")]
 fn webp(bytes: &[u8]) -> Result<()> {
     let bad = |m: &str| broken("webp", m);
@@ -156,16 +167,19 @@ fn webp(bytes: &[u8]) -> Result<()> {
     if bytes.len() < end {
         return Err(bad("file is shorter than the RIFF size").with_kind(crate::ErrorKind::Truncated));
     }
-    if bytes.len() > end + (end & 1) {
-        return Err(bad("data after the RIFF chunk"));
+    if bytes.len() > end + (end & 1) && !only_zeros(&bytes[end..]) {
+        return Err(trailing("webp", "data after the RIFF chunk"));
     }
     Ok(())
 }
 
-/// The file size field (0 means "not set") matches the file.
+/// The file size field matches the file. Some writers leave it at 0, store the size of the headers there or forget the palette: a size too small for the pixels says nothing about the file.
 #[cfg(feature = "bmp")]
 fn bmp(bytes: &[u8]) -> Result<()> {
     let bad = |m: &str| broken("bmp", m);
+    if super::bmp::is_dib(bytes) {
+        return Ok(());
+    }
     if !bytes.starts_with(b"BM") {
         return Err(bad("bad signature").with_kind(crate::ErrorKind::BadHeader));
     }
@@ -173,12 +187,12 @@ fn bmp(bytes: &[u8]) -> Result<()> {
         .get(2..6)
         .ok_or_else(|| bad("truncated header").with_kind(crate::ErrorKind::Truncated))?;
     let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
-    if size == 0 || size == bytes.len() {
+    if size == 0 || size == bytes.len() || super::bmp::least_len(bytes).is_some_and(|least| size < least) {
         Ok(())
     } else if size > bytes.len() {
         Err(bad("file is shorter than the size field").with_kind(crate::ErrorKind::Truncated))
     } else {
-        Err(bad("data after the size given in the header").with_kind(crate::ErrorKind::BadHeader))
+        Err(trailing("bmp", "data after the size given in the header"))
     }
 }
 
@@ -190,6 +204,9 @@ fn qoi(bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "psd")]
+const GRAYSCALE: u16 = 1;
 
 /// The four length-prefixed sections fit in the file; raw image data has exactly `channels * height * row` bytes and RLE data ends where its byte counts say. ZIP data is not checked.
 #[cfg(feature = "psd")]
@@ -225,9 +242,15 @@ fn psd(bytes: &[u8]) -> Result<()> {
     let compression = be(at, 2).ok_or_else(|| bad("missing image data"))?;
     let body = at + 2;
     let expected = match compression {
-        0 => (channels * height)
-            .saturating_mul((width * depth).div_ceil(8))
-            .saturating_add(body as u64),
+        0 => {
+            let channel = height.saturating_mul((width * depth).div_ceil(8));
+            // GIMP writes one channel of a gray picture, but announces three
+            let gray_of_gimp = u16::from_be_bytes([head[24], head[25]]) == GRAYSCALE
+                && channel.saturating_add(body as u64) == bytes.len() as u64;
+            channel
+                .saturating_mul(if gray_of_gimp { 1 } else { channels })
+                .saturating_add(body as u64)
+        }
         1 => {
             let count_size = if big { 4 } else { 2 };
             let table = channels * height;
@@ -245,7 +268,7 @@ fn psd(bytes: &[u8]) -> Result<()> {
         core::cmp::Ordering::Less => {
             Err(bad("file is shorter than the image data").with_kind(crate::ErrorKind::Truncated))
         }
-        core::cmp::Ordering::Greater => Err(bad("data after the image data")),
+        core::cmp::Ordering::Greater => Err(trailing("psd", "data after the image data")),
         core::cmp::Ordering::Equal => Ok(()),
     }
 }
@@ -323,7 +346,7 @@ fn pnm(bytes: &[u8]) -> Result<()> {
     let data = bytes.len().saturating_sub(tokens.binary_start()) as u64;
     match data.cmp(&expected) {
         core::cmp::Ordering::Less => Err(bad("file is shorter than the raster").with_kind(crate::ErrorKind::Truncated)),
-        core::cmp::Ordering::Greater => Err(bad("data after the raster")),
+        core::cmp::Ordering::Greater => Err(trailing("pnm", "data after the raster")),
         core::cmp::Ordering::Equal => Ok(()),
     }
 }
@@ -340,7 +363,7 @@ fn dds(bytes: &[u8]) -> Result<()> {
             ),
         )
         .with_kind(crate::ErrorKind::Truncated)),
-        Some(expected) if expected < bytes.len() => Err(broken(
+        Some(expected) if expected < bytes.len() => Err(trailing(
             "dds",
             &format!("data after the mip chain ({} of {expected} bytes)", bytes.len()),
         )),

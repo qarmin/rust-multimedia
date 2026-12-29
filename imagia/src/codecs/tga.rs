@@ -150,7 +150,31 @@ fn read_pixels(
     Ok((out, read))
 }
 
-/// Pixel data ends where the type and size say, then comes nothing or a v2 footer whose extension and developer offsets lie between the pixel data and the footer.
+/// Fields of the extension area with the offsets of the colour correction table, the postage stamp and the scan line table.
+const EXTENSION_OFFSETS: [usize; 3] = [482, 486, 490];
+/// A tag of 2 bytes, an offset and a size of 4 bytes each.
+const DEVELOPER_ENTRY: usize = 10;
+
+/// The part of a version 2 file between the pixel data and the footer.
+struct Area<'a> {
+    bytes: &'a [u8],
+    start: usize,
+    end: usize,
+}
+
+impl Area<'_> {
+    /// The offset stored at `at`, `Some(None)` when it is not set, `None` when it or what it names lies outside of the area.
+    fn offset(&self, at: usize) -> Option<Option<usize>> {
+        let field = self.bytes.get(at..at + 4)?;
+        let offset = u32::from_le_bytes([field[0], field[1], field[2], field[3]]) as usize;
+        match offset {
+            0 => Some(None),
+            _ => (self.start..self.end).contains(&offset).then_some(Some(offset)),
+        }
+    }
+}
+
+/// Pixel data ends where the type and size say, then comes nothing or a v2 footer; what lies between them starts right after the pixels and belongs to the extension or developer area.
 pub(crate) fn strict(bytes: &[u8]) -> Result<()> {
     let bad = |m: &str| Error::corrupt(CODEC, m);
     let h = parse(bytes)
@@ -194,18 +218,32 @@ pub(crate) fn strict(bytes: &[u8]) -> Result<()> {
         return if end == bytes.len() {
             Ok(())
         } else {
-            Err(bad("data after the pixel data"))
+            Err(bad("data after the pixel data").with_kind(crate::ErrorKind::TrailingData))
         };
     };
-    let offset = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+    let area = Area {
+        bytes,
+        start: end,
+        end: footer_at,
+    };
+    let outside = || bad("extension or developer area outside the file").with_kind(crate::ErrorKind::Truncated);
     let mut first = footer_at;
-    for at in [footer_at, footer_at + 4] {
-        let o = offset(at);
-        if o != 0 {
-            if o < end || o >= footer_at {
-                return Err(bad("extension or developer area outside the file").with_kind(crate::ErrorKind::Truncated));
+    if let Some(extension) = area.offset(footer_at).ok_or_else(outside)? {
+        first = first.min(extension);
+        for field in EXTENSION_OFFSETS {
+            if let Some(table) = area.offset(extension + field).ok_or_else(outside)? {
+                first = first.min(table);
             }
-            first = first.min(o);
+        }
+    }
+    if let Some(directory) = area.offset(footer_at + 4).ok_or_else(outside)? {
+        first = first.min(directory);
+        let tags = usize::from(u16::from_le_bytes([bytes[directory], bytes[directory + 1]]));
+        for tag in 0..tags {
+            let entry = directory + 2 + tag * DEVELOPER_ENTRY;
+            if let Some(field) = area.offset(entry + 2).ok_or_else(outside)? {
+                first = first.min(field);
+            }
         }
     }
     if first == end {

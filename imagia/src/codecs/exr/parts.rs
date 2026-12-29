@@ -43,7 +43,7 @@ pub(super) fn check(bytes: &[u8]) -> Result<()> {
         }
     }
     if data_end < bytes.len() {
-        return Err(corrupt("data after the last chunk"));
+        return Err(corrupt("data after the last chunk").with_kind(crate::ErrorKind::TrailingData));
     }
     Ok(())
 }

@@ -139,7 +139,7 @@ pub(super) fn codestream(codec: &'static str, stream: &[u8]) -> Result<()> {
         return Err(cut("codestream does not end with EOC"));
     }
     if at + EOC.len() < stream.len() {
-        return Err(bad("data after the end of the codestream"));
+        return Err(bad("data after the end of the codestream").with_kind(crate::ErrorKind::TrailingData));
     }
     if tiles.iter().any(|t| t.seen == 0) {
         return Err(bad("missing tile"));

@@ -3,7 +3,7 @@ use crate::{Error, Result, prelude::*, slices::part};
 
 const CRC_LEN: usize = 4;
 
-/// Every chunk (ancillary ones too) has a valid CRC, the file ends with IEND and nothing follows it.
+/// Every chunk (ancillary ones too) has a valid CRC, the file ends with IEND and only zero padding follows it.
 pub(super) fn check(bytes: &[u8]) -> Result<()> {
     anomalies(bytes).into_iter().next().map_or(Ok(()), Err)
 }
@@ -37,8 +37,8 @@ pub(super) fn anomalies(bytes: &[u8]) -> Vec<Error> {
         }
         at += 12 + len;
         if kind == b"IEND" {
-            if at != bytes.len() {
-                found.push(bad("data after IEND"));
+            if !super::only_zeros(&bytes[at..]) {
+                found.push(bad("data after IEND").with_kind(crate::ErrorKind::TrailingData));
             }
             return found;
         }

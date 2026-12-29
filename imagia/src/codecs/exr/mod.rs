@@ -552,7 +552,7 @@ pub(crate) fn decode_float(bytes: &[u8], options: &DecodeOptions) -> Result<Floa
         }
     }
     if options.strict && !multipart && data_end < bytes.len() {
-        return Err(corrupt("data after the last chunk"));
+        return Err(corrupt("data after the last chunk").with_kind(crate::ErrorKind::TrailingData));
     }
     if partial && !table_intact && !multipart {
         descriptors.clear();
