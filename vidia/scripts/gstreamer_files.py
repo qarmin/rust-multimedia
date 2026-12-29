@@ -497,6 +497,15 @@ GROUPS: dict[str, Callable[[Path], list[Job]]] = {
 }
 
 
+def write_all(jobs: list[Job], at_once: int) -> None:
+    with ThreadPoolExecutor(at_once) as executor:
+        results = list(executor.map(run, jobs))
+    failures = [(job, reason) for job, reason in zip(jobs, results, strict=True) if reason]
+    for job, reason in failures:
+        print(f"{job.name}: {reason}")
+    print(f"{len(jobs) - len(failures)} of {len(jobs)} files written", file=sys.stderr)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=Path)
@@ -506,12 +515,7 @@ def main() -> None:
     arguments = parser.parse_args()
     arguments.directory.mkdir(parents=True, exist_ok=True)
     jobs = [job for job in GROUPS[arguments.group](arguments.directory) if re.search(arguments.only, job.name)]
-    with ThreadPoolExecutor(arguments.jobs) as executor:
-        results = list(executor.map(run, jobs))
-    failures = [(job, reason) for job, reason in zip(jobs, results, strict=True) if reason]
-    for job, reason in failures:
-        print(f"{job.name}: {reason}")
-    print(f"{len(jobs) - len(failures)} of {len(jobs)} files written", file=sys.stderr)
+    write_all(jobs, arguments.jobs)
 
 
 if __name__ == "__main__":

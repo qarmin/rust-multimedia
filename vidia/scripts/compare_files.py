@@ -46,6 +46,8 @@ ROUNDED = {
 }
 """Codecs whose standard lets every decoder round in its own way, so checksums say nothing."""
 
+STREAMS = {".ts", ".m2ts", ".mpg"}
+
 type Json = dict[str, Any]
 
 
@@ -132,8 +134,11 @@ def compare_pictures(path: Path, codec: str) -> Iterator[str]:
     errors = result.stderr.decode(errors="replace").splitlines()
     if errors:
         yield f"decode: {errors[0]}"
-    command = ["ffmpeg", "-v", "error", "-threads", "1", "-noautorotate", "-copyts", "-i", str(path), "-map", "0:v:0"]
-    output = run(*command, "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-f", "framemd5", "-").stdout
+    command = ["ffmpeg", "-v", "error", "-threads", "1", "-noautorotate"]
+    # vidia counts the times of streams from their beginning
+    command += [] if path.suffix in STREAMS else ["-copyts"]
+    command += ["-i", str(path), "-map", "0:v:0", "-noautoscale", "-fps_mode", "passthrough"]
+    output = run(*command, "-enc_time_base", "1:1000000", "-f", "framemd5", "-").stdout
     theirs = [line.split(",") for line in output.decode().splitlines() if not line.startswith("#")]
     if len(ours) != len(theirs):
         yield f"decode: {len(ours)} pictures, ffmpeg has {len(theirs)}"
