@@ -9,7 +9,7 @@ use super::{
     sample_entry::{first_entry, sound_boxes},
 };
 use crate::containers::convert::{
-    Chapter, Label, Language, Note, Pcm, PcmValue, SoundCodec, SoundSettings, Story, TextFormat, Topic,
+    Chapter, Label, Language, Law, Note, Pcm, PcmValue, SoundCodec, SoundSettings, Story, TextFormat, Topic,
 };
 
 pub(super) const UDTA: FourCc = *b"udta";
@@ -184,7 +184,13 @@ impl Mp4Demuxer<'_> {
     }
 
     pub(super) fn settings_of_sound(&self, track: u32) -> Option<SoundSettings> {
-        settings_of_entry(&self.descriptions(track)?)
+        let known = self.tracks.iter().find(|known| known.info.id == track)?;
+        let law = match &self.entry_name(track)? {
+            b"alaw" => Law::A,
+            b"ulaw" => Law::Mu,
+            _ => return settings_of_entry(&self.descriptions(track)?),
+        };
+        law.settings(&known.info)
     }
 
     pub(super) fn text_format_of(&self, track: u32) -> Option<TextFormat> {

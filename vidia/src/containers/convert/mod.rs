@@ -22,7 +22,7 @@ pub(super) use labels::{Language, Note, Topic, guessed_text};
 #[cfg(feature = "smart-cut")]
 pub(crate) use records::{avc_record, hevc_record};
 pub(crate) use settings::SoundSettings;
-pub(super) use settings::{Pcm, PcmValue};
+pub(super) use settings::{Law, Pcm, PcmValue};
 pub(super) use sound::{SoundCodec, SoundFormat, flac_metadata};
 pub(crate) use styled::{text_of_cue, without_marks};
 use text::TextWay;

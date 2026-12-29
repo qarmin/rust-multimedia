@@ -1,7 +1,10 @@
 //! How containers describe their sound, each in its own way.
 
 use super::sound::SoundCodec;
-use crate::codecs::sound::vorbis::Blocks;
+use crate::{
+    codecs::sound::vorbis::Blocks,
+    media::{Track, TrackKind},
+};
 
 /// What the container of a track says about its codec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +75,39 @@ impl Pcm {
     }
 }
 
+/// Sound of telephones, a byte for every sample of a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::containers) enum Law {
+    A,
+    Mu,
+}
+
+impl Law {
+    const fn tag(self) -> u16 {
+        match self {
+            Self::A => 6,
+            Self::Mu => 7,
+        }
+    }
+
+    pub(in crate::containers) fn settings(self, track: &Track) -> Option<SoundSettings> {
+        const BITS: u16 = 8;
+        const NOTHING_BEHIND: u16 = 0;
+        let TrackKind::Audio {
+            sample_rate, channels, ..
+        } = track.kind
+        else {
+            return None;
+        };
+        let bytes_in_second = sample_rate.checked_mul(channels.into()).filter(|&bytes| bytes > 0)?;
+        let mut format = Vec::new();
+        format.extend([self.tag(), channels].map(u16::to_le_bytes).as_flattened());
+        format.extend([sample_rate, bytes_in_second].map(u32::to_le_bytes).as_flattened());
+        format.extend([channels, BITS, NOTHING_BEHIND].map(u16::to_le_bytes).as_flattened());
+        Some(SoundSettings::Wave(format))
+    }
+}
+
 /// The parts of a `WAVEFORMATEX` that matter here.
 pub(super) struct Wave<'w> {
     pub(super) tag: u16,
@@ -105,6 +141,12 @@ impl<'w> Wave<'w> {
             extra: bytes.get(extra_at..).unwrap_or_default(),
             block: short(BLOCK_AT)?,
         })
+    }
+
+    /// Bytes of one sample of all channels when a packet can be cut behind each of them.
+    pub(super) fn telephone_block(&self) -> Option<usize> {
+        let is_known = [Law::A, Law::Mu].map(Law::tag).contains(&self.tag);
+        (is_known && self.channels > 0).then_some(self.channels.into())
     }
 
     /// Sound that this format describes completely, so that others can do it too.
@@ -143,6 +185,31 @@ mod tests {
         assert_eq!(codec(&format(3, 2, 8)), pcm(32, PcmValue::Float));
         assert_eq!(codec(&format(1, 2, 5)), None);
         assert_eq!(codec(&format(1, 0, 4)), None);
+    }
+
+    #[test]
+    fn telephones_have_a_byte_for_each_sample() {
+        let track = |sample_rate, channels| Track {
+            id: 1,
+            kind: TrackKind::Audio {
+                codec: crate::media::AudioCodec::Other,
+                sample_rate,
+                channels,
+            },
+            time_base: crate::media::TimeBase::new(1, 1000),
+            duration: None,
+            packet_count: None,
+            byte_count: None,
+            nominal_frame_rate: None,
+            codec_config: Vec::new(),
+        };
+        let expected = [7, 0, 2, 0, 0x40, 0x1F, 0, 0, 0x80, 0x3E, 0, 0, 2, 0, 8, 0, 0, 0];
+        assert_eq!(
+            Law::Mu.settings(&track(8000, 2)),
+            Some(SoundSettings::Wave(expected.to_vec()))
+        );
+        assert_eq!(Wave::parse(&expected).unwrap().telephone_block(), Some(2));
+        assert_eq!(Law::A.settings(&track(0, 1)), None);
     }
 
     #[test]

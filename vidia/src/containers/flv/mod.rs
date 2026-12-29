@@ -71,6 +71,9 @@ pub struct FlvDemuxer<'a> {
     waiting: VecDeque<(Tag, Body)>,
     /// Encryption was reported.
     is_refused: bool,
+    /// The first byte of the tags of a track, which tells its sound.
+    #[cfg(feature = "convert")]
+    sound_marks: BTreeMap<u32, u8>,
     /// Header of the packet read last.
     #[cfg(feature = "rewrite")]
     last_header: Cow<'a, [u8]>,
@@ -93,6 +96,8 @@ impl<'a> FlvDemuxer<'a> {
             configs: Configs::new(),
             waiting: VecDeque::new(),
             is_refused: false,
+            #[cfg(feature = "convert")]
+            sound_marks: BTreeMap::new(),
             #[cfg(feature = "rewrite")]
             last_header: Cow::Borrowed(&[]),
         };

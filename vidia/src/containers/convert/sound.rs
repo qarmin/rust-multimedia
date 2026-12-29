@@ -127,6 +127,7 @@ impl SoundFormat {
                 .first_chunk()
                 .map_or(Samples::Unknown, |count| Samples::Fixed(u32::from_be_bytes(*count))),
             SoundCodec::Pcm(pcm) => Samples::Blocks(pcm.block(channels)),
+            SoundCodec::Wave(format) => telephone_block(format).map_or(Samples::Unknown, Samples::Blocks),
             _ => Samples::Unknown,
         };
         Self {
@@ -269,11 +270,12 @@ impl SoundFormat {
 
     /// A sample of all channels when they are not coded, so that packets can be cut anywhere.
     pub(super) fn grain(&self) -> Option<Grain> {
-        let SoundCodec::Pcm(pcm) = self.codec else { return None };
-        Some(Grain {
-            ticks: 1,
-            bytes: pcm.block(self.channels),
-        })
+        let bytes = match &self.codec {
+            SoundCodec::Pcm(pcm) => pcm.block(self.channels),
+            SoundCodec::Wave(format) => telephone_block(format)?,
+            _ => return None,
+        };
+        Some(Grain { ticks: 1, bytes })
     }
 
     pub(super) fn framer(&self) -> Option<Framer> {
@@ -288,6 +290,10 @@ impl SoundFormat {
             _ => None,
         }
     }
+}
+
+fn telephone_block(format: &[u8]) -> Option<usize> {
+    Wave::parse(format)?.telephone_block()
 }
 
 /// `STREAMINFO` alone as metadata of a whole stream, RFC 9639 section 8.

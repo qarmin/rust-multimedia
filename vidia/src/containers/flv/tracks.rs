@@ -8,6 +8,8 @@ use super::{
     FlvDemuxer, PROBE_TAGS,
     tag::{Body, Content, SCRIPT, TAIL, Tag},
 };
+#[cfg(feature = "convert")]
+use crate::containers::convert::{Law, Pcm, PcmValue, SoundCodec, SoundSettings};
 use crate::{
     codecs::{aac, order::units_of_record, parameters},
     media::{AudioCodec, Orientation, TimeBase, Track, TrackKind, VideoCodec, VideoTrack},
@@ -15,6 +17,8 @@ use crate::{
 };
 
 const MILLISECONDS: u32 = 1000;
+const A_LAW: u8 = 7;
+const MU_LAW: u8 = 8;
 /// Behind the first picture or sound: records of live streams start at any time.
 const PROBE_TIME: i64 = 5000;
 
@@ -33,8 +37,6 @@ pub(super) fn metadata(data: &[u8], name: &str) -> Option<f64> {
 fn sound(first: u8, id: Option<[u8; 4]>, config: &[u8]) -> TrackKind {
     const LOWEST_RATE: u32 = 5512;
     const TELEPHONE_RATE: u32 = 8000;
-    const A_LAW: u8 = 7;
-    const MU_LAW: u8 = 8;
     const MP3: u8 = 2;
     const AAC: u8 = 10;
     const MP3_OF_8_KHZ: u8 = 14;
@@ -72,6 +74,28 @@ fn sound(first: u8, id: Option<[u8; 4]>, config: &[u8]) -> TrackKind {
         codec,
         sample_rate,
         channels,
+    }
+}
+
+/// Sound of older codecs that other containers can hold as well.
+#[cfg(feature = "convert")]
+pub(super) fn settings_of_mark(mark: u8, track: &Track) -> Option<SoundSettings> {
+    /// In the order of bytes of the computer that wrote it, which has long been the same.
+    const PCM: u8 = 0;
+    const LITTLE_ENDIAN_PCM: u8 = 3;
+    const HAS_16_BITS: u8 = 2;
+    match mark >> 4 {
+        A_LAW => Law::A.settings(track),
+        MU_LAW => Law::Mu.settings(track),
+        PCM | LITTLE_ENDIAN_PCM => {
+            let (bits, value) = if mark & HAS_16_BITS == 0 {
+                (8, PcmValue::Unsigned)
+            } else {
+                (16, PcmValue::Signed)
+            };
+            Pcm::new(bits, false, value).map(|pcm| SoundSettings::Codec(SoundCodec::Pcm(pcm)))
+        }
+        _ => None,
     }
 }
 
@@ -176,7 +200,12 @@ impl FlvDemuxer<'_> {
                 scanning: None,
             })
         } else {
-            sound(data.first().copied().unwrap_or(0), body.id(), config)
+            let mark = data.first().copied().unwrap_or(0);
+            #[cfg(feature = "convert")]
+            if body.id().is_none() {
+                self.sound_marks.insert(id, mark);
+            }
+            sound(mark, body.id(), config)
         };
         self.info.tracks.push(Track {
             id,

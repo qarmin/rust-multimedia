@@ -2,6 +2,8 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
+#[cfg(feature = "convert")]
+use super::tracks::settings_of_mark;
 use super::{
     FILE_HEADER, FlvDemuxer, SIGNATURE,
     tag::{AUDIO_TRACKS, FOURCC_END, SCRIPT, TAG_HEADER, TAIL, TRACK_END, Tag, VIDEO, VIDEO_TRACKS},
@@ -298,6 +300,12 @@ impl<'a> Rewrite<'a> for FlvDemuxer<'a> {
         header.extend([0; TAIL]);
         writer.head.push(&header);
         Ok(Box::new(writer))
+    }
+
+    #[cfg(feature = "convert")]
+    fn sound_settings(&self, track: u32) -> Option<crate::containers::convert::SoundSettings> {
+        let known = self.info.tracks.iter().find(|known| known.id == track)?;
+        settings_of_mark(*self.sound_marks.get(&track)?, known)
     }
 
     /// The header in front of the data of the packet.

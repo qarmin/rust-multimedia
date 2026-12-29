@@ -479,3 +479,43 @@ fn the_map_of_a_program_stream_stays() {
     damaged[12] = 0x11;
     assert!(copy(&damaged) == copy(&[]));
 }
+
+/// Sound of telephones and without compression has no settings in FLV, only a byte in front of every packet.
+#[test]
+fn old_sound_of_flv_goes_into_matroska() {
+    const HEADER: usize = 13;
+    const TAG_HEADER: usize = 11;
+    const SOUND: u8 = 8;
+    let source = sample("flv/hevc.flv");
+    // as much as goes with a picture
+    for (mark, bytes) in [(0x72_u8, 320), (0x82, 320), (0x3E, 3528)] {
+        let mut data = source[..HEADER].to_vec();
+        let mut expected = Vec::new();
+        let mut rest = &source[HEADER..];
+        let mut last_time = None;
+        while let [_, a, b, c, ..] = *rest {
+            let size = u32::from_be_bytes([0, a, b, c]) as usize + TAG_HEADER + 4;
+            let (tag, next) = rest.split_at(size);
+            rest = next;
+            data.extend_from_slice(tag);
+            let time = &tag[4..8];
+            if last_time.replace(time) == Some(time) {
+                continue;
+            }
+            let body: Vec<_> = (0..bytes).map(|index| (index + expected.len() / 7) as u8).collect();
+            let header = [&[SOUND], &(bytes as u32 + 1).to_be_bytes()[1..], time, &[0; 3]].concat();
+            data.extend([&header, &[mark][..], &body].concat());
+            data.extend(((TAG_HEADER + 1 + bytes) as u32).to_be_bytes());
+            expected.extend(body);
+        }
+        assert_eq!(sounds(&data), [expected.clone()]);
+        let file = copied(&data, ContainerFormat::Matroska, TrimOptions::default()).unwrap();
+        assert!(sounds(&file) == [expected], "{mark:#x}");
+        let kind = |data: &[u8]| {
+            let demuxer = containers::open(data, Limits::default(), &Cancel::default()).unwrap();
+            let mut tracks = demuxer.info().tracks.iter().map(|track| track.kind.clone());
+            tracks.find(|kind| matches!(kind, TrackKind::Audio { .. }))
+        };
+        assert_eq!(kind(&file), kind(&data), "{mark:#x}");
+    }
+}
