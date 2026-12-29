@@ -25,7 +25,7 @@
 - FFV1: version 4 (experimental in ffmpeg) and samples of less than 8 bits are unsupported.
 - ProRes: ProRes RAW is unsupported.
 - DNxHD: no file with checksums was available to try them on. Pictures that mix macroblocks of RGB and YCbCr are unsupported (no sample is known); transparency that is coded without loss is not handed out, because the standard contradicts itself about it (section 7.3.1.2 and figure 50), and faults in transparency are not told. Adaptive fields (compression ID 1260) and 12 bits were compared with ffmpeg only on files of FATE, as ffmpeg has no encoder for them.
-- DV: formats with reserved numbers and the 1035 lines of early high definition are unsupported. Decoding takes 1.8 times as long as in ffmpeg on one thread, mostly for reading the coefficients.
+- DV: formats with reserved numbers and the 1035 lines of early high definition are unsupported. Decoding takes 1.5 times as long as in ffmpeg on one thread, a third of it for reading the coefficients.
 - VP3: only version 3.1 is decoded; `VP30` has other codes and headers that no document describes. The corpus has no sample, because ffmpeg has no encoder; the decoder was compared with ffmpeg on `vp3/vp31.avi` of FATE, 113 frames.
 - `WMV2`: intra pictures of the kind X8 are unsupported, and pictures behind one are damaged until the next intra picture of the usual kind: the public description of the format leaves X8 out and no permissive source has it. Files of the encoder of Microsoft use such pictures often.
 - `WMV2` with quarter samples, a size that is no multiple of 16 and vectors far outside the picture: ffmpeg repeats the edge of the visible picture, we that of the coded one as in the other versions. Nothing shows which is right.

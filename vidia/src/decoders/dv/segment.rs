@@ -107,13 +107,15 @@ struct Bits<'a> {
 }
 
 impl Bits<'_> {
+    const WINDOW: usize = 57;
+
     const fn left(&self) -> usize {
         self.end - self.position
     }
 
-    /// The next 32 bits from the highest one on, with anything in those behind the end.
+    /// The next bits from the highest one on, at least [`Self::WINDOW`], with anything in those behind the end.
     #[inline]
-    fn window(&self) -> u32 {
+    fn window(&self) -> u64 {
         let start = self.position / 8;
         let bytes = self.data.get(start..).and_then(|rest| rest.first_chunk::<8>()).copied();
         let bytes = bytes.unwrap_or_else(|| {
@@ -122,7 +124,7 @@ impl Bits<'_> {
             bytes.iter_mut().zip(rest).for_each(|(to, &from)| *to = from);
             bytes
         });
-        (u64::from_be_bytes(bytes) << (self.position % 8) >> 32) as u32
+        u64::from_be_bytes(bytes) << (self.position % 8)
     }
 }
 
@@ -148,13 +150,13 @@ impl Spare {
 
     fn add(&mut self, mut from: Bits<'_>) {
         while from.left() > 0 {
-            let count = from.left().min(32);
-            let taken = u64::from(from.window() & !(u32::MAX.checked_shr(count as u32).unwrap_or(0)));
+            let count = from.left().min(Bits::WINDOW);
+            let taken = from.window() & !(u64::MAX >> count);
             let place = &mut self.bytes[self.bits / 8..][..8];
             // the bits behind the end may be old ones
             let used = self.bits % 8;
             let old = u64::from(place[0]) << 56 & !(u64::MAX >> used);
-            place.copy_from_slice(&(old | taken << 32 >> used).to_be_bytes());
+            place.copy_from_slice(&(old | taken >> used).to_be_bytes());
             self.bits += count;
             from.position += count;
         }
@@ -191,7 +193,7 @@ pub(crate) struct CodedBlock {
     index: usize,
     state: State,
     /// The beginning of a code that was cut, from the highest bit on, and its length.
-    cut: (u32, usize),
+    cut: (u64, usize),
 }
 
 impl CodedBlock {
@@ -209,7 +211,7 @@ impl CodedBlock {
     /// Reads the mean, the mode and the class.
     fn begin(&mut self, bits: &mut Bits<'_>, number: usize, scan: Option<&'static Scan>) {
         const MEAN_WEIGHT: f32 = 4.0;
-        let head = bits.window() >> (u32::BITS - BLOCK_HEAD);
+        let head = (bits.window() >> (u64::BITS - BLOCK_HEAD)) as u32;
         bits.position += BLOCK_HEAD as usize;
         let mean = (head as i32) << (i32::BITS - BLOCK_HEAD) >> (i32::BITS - BLOCK_HEAD) >> 3;
         let class = (head & 3) as usize;
@@ -229,33 +231,41 @@ impl CodedBlock {
 
     /// Reads up to the end of the block or of the bits.
     fn go_on(&mut self, bits: &mut Bits<'_>, codes: &Codes) {
+        if self.state != State::Open {
+            return;
+        }
         let scan = self.scan.unwrap_or_else(|| Scan::of(self.mode));
-        while self.state == State::Open {
-            let (cut, cut_length) = self.cut;
-            let next = cut | bits.window() >> cut_length;
-            let entry = codes.find((next >> (u32::BITS - LONGEST)) as u16);
+        let (cut, cut_length) = std::mem::take(&mut self.cut);
+        // the first code ends behind what was cut of it, so that part counts only until then
+        let mut window = cut | bits.window() >> cut_length;
+        let mut known = Bits::WINDOW;
+        let mut left = cut_length + bits.left();
+        loop {
+            if known < LONGEST as usize {
+                bits.position = bits.end - left;
+                window = bits.window();
+                known = Bits::WINDOW;
+            }
+            let entry = codes.find((window >> (u64::BITS - LONGEST)) as u16);
             let length = usize::from(entry.length);
-            let available = cut_length + bits.left();
-            if length > available {
-                self.cut = (next & !(u32::MAX >> available), available);
+            if length > left {
+                self.cut = (window & !(u64::MAX >> left), left);
                 bits.position = bits.end;
                 return;
             }
-            bits.position += length - cut_length;
-            self.cut = (0, 0);
+            window <<= length;
+            known -= length;
+            left -= length;
             match entry.meaning {
-                Meaning::End => self.state = State::Ended,
-                Meaning::Invalid => {
-                    self.state = State::Damaged;
-                    bits.position = bits.end;
+                Meaning::End => {
+                    self.state = State::Ended;
+                    bits.position = bits.end - left;
+                    return;
                 }
+                Meaning::Invalid => break,
                 Meaning::Level { run, level } => {
                     self.index += usize::from(run) + 1;
-                    let Some(place) = scan.get(self.index) else {
-                        self.state = State::Damaged;
-                        bits.position = bits.end;
-                        return;
-                    };
+                    let Some(place) = scan.get(self.index) else { break };
                     if level != 0 {
                         self.is_flat = false;
                         self.coefficients[usize::from(place.row)][usize::from(place.column)] =
@@ -264,6 +274,8 @@ impl CodedBlock {
                 }
             }
         }
+        self.state = State::Damaged;
+        bits.position = bits.end;
     }
 
     /// Brings the coefficients into the form of a transform of all lines.

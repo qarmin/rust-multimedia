@@ -79,6 +79,10 @@ impl Picture {
         let stride = self.strides[plane];
         for (line, row) in rows.iter().enumerate() {
             let to = &mut self.planes[plane][(y + line) * stride + x..][..width];
+            if let Some(to) = to.as_mut_array::<SIDE>().filter(|_| first == 0) {
+                *to = row.map(|sample| sample as u8);
+                continue;
+            }
             for (to, &from) in to.iter_mut().zip(&row[first..]) {
                 *to = from as u8;
             }
