@@ -427,6 +427,13 @@ impl<'a> Converter<'a> {
             }
             return Ok(());
         };
+        // GStreamer marks a gap in sound with an empty block, which other containers would show as a broken packet
+        if packet.data.is_empty() {
+            if let (Some((clock, _)), None) = (&mut channel.clock, channel.grain) {
+                clock.forget();
+            }
+            return Ok(());
+        }
         let lead = channel.lead;
         let to_samples = |ticks: i64| converted(ticks, channel.base, rate).saturating_sub(lead);
         let of_samples = |samples: i64| converted(samples, TimeBase::new(1, rate), channel.scale);

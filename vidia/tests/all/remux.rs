@@ -546,6 +546,34 @@ fn dts_goes_into_matroska() {
     }
 }
 
+/// GStreamer writes a block without data where its sound has a gap, a packet of nothing would be damage elsewhere.
+#[test]
+fn gaps_of_matroska_are_no_packets_of_mp4() {
+    const VOID: u8 = 0xEC;
+    let mut data = sample("mkv/audio_opus.mkv");
+    let block = [0xA3, 0xC9, 0x82, 0x00, 0x15, 0x80];
+    let at = data.windows(block.len()).position(|bytes| bytes == block).unwrap();
+    let body = usize::from(block[1] & 0x7F);
+    let left = body - block.len();
+    let header = block.len() - 2;
+    data[at + 1] = 0x80 | header as u8;
+    data[at + block.len()] = VOID;
+    data[at + block.len() + 1] = 0x80 | left as u8;
+    data[at + block.len() + 2..][..left].fill(0);
+
+    let old = sound_packets(&data);
+    let empty = old.iter().position(|(packet, _)| packet.is_empty()).unwrap();
+    let new = sound_packets(&copied(&data, ContainerFormat::Mp4, TrimOptions::default()).unwrap());
+    let expected: Vec<_> = old.iter().filter(|(packet, _)| !packet.is_empty()).collect();
+    assert_eq!(new.len(), expected.len());
+    for ((packet, _), (wanted, _)) in new.iter().zip(expected) {
+        assert_eq!(packet, wanted);
+    }
+    let step = |times: &[(Vec<u8>, Option<f64>)], from: usize, to: usize| times[to].1.unwrap() - times[from].1.unwrap();
+    let (gap, expected) = (step(&new, empty - 1, empty), step(&old, empty - 1, empty + 1));
+    assert!((gap - expected).abs() < TOLERANCE, "{gap} instead of {expected}");
+}
+
 /// Of the first track of sound, also when its codec is not known.
 fn sound_packets(data: &[u8]) -> Vec<(Vec<u8>, Option<f64>)> {
     sound_times(data).swap_remove(0)
