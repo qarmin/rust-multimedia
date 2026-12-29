@@ -340,7 +340,7 @@ impl Clock {
         let mean = usual_step.map(|(_, mean)| mean * f64::from(track.sample_rate) / f64::from(TIME_UNITS));
         Self {
             usual: samples_of(track, usual_step.map_or(0, |(step, _)| step.cast_signed())),
-            of_other_aac: mean.filter(|_| is_other_aac(track)).map(|mean| mean.round() as u64),
+            of_other_aac: mean.filter(|_| is_other_aac(track)).map(|mean| (mean + 0.5) as u64),
             total: 0,
             last: 0,
             told_end: 0,
