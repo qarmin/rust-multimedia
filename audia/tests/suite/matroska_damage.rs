@@ -220,6 +220,23 @@ fn sound_stays_in_its_place_when_the_time_of_a_cluster_is_lost() {
     }
 }
 
+/// Steps between clusters that no number can hold twice.
+#[test]
+fn clusters_far_apart_are_read() {
+    let live = file("flac_live.mka");
+    let block = element(&[0xa3], &[&[0x81, 0, 0, 0x80], &[0; 20]]);
+    let cluster = |time: u64| {
+        element(
+            &[0x1f, 0x43, 0xb6, 0x75],
+            &[&element(&[0xe7], &[&time.to_be_bytes()]), &block],
+        )
+    };
+    let far = [cluster(i64::MAX as u64 - 1), cluster(3), cluster(i64::MAX as u64)].concat();
+    let data = [live, far].concat();
+    let report = check(data.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Damaged);
+}
+
 /// Where bytes are for the first time.
 fn place_of(data: &[u8], wanted: &[u8]) -> usize {
     data.windows(wanted.len()).position(|bytes| bytes == wanted).unwrap()

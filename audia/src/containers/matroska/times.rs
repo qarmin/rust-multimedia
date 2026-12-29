@@ -128,7 +128,7 @@ impl MatroskaDemuxer<'_> {
         let old = i64::try_from(self.walk.cluster_time).unwrap_or(i64::MAX);
         let start = old.saturating_add(first);
         let is_back = start <= told;
-        let is_gap = step > 0 && start.saturating_sub(told) > 2 * step + TOLERANCE;
+        let is_gap = step > 0 && start.saturating_sub(told) > step.saturating_mul(2).saturating_add(TOLERANCE);
         if !(is_back || is_gap) || position < self.walk.compared {
             return Ok(());
         }
@@ -141,7 +141,7 @@ impl MatroskaDemuxer<'_> {
         } else {
             start.abs_diff(told.saturating_add(step)) <= (step / 2 + TOLERANCE).unsigned_abs()
         };
-        if right.abs_diff(old) <= (step + TOLERANCE).unsigned_abs() || !is_believed {
+        if right.abs_diff(old) <= step.saturating_add(TOLERANCE).unsigned_abs() || !is_believed {
             return Ok(());
         }
         let Ok(right) = u64::try_from(right) else {
@@ -196,7 +196,7 @@ impl MatroskaDemuxer<'_> {
                     let next_time = next_time.and_then(|time| i64::try_from(time).ok());
                     return Ok(next_time
                         .filter(|_| packets > 0 && step > 0)
-                        .map(|next| (next.saturating_add(time - step - last), packets)));
+                        .map(|next| (next.saturating_add((time - last).saturating_sub(step)), packets)));
                 }
                 Mark::Packet(time) => {
                     if packets == 0 {
