@@ -100,6 +100,7 @@ mod image_sequences;
 mod info_matches_decode;
 #[cfg(feature = "jpeg2000")]
 mod j2k_colour;
+#[cfg(feature = "jpeg2000")]
 mod j2k_components;
 #[cfg(feature = "jpeg2000")]
 mod j2k_part2;
