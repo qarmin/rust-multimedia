@@ -509,3 +509,27 @@ fn a_pause_of_hours_next_to_pictures_stays_empty() {
     assert!(new[last.start + 7] == 0 && new[last.start + 4] == (HOURS >> 16) as u8);
     assert_eq!(verdict(&new), Verdict::Intact);
 }
+
+#[test]
+fn the_times_tell_how_long_frames_of_other_types_of_aac_are() {
+    const LOW_DELAY: u8 = 23;
+    const SAMPLES: u64 = 512;
+    const RATE: u64 = 44_100;
+    let mut file = lossy("aac.flv");
+    let places = tag_places(&file);
+    let mut count = 0;
+    for place in places {
+        let Some(tag) = file.get_mut(place..).filter(|tag| tag.first() == Some(&SOUND)) else {
+            continue;
+        };
+        if tag[TAG_HEADER_BYTES + 1] == 0 {
+            tag[TAG_HEADER_BYTES + 2] = LOW_DELAY << 3 | tag[TAG_HEADER_BYTES + 2] & 7;
+        } else {
+            set_time(tag, (count * SAMPLES * 1000 / RATE) as u32);
+            count += 1;
+        }
+    }
+    let demuxer = containers::open(&file[..], &Control::default()).unwrap();
+    let samples = demuxer.tracks()[0].samples.unwrap();
+    assert!(samples.abs_diff(count * SAMPLES) < count * SAMPLES / 50, "{samples}");
+}

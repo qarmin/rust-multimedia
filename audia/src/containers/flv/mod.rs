@@ -322,6 +322,8 @@ fn cut(entry: Entry) -> impl Iterator<Item = Entry> {
 struct Clock {
     /// Samples between two packets by the times of the first ones.
     usual: u64,
+    /// Samples in a packet of AAC of a type that is not decoded, whose frames may be shorter.
+    of_other_aac: Option<u64>,
     /// Samples so far.
     total: u64,
     /// Of the last packet.
@@ -335,8 +337,10 @@ impl Clock {
     const TOLERANCE_TICKS: i64 = 2;
 
     fn new(track: &Track, usual_step: Option<(u64, f64)>) -> Self {
+        let mean = usual_step.map(|(_, mean)| mean * f64::from(track.sample_rate) / f64::from(TIME_UNITS));
         Self {
             usual: samples_of(track, usual_step.map_or(0, |(step, _)| step.cast_signed())),
+            of_other_aac: mean.filter(|_| is_other_aac(track)).map(|mean| mean.round() as u64),
             total: 0,
             last: 0,
             told_end: 0,
@@ -376,9 +380,14 @@ impl Clock {
 
     fn samples_in(&self, track: &Track, start: &[u8], bytes: u32) -> u64 {
         match track.codec {
-            // Twice as many samples when high frequencies are added.
-            Codec::Aac if self.usual > AAC_SAMPLES * 3 / 2 => AAC_SAMPLES * 2,
-            Codec::Aac => AAC_SAMPLES,
+            Codec::Aac => self.of_other_aac.unwrap_or(
+                // Twice as many samples when high frequencies are added.
+                if self.usual > AAC_SAMPLES * 3 / 2 {
+                    AAC_SAMPLES * 2
+                } else {
+                    AAC_SAMPLES
+                },
+            ),
             Codec::Mp3 => mpeg_samples(start),
             Codec::Nellymoser => u64::from(bytes) / NELLY_BLOCK_BYTES * NELLY_BLOCK_SAMPLES,
             Codec::Adpcm(AdpcmKind::Flash) => {
@@ -389,6 +398,18 @@ impl Clock {
             _ => self.usual,
         }
     }
+}
+
+#[cfg(feature = "aac")]
+fn is_other_aac(track: &Track) -> bool {
+    track.codec == Codec::Aac
+        && !track.codec_config.is_empty()
+        && crate::codecs::aac::AacConfig::parse(&track.codec_config).is_err()
+}
+
+#[cfg(not(feature = "aac"))]
+const fn is_other_aac(_track: &Track) -> bool {
+    false
 }
 
 /// Samples in so many milliseconds.
