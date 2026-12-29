@@ -701,7 +701,7 @@ fn pnm(bytes: &[u8]) -> Metadata {
     let mut meta = Metadata::default();
     let tokens_needed = match bytes.get(..2) {
         Some(b"P1" | b"P4") => 3,
-        Some(b"P2" | b"P3" | b"P5" | b"P6" | b"PF" | b"Pf") => 4,
+        Some(b"P2" | b"P3" | b"P5" | b"P6" | b"PF" | b"Pf" | b"PH" | b"Ph") => 4,
         _ => usize::MAX,
     };
     let (mut at, mut tokens, mut in_token) = (0, 0, false);

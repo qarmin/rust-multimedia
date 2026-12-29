@@ -316,11 +316,13 @@ fn pnm(bytes: &[u8]) -> Result<()> {
             let channels = if magic == b"P5" { 1 } else { 3 };
             (width * height).saturating_mul(channels * if maxval > 255 { 2 } else { 1 })
         }
-        b"Pf" | b"PF" => {
+        b"Pf" | b"PF" | b"Ph" | b"PH" => {
             let width = u64::from(tokens.number()?);
             let height = u64::from(tokens.number()?);
             tokens.token().ok_or_else(missing)?;
-            (width * height).saturating_mul(if magic == b"Pf" { 4 } else { 12 })
+            let channels = if matches!(magic, b"Pf" | b"Ph") { 1 } else { 3 };
+            let sample_bytes = if matches!(magic, b"Pf" | b"PF") { 4 } else { 2 };
+            (width * height).saturating_mul(channels * sample_bytes)
         }
         b"P7" => {
             let (mut width, mut height, mut depth, mut maxval) = (0, 0, 0, 0);

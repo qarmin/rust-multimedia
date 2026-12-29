@@ -275,3 +275,33 @@ fn cmyk_profile_applies_with_a_fifth_sample() {
     assert_eq!(rgb, wanted);
     assert_eq!([pixels[0][3], pixels[1][3], pixels[2][3]], [255, 40, 0]);
 }
+
+/// The extra samples of `CIELab` are read like those of RGB: one alpha stays, what follows is left out.
+#[test]
+fn lab_keeps_its_alpha() {
+    const LAB: u32 = 8;
+    let plain = [[255, 0, 0], [128, 60, 200]];
+    let decode = |samples: u32, strip: &[u8]| {
+        let mut entries = entries(2, 8, LAB, strip.len(), false);
+        entries[6].2 = samples;
+        if samples > 3 {
+            const UNASSOCIATED: u32 = 2;
+            entries.push((338, 3, UNASSOCIATED));
+        }
+        let file = tiff(&entries, strip, &[]);
+        let image = Decode::new(&file).run().unwrap();
+        let info = imagia::info(&file).unwrap();
+        assert_eq!((info.bits, info.channels), (image.bits(), image.channels()));
+        image
+    };
+    let rgb = decode(3, &plain.concat());
+    assert_eq!(rgb.color(), ColorType::Rgb);
+    let rgb = rgb.as_u8().unwrap();
+    let expected = [&rgb[..3], &[7], &rgb[3..], &[250]].concat();
+    for extra in [&[][..], &[99]] {
+        let strip = [&plain[0][..], &[7], extra, &plain[1], &[250], extra].concat();
+        let image = decode(4 + extra.len() as u32, &strip);
+        assert_eq!(image.color(), ColorType::Rgba);
+        assert_eq!(image.as_u8().unwrap(), expected);
+    }
+}

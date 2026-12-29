@@ -966,7 +966,7 @@ fn finish(
     let (w32, h32) = (w as u32, h as u32);
     let base = match photometric {
         0 | 1 => 1,
-        2 => 3,
+        2 | 8 => 3,
         _ => 0,
     };
     if base > 0 && spp > base + 1 {
@@ -1037,6 +1037,19 @@ fn finish(
                 _ => Err(Error::unsupported(CODEC, format!("{bits}-bit CIELab"))),
             };
         }
+        (8, 4) => {
+            return match buf {
+                Buf::U8(v) if bits == 8 => {
+                    let rgb = lab_to_srgb(&strip_extra(&v, spp, 3));
+                    Image::from_u8(w32, h32, ColorType::Rgba, append_alpha(&rgb, &v, spp))
+                }
+                Buf::U16(v) if bits == 16 => {
+                    let rgb = lab_to_srgb(&strip_extra(&v, spp, 3));
+                    Image::from_u16(w32, h32, 16, ColorType::Rgba, append_alpha(&rgb, &v, spp))
+                }
+                _ => Err(Error::unsupported(CODEC, format!("{bits}-bit CIELab"))),
+            };
+        }
         _ => {
             return Err(Error::unsupported(
                 CODEC,
@@ -1096,12 +1109,12 @@ fn unassociate<T: Copy + Into<u32> + TryFrom<u32>>(samples: &mut [T], spp: usize
     }
 }
 
-/// RGB triplets followed by the sample at index 4 of every `spp`-sample source pixel.
+/// RGB triplets followed by the last sample of every `spp`-sample source pixel.
 fn append_alpha<T: Copy>(rgb: &[T], source: &[T], spp: usize) -> Vec<T> {
     let mut out = Vec::with_capacity(rgb.len() / 3 * 4);
     for (px, src) in rgb.as_chunks::<3>().0.iter().zip(source.chunks_exact(spp)) {
         out.extend_from_slice(px);
-        out.push(src[4]);
+        out.push(src[spp - 1]);
     }
     out
 }

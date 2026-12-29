@@ -390,7 +390,12 @@ pub(crate) fn looks_like_svg(bytes: &[u8]) -> bool {
 fn is_pnm(bytes: &[u8]) -> bool {
     matches!(
         bytes,
-        [b'P', b'1'..=b'7' | b'F' | b'f', b' ' | b'\t' | b'\r' | b'\n' | b'#', ..]
+        [
+            b'P',
+            b'1'..=b'7' | b'F' | b'f' | b'H' | b'h',
+            b' ' | b'\t' | b'\r' | b'\n' | b'#',
+            ..
+        ]
     )
 }
 

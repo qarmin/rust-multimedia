@@ -105,6 +105,9 @@ Goal: a file checker and recovery path for czkawka (PR qarmin/czkawka#2130) that
 - Corpus: float lossy, layered animation with blending, extra channels, CICP.
 
 ### TIFF
+- JPEG strips with two components (gray and alpha, as ImageMagick writes them with `-compress JPEG`): refused, libtiff reads them. The own decoder needs a target like `CmykStored` for two components.
+- CMYK with 4 bits a sample is converted in 4 bits and rounded down (`cmyk_to_rgb` in `colour.rs`), up to 17 of 255 darker than ImageMagick; 8 bits of output would be exact.
+- CIELab with 1 to 7 bits a sample, which only ImageMagick writes, is refused.
 - Zstandard encoder: levels (the matcher is a 24-deep hash chain with one step of lazy matching and a preference for repeat offsets; no faster or stronger settings, no optimal parsing, fixed 128 KB window).
 - Partial decode for the cases not listed under Verify.
 - Corpus: old-style LZW written by libtiff, truncated files.
