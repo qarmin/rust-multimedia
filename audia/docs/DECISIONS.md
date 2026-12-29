@@ -262,7 +262,7 @@
 - ADPCM of QuickTime never settles, because its blocks begin with rounded samples; the whole part counts as `unsettled`.
 - Tags and covers are kept. What names places of the old sound is left out: seek tables, chapters, cue sheets, other tracks.
 - Songs of an album in one file (`songs`, `cut_song`, `audia split`) have all of its sound together: each goes on up to the next one, and what stands in front of the first one belongs to it. Why: the pauses of live albums and hidden songs would get lost otherwise. They keep the tags of the album and get their title, number and number of songs; the title of the file becomes the album when none is known, the artist of a song in a cue sheet replaces that of the file, which becomes the artist of the album when none is known, and the gain of the old file is removed, because it does not fit.
-- Missing sound inside of the part is an error, because most containers cannot tell of a gap; a repair fills it. Damage inside of packets is copied as it is. Why: packets are not decoded, so a cut of an hour takes as long as copying it.
+- Missing sound inside of the part is an error where the container cannot tell of a gap; a repair fills it. In Matroska, FLV and MP4 with packets the gap stays one, in MP4 as the length of the packet in front of it. Damage inside of packets is copied as it is. Why: packets are not decoded, so a cut of an hour takes as long as copying it.
 
 ## Tags
 

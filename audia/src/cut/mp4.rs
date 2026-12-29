@@ -24,6 +24,8 @@ struct Mp4Sink<'w> {
     /// Sound that is one piece: bytes and ticks.
     is_blocks: bool,
     first: Option<(u32, u32)>,
+    /// End of the last packet, in ticks of the old file.
+    end: Option<i64>,
     bytes: u64,
     start: u64,
 }
@@ -37,7 +39,17 @@ impl Sink for Mp4Sink<'_> {
         true
     }
 
+    fn keeps_gaps(&self) -> bool {
+        !self.is_blocks
+    }
+
     fn add(&mut self, piece: Piece<'_>) -> Result<()> {
+        let gap = self.end.map_or(0, |end| piece.time.saturating_sub(end).max(0));
+        self.end = Some(piece.end());
+        // a packet lasts until the next one begins, as in the old file
+        if let Some(last) = self.places.last_mut() {
+            last.duration = last.duration.saturating_add(u32::try_from(gap).unwrap_or(u32::MAX));
+        }
         let duration = u32::try_from(piece.duration).unwrap_or(u32::MAX);
         let data = renumbered(&mut self.numbering, piece.data, piece.offset)?;
         let bytes = data.len() as u32;
@@ -75,6 +87,7 @@ pub(super) fn write(input: Input<'_>, start: u64, mut out: Output<'_>, options: 
         places: Vec::new(),
         is_blocks: matches!(track.codec, Codec::Pcm(_) | Codec::Adpcm(_) | Codec::Gsm(_)),
         first: None,
+        end: None,
         bytes: 0,
     };
     let part = select(&mut demuxer, options, &mut sink)?;

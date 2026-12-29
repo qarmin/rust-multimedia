@@ -4,6 +4,7 @@ use std::io::Cursor;
 
 use audia::{
     check::{CheckOptions, Verdict, check},
+    cut::{CutOptions, cut},
     repair::{Outcome, RepairOptions, repair},
 };
 
@@ -137,5 +138,54 @@ fn edits_that_leave_out_the_sound() {
     let (found, problems) = decoded(new.get_ref());
     assert!(problems.is_empty() && found == sound);
     let report = check(new.get_ref().as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
+}
+
+/// The muxers of GStreamer let the packet in front of a pause of the sound last until its end.
+#[test]
+fn a_pause_that_a_long_packet_tells_stays_in_a_part() {
+    const PACKET: u32 = 1024;
+    const PAUSE: u32 = 48 * PACKET;
+    const PARENTS: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
+    const BEFORE: u32 = 4;
+    const TOLERANCE: u64 = 2 * PACKET as u64;
+    let samples = samples("mp4");
+    let mut data = samples
+        .into_iter()
+        .find(|sample| sample.name == "aac_stereo.m4a")
+        .unwrap()
+        .data;
+    let last = |data: &[u8], name: &[u8; 4]| data.windows(4).rposition(|bytes| bytes == name).unwrap();
+    let number = |data: &[u8], place: usize| u32::from_be_bytes(data[place..place + 4].try_into().unwrap());
+    let edits = last(&data, b"edts");
+    data[edits..edits + 4].copy_from_slice(b"free");
+    let sizes = last(&data, b"stsz");
+    let count = number(&data, sizes + 12);
+    let times = last(&data, b"stts") - 4;
+    let old_length = number(&data, times);
+    let new = numbers(
+        *b"stts",
+        &[0, 3, BEFORE, PACKET, 1, PACKET + PAUSE, count - BEFORE - 1, PACKET],
+    );
+    for parent in PARENTS {
+        let place = last(&data, parent) - 4;
+        let length = number(&data, place) + new.len() as u32 - old_length;
+        data[place..place + 4].copy_from_slice(&length.to_be_bytes());
+    }
+    data.splice(times..times + old_length as usize, new);
+    let report = check(data.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
+
+    let mut part = Cursor::new(Vec::new());
+    let done = cut(data.as_slice(), &mut part, &CutOptions::default()).unwrap();
+    let whole = decoded(&data).0.len() as u64;
+    let (found, problems) = decoded(part.get_ref());
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(
+        (found.len() as u64).abs_diff(whole) <= TOLERANCE,
+        "{done:?}: {} of {whole}",
+        found.len()
+    );
+    let report = check(part.get_ref().as_slice(), &CheckOptions::default()).unwrap();
     assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
 }
