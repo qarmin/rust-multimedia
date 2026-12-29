@@ -10,7 +10,7 @@ Every line is a cargo feature. All of them are on by default, `containers` and `
 
 | container | files | read | write |
 |---|---|---|---|
-| `wav` | RIFF WAVE with PCM, ADPCM, MPEG audio, AC-3, DTS or AAC in ADTS or LATM (the last one in builds with `mpegts`), or with these frames packed for a digital output (IEC 61937), also big endian (RIFX) and long (RF64, BW64); Sony Wave64 | yes | PCM in WAV and RF64 |
+| `wav` | RIFF WAVE with PCM, ADPCM, MPEG audio, AC-3, E-AC-3, DTS or AAC in ADTS or LATM (the last one in builds with `mpegts`), or with these frames packed for a digital output (IEC 61937), also big endian (RIFX) and long (RF64, BW64); Sony Wave64 | yes | PCM in WAV and RF64 |
 | `adx` | CRI ADX (`.adx`), sound of games | yes | no |
 | `aiff` | AIFF and AIFF-C | yes | no |
 | `au` | AU of Sun and NeXT (`.au`, `.snd`) with PCM, A-law, mu-law, G.722 or G.726 | yes | no |
@@ -19,7 +19,7 @@ Every line is a cargo feature. All of them are on by default, `containers` and `
 | `flac` | native FLAC, also pieces of a stream without its start | yes | no |
 | `ogg` | Ogg with Vorbis, FLAC, Opus or Speex (`.spx`), also chained and mixed with video | yes | no |
 | `mp3` | MPEG audio (`.mp3`, `.mp2`, `.mp1`), also cut, joined and in the free format | yes | no |
-| `caf` | Core Audio Format with PCM, ADPCM, ALAC, AAC, AC-3 or MPEG audio | yes | no |
+| `caf` | Core Audio Format with PCM, ADPCM, ALAC, AAC, AC-3, E-AC-3 or MPEG audio | yes | no |
 | `matroska` | Matroska and WebM (`.mka`, `.mkv`, `.webm`) with PCM, ADPCM, ALAC, FLAC, MPEG audio, AAC, AC-3, E-AC-3, TrueHD, MLP, Vorbis, Opus or WavPack, also next to video | yes | no |
 | `aac` | AAC in ADTS (`.aac`), also cut and joined | yes | no |
 | `ac3` | files of nothing but AC-3 or E-AC-3 (`.ac3`, `.eac3`), also cut and with the other order of bytes | yes | no |
