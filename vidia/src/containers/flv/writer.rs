@@ -188,10 +188,13 @@ struct Ends {
     /// End of the last packet, which lasts as long as the one before it.
     last: i64,
     begins: BTreeMap<u32, i64>,
+    /// When the last picture is shown, which is later than it is decoded.
+    last_shown: i64,
 }
 
 impl Ends {
-    fn add(&mut self, track: u32, time: i64) {
+    fn add(&mut self, track: u32, time: i64, shown: i64) {
+        self.last_shown = self.last_shown.max(shown);
         let before = self.begins.insert(track, time);
         self.first = Some(self.first.map_or(time, |first| first.min(time)));
         self.last = self
@@ -202,8 +205,14 @@ impl Ends {
     /// The length that the old file tells, unless its program only expected it.
     fn length(&self, stated: Option<f64>) -> f64 {
         let seconds = |time: i64| time as f64 / MILLISECONDS;
-        let length = seconds(self.last - self.first.unwrap_or(0));
-        let last_begin = self.begins.values().copied().max().unwrap_or(self.last);
+        let length = seconds(self.last.max(self.last_shown) - self.first.unwrap_or(0));
+        let last_begin = self
+            .begins
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(self.last)
+            .max(self.last_shown);
         let latest = seconds(self.last).max(seconds(last_begin) + LONGEST_LAST_FRAME);
         let is_right = |stated: &f64| (length..latest).contains(stated);
         stated.filter(is_right).unwrap_or(length)
@@ -263,7 +272,7 @@ impl<'a> Writer<'a> for FlvWriter<'a> {
                 *field = bytes;
             }
         }
-        self.ends.add(packet.track, time);
+        self.ends.add(packet.track, time, pts);
         self.add_tag(kind, time, &header, packet.data);
         Ok(())
     }
@@ -360,6 +369,17 @@ mod tests {
         assert_eq!(super::super::tracks::metadata(&of_damaged, "duration"), Some(2.5));
         assert_eq!(super::super::tracks::metadata(&of_damaged, "width"), None);
         assert_eq!(changed_script(&script[..20], 2.5), None);
+    }
+
+    #[test]
+    fn a_picture_shown_long_after_its_decoding_counts_for_the_length() {
+        let mut ends = Ends::default();
+        for (time, shown) in [(0, 0), (1, 2000), (2, 6000)] {
+            ends.add(u32::from(VIDEO), time, shown);
+        }
+        assert_eq!(ends.length(None), 6.0);
+        assert_eq!(ends.length(Some(6.5)), 6.5);
+        assert_eq!(ends.length(Some(9.0)), 6.0);
     }
 
     #[test]
