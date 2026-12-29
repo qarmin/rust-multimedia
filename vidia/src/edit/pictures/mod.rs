@@ -30,6 +30,15 @@ pub(crate) enum Start {
     After,
 }
 
+/// Pictures shown before the one that a part starts with, which stay with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Earlier {
+    /// Those that follow it at once although nothing in the stream says that they belong to the group before: everything starts anew with some key pictures of H.264, and yet others are shown first. None of them may be shown before this time.
+    OfGroup(i64),
+    /// All that have their references, for the beginning of a file.
+    Complete,
+}
+
 /// Settings that a decoder starting with a picture would not know, as they are in packets before it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Settings {
@@ -268,7 +277,12 @@ impl Pictures {
         }
         let packets = first..self.end_for(first, end);
         let is_beginning = first == 0 && is_first && start != Start::After;
-        let mut stretch = self.without_leading(packets, shown_from, is_beginning);
+        let kept = match start {
+            _ if is_beginning => Earlier::Complete,
+            Start::Before | Start::Nearest => Earlier::OfGroup(i64::MIN),
+            Start::After => Earlier::OfGroup(wanted),
+        };
+        let mut stretch = self.without_leading(packets, shown_from, kept);
         if self.hides_start {
             stretch.shown.start = stretch.shown.start.max(0);
         }
@@ -347,18 +361,24 @@ impl Pictures {
         by_time
     }
 
-    /// Leaves out what is shown before the first picture. The beginning of a file keeps what has all its references.
-    fn without_leading(&self, packets: Range<usize>, shown_from: i64, is_beginning: bool) -> Stretch {
+    /// Leaves out what is shown before the first picture, unless it stays.
+    fn without_leading(&self, packets: Range<usize>, shown_from: i64, kept: Earlier) -> Stretch {
         let mut skipped = Vec::new();
         let mut shown_from = shown_from;
         let first_shown = shown_from;
         let mut is_start = true;
+        let mut is_earlier = true;
         for (index, picture) in self.list.iter().enumerate().take(packets.end).skip(packets.start + 1) {
             is_start &= picture.is_leading;
+            is_earlier &= picture.pts < first_shown;
             if picture.pts >= first_shown && !is_start {
                 continue;
             }
-            if is_beginning && !picture.needs_past {
+            let stays = match kept {
+                Earlier::OfGroup(least) => is_earlier && !picture.is_leading && picture.pts >= least,
+                Earlier::Complete => true,
+            };
+            if stays && !picture.needs_past {
                 shown_from = shown_from.min(picture.pts);
             } else {
                 skipped.push(index);
@@ -414,5 +434,75 @@ impl Pictures {
     pub(crate) fn whole(&self) -> Range<i64> {
         let start = self.list.iter().map(|picture| picture.pts).min().unwrap_or(0);
         start..self.end_of(0..self.list.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{Track, TrackKind};
+
+    fn picture(pts: i64, entry: Entry, is_leading: bool) -> Picture {
+        Picture {
+            pts,
+            entry,
+            #[cfg(feature = "smart-cut")]
+            is_open_key: false,
+            has_time: true,
+            is_leading,
+            needs_past: is_leading,
+            settings: None,
+            is_placeholder: false,
+            is_repeat: false,
+            packed: None,
+        }
+    }
+
+    /// Two groups whose key pictures are shown behind the two pictures that follow them, which need the group before in an open one.
+    fn groups(is_open: bool) -> Pictures {
+        let order = [2, 0, 1, 5, 3, 4];
+        let list = (0..2).flat_map(|group| {
+            order.iter().enumerate().map(move |(index, place)| {
+                let entry = if index == 0 { Entry::Anywhere } else { Entry::No };
+                picture((group * 6 + place) * 10, entry, is_open && matches!(index, 1 | 2))
+            })
+        });
+        let track = Track {
+            id: 0,
+            kind: TrackKind::Other,
+            byte_count: None,
+            nominal_frame_rate: None,
+            time_base: TimeBase::new(1, 100),
+            duration: None,
+            packet_count: None,
+            codec_config: Vec::new(),
+        };
+        Pictures {
+            list: list.collect(),
+            settings: Vec::new(),
+            restart: Restart::new(&track),
+            base: track.time_base,
+            step: 10,
+            has_decoding_times: false,
+            has_unknown_order: false,
+            hides_start: false,
+            needs_times: false,
+        }
+    }
+    #[test]
+    fn pictures_shown_before_a_key_picture_go_with_the_group_they_need() {
+        let border = 0.8;
+        for (is_open, first_end, second_start) in [(true, 90, 80), (false, 60, 60)] {
+            let pictures = groups(is_open);
+            let continued = pictures.stretch(&(0.0..border), false, Start::After).unwrap();
+            assert_eq!(continued.skipped.is_empty(), !is_open);
+            let first = pictures.stretch(&(0.0..border), true, Start::Before).unwrap();
+            let second = pictures.stretch(&(border..f64::MAX), true, Start::Before).unwrap();
+            assert_eq!(
+                (first.shown.end, second.shown.start),
+                (first_end, second_start),
+                "{is_open}"
+            );
+        }
     }
 }
