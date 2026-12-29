@@ -4,7 +4,7 @@
 //! scans. Chroma is upsampled like libjpeg's "fancy" filter for 2x1 and 2x2 and by replication otherwise.
 //! Progressive and arithmetic streams are decoded too, and the DCT frames of hierarchical files (`hierarchical.rs`).
 
-use super::{arith::Conditioning, enc::NATURAL_ORDER};
+use super::{arith::Conditioning, dec::Damage, enc::NATURAL_ORDER};
 use crate::{ColorType, Error, Image, Limits, Result, prelude::*};
 
 mod scan;
@@ -68,15 +68,21 @@ fn be16(b: &[u8], at: usize) -> Result<usize> {
 }
 
 fn parse(data: &[u8], limits: &Limits) -> Result<(Frame, [[u16; 64]; 4], Option<u8>)> {
-    parse_frame(data, limits, Mode::default())
+    parse_frame(
+        data,
+        limits,
+        Mode {
+            differential: false,
+            damage: Damage::Tolerate,
+        },
+    )
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Mode {
     /// Accept the differential frames of hierarchical files.
     differential: bool,
-    /// Keep what was read before damage.
-    partial: bool,
+    damage: Damage,
 }
 
 fn parse_frame(data: &[u8], limits: &Limits, mode: Mode) -> Result<(Frame, [[u16; 64]; 4], Option<u8>)> {
@@ -242,7 +248,7 @@ fn parse_frame(data: &[u8], limits: &Limits, mode: Mode) -> Result<(Frame, [[u16
                         restart_interval,
                         arithmetic: arithmetic.then_some(conditioning),
                         progressive,
-                        partial: mode.partial,
+                        damage: mode.damage,
                     };
                     let end = decode_scan(f, seg, data, at, &setup)?;
                     at = end.position;
@@ -257,7 +263,7 @@ fn parse_frame(data: &[u8], limits: &Limits, mode: Mode) -> Result<(Frame, [[u16
         }
     };
     if let Err(error) = read_segments()
-        && (!mode.partial || scans == 0)
+        && (!mode.damage.keeps() || scans == 0)
     {
         return Err(error);
     }
@@ -434,26 +440,26 @@ pub(super) fn coefficients(data: &[u8], limits: &Limits) -> Result<super::dec::C
 pub(super) fn coefficients_with_transform(
     data: &[u8],
     limits: &Limits,
-    partial: bool,
+    damage: Damage,
     size: usize,
 ) -> Result<(super::dec::Coefficients, Option<u8>)> {
-    let (f, quant, adobe_transform) = parse_for_pixels(data, limits, partial, size)?;
+    let (f, quant, adobe_transform) = parse_for_pixels(data, limits, damage, size)?;
     to_coefficients(&f, &quant).map(|c| (c, adobe_transform))
 }
 
-/// [`parse`] that keeps the readable part of a damaged stream when `partial`, for a picture at `size`/8.
+/// [`parse`] with a choice what damage does, for a picture at `size`/8.
 fn parse_for_pixels(
     data: &[u8],
     limits: &Limits,
-    partial: bool,
+    damage: Damage,
     size: usize,
 ) -> Result<(Frame, [[u16; 64]; 4], Option<u8>)> {
     let mode = Mode {
         differential: false,
-        partial,
+        damage,
     };
     let parsed = parse_frame(data, limits, mode)?;
-    if partial {
+    if damage.keeps() {
         parsed.0.record_rows(size);
     }
     Ok(parsed)
@@ -510,7 +516,7 @@ pub(super) fn frame_components(
         limits,
         Mode {
             differential: true,
-            partial: false,
+            damage: Damage::Tolerate,
         },
     )?;
     let comps = f
@@ -557,15 +563,15 @@ pub(super) fn hierarchical_image(
 }
 
 /// `size` 1 to 8 decodes at size/8 of the full size with a reduced IDCT (`ceil(side * size / 8)` per side).
-pub(crate) fn decode(data: &[u8], limits: &Limits, size: usize, partial: bool) -> Result<Image> {
+pub(crate) fn decode(data: &[u8], limits: &Limits, size: usize, damage: Damage) -> Result<Image> {
     let size = size.clamp(1, 8);
-    let (f, quant, adobe_transform) = parse_for_pixels(data, limits, partial, size)?;
+    let (f, quant, adobe_transform) = parse_for_pixels(data, limits, damage, size)?;
     assemble(&f, &quant, adobe_transform, size)
 }
 
 /// Width, height and the ink amounts (0 none, 255 full) of a four-component 8-bit stream, interleaved C, M, Y, K.
 pub(crate) fn decode_cmyk(data: &[u8], limits: &Limits) -> Result<(usize, usize, Vec<u8>)> {
-    let (w, h, bits, wide) = decode_cmyk16(data, limits, false)?;
+    let (w, h, bits, wide) = decode_cmyk16(data, limits, Damage::Tolerate)?;
     if bits != 8 {
         return Err(unsupported("8-bit CMYK output of a stream with another precision"));
     }
@@ -575,8 +581,8 @@ pub(crate) fn decode_cmyk(data: &[u8], limits: &Limits) -> Result<(usize, usize,
 /// Width, height, precision (8 or 12) and the ink amounts (0 none, `2^bits - 1` full) of a four-component stream.
 /// Adobe streams store inverted values and YCCK is converted to CMYK first, the same steps `assemble` takes before it
 /// converts to RGB.
-pub(crate) fn decode_cmyk16(data: &[u8], limits: &Limits, partial: bool) -> Result<(usize, usize, u32, Vec<u16>)> {
-    let (f, quant, adobe_transform) = parse_for_pixels(data, limits, partial, FULL_SIZE)?;
+pub(crate) fn decode_cmyk16(data: &[u8], limits: &Limits, damage: Damage) -> Result<(usize, usize, u32, Vec<u16>)> {
+    let (f, quant, adobe_transform) = parse_for_pixels(data, limits, damage, FULL_SIZE)?;
     if f.comps.len() != 4 {
         return Err(unsupported("CMYK output of streams without four components"));
     }

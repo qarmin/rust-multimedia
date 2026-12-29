@@ -65,13 +65,13 @@ pub(crate) fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<(Image, bo
         bytes,
         &options.limits,
         options.scale.numerator() as usize,
-        options.partial,
+        options.damage(),
     )?;
     Ok((image, true))
 }
 
 fn arithmetic(bytes: &[u8], options: &DecodeOptions, target: dec::Target) -> Result<dec::Decoded> {
-    arithmetic_scaled(bytes, options.scale, &options.limits, target, options.partial)
+    arithmetic_scaled(bytes, options.scale, &options.limits, target, options.damage())
 }
 
 fn arithmetic_scaled(
@@ -79,9 +79,9 @@ fn arithmetic_scaled(
     scale: crate::Scale,
     limits: &crate::Limits,
     target: dec::Target,
-    partial: bool,
+    damage: dec::Damage,
 ) -> Result<dec::Decoded> {
-    wide::coefficients_with_transform(bytes, limits, partial, scale.numerator() as usize)
+    wide::coefficients_with_transform(bytes, limits, damage, scale.numerator() as usize)
         .and_then(|(coefficients, adobe)| dec::decode_coefficients(coefficients, adobe, scale, limits, target))
 }
 
@@ -265,7 +265,7 @@ fn own_samples_scaled(
     let huffman = dec::decode_into(bytes, scale, limits, damage, 1, None, target, Vec::new());
     let decoded = match huffman {
         Err(Error::Unsupported { .. }) if is_arithmetic(bytes) => {
-            arithmetic_scaled(bytes, scale, limits, target, partial)
+            arithmetic_scaled(bytes, scale, limits, target, damage)
         }
         other => other,
     }?;
@@ -280,7 +280,7 @@ pub(crate) fn decode_cmyk16(
 ) -> Result<(usize, usize, u32, Vec<u16>)> {
     match own_samples(bytes, limits, partial, dec::Target::Cmyk) {
         Ok((w, h, inks)) => Ok((w, h, 8, inks.into_iter().map(u16::from).collect())),
-        Err(Error::Unsupported { .. }) => wide::decode_cmyk16(bytes, limits, partial),
+        Err(Error::Unsupported { .. }) => wide::decode_cmyk16(bytes, limits, dec::Damage::new(partial, false)),
         Err(e) => Err(e),
     }
 }
