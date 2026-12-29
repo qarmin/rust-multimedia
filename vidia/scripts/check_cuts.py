@@ -136,7 +136,9 @@ def cut(path: Path, old: Content, seconds: float, dice: random.Random, args: arg
     places = sorted(dice.uniform(0, seconds) for _ in range(2 * args.parts))
     pairs = zip(places[::2], places[1::2], strict=True)
     keep = ",".join(f"{start:.3f}-{end:.3f}" for start, end in pairs if end - start > SHORTEST_PART)
-    result = Result(path, notes=keep)
+    result = Result(path, notes=keep or "no part is long enough")
+    if not keep:
+        return result
     with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
         target = Path(directory) / f"cut{args.into or path.suffix}"
         process = run(VIDIA, "trim", path, "--output", target, "--keep", keep, "--start", args.start)
