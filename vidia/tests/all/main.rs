@@ -11,6 +11,7 @@ mod edit;
 mod encode;
 mod index_times;
 mod late_start;
+mod mp4_fragments;
 mod mux_sound;
 mod pictures;
 mod remux;

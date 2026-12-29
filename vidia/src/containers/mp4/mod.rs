@@ -135,11 +135,14 @@ impl<'a> Mp4Demuxer<'a> {
         let mut fragments = Vec::new();
         // Junk behind the last box is common and harmless; samples that are missing are noticed when they are read.
         let mut end = 0;
+        let mut cut_off = None;
         for found in Boxes::new(data, 0).map_while(Result::ok) {
             if !found.kind.iter().all(|byte| byte.is_ascii_graphic() || *byte == b' ') {
                 break;
             }
-            if !found.overruns {
+            if found.overruns {
+                cut_off = Some(found.offset);
+            } else {
                 end = found.payload_offset as usize + found.payload.len();
             }
             match found.kind {
@@ -165,6 +168,20 @@ impl<'a> Mp4Demuxer<'a> {
                 offset: end as u64,
             };
             demuxer.errors.insert(0, error);
+            demuxer.opening_errors += 1;
+        }
+        // a program reserves space for the description and writes an empty one first
+        if let Some(offset) = cut_off
+            && demuxer
+                .tracks
+                .iter()
+                .all(|track| track.info.packet_count.unwrap_or(0) == 0)
+        {
+            let error = Error::Truncated {
+                what: "file without any sample",
+                offset,
+            };
+            demuxer.errors.push(error);
             demuxer.opening_errors += 1;
         }
         Ok(demuxer)

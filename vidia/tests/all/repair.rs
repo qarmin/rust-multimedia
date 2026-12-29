@@ -32,7 +32,7 @@ const SAMPLES: [(&str, u64); 16] = [
 ];
 const HEADER_BYTES: usize = 32;
 
-fn read(name: &str) -> Vec<u8> {
+pub(crate) fn read(name: &str) -> Vec<u8> {
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus").join(name)).unwrap()
 }
 
@@ -52,7 +52,7 @@ fn fix(data: &[u8]) -> Outcome<'_> {
     repair(data, &RepairOptions::default()).unwrap()
 }
 
-fn fixed(data: &[u8]) -> Repaired<'_> {
+pub(crate) fn fixed(data: &[u8]) -> Repaired<'_> {
     match fix(data) {
         Outcome::Repaired(result) => *result,
         other => panic!("{other:?}"),
@@ -65,7 +65,7 @@ fn frames(data: &[u8]) -> Vec<Frame> {
 }
 
 /// The new file is intact and shows nothing that the original did not show.
-fn assert_faithful(name: &str, original: &[u8], result: &Repaired<'_>) {
+pub(crate) fn assert_faithful(name: &str, original: &[u8], result: &Repaired<'_>) {
     let output = result.output.to_bytes();
     assert_eq!(output.len() as u64, result.output.len());
     let report = check(&output, &CheckOptions::default()).unwrap();

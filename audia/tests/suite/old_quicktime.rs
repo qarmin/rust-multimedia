@@ -22,12 +22,12 @@ const FRAME_BYTES: u32 = 418;
 /// Something else between the chunks.
 const PICTURE: [u8; 100] = [0x55; 100];
 
-fn boxed(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+pub(crate) fn boxed(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
     let length = u32::try_from(body.len() + 8).unwrap();
     [&length.to_be_bytes(), &kind, body].concat()
 }
 
-fn numbers(kind: [u8; 4], numbers: &[u32]) -> Vec<u8> {
+pub(crate) fn numbers(kind: [u8; 4], numbers: &[u32]) -> Vec<u8> {
     let body: Vec<_> = numbers.iter().flat_map(|number| number.to_be_bytes()).collect();
     boxed(kind, &body)
 }

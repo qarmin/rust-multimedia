@@ -2,7 +2,7 @@
 
 use super::{
     Sample,
-    boxes::{Boxes, FourCc, Mp4Box, kind},
+    boxes::{Boxes, FourCc, HEADER, Mp4Box, kind},
     movie::{FragmentDefaults, Mp4Track},
 };
 use crate::{
@@ -88,14 +88,38 @@ fn moof_error(moof: &Mp4Box<'_>, what: &'static str) -> Error {
 
 /// Movie fragments anywhere behind `from`, for files whose boxes do not lead to them.
 pub(super) fn find<'a>(data: &'a [u8], from: usize, cancel: &Cancel) -> Vec<Mp4Box<'a>> {
-    occurrences(data, from, &kind::MOOF, cancel)
-        .filter_map(|name| {
-            let start = name.checked_sub(size_of::<FourCc>()).filter(|&start| start >= from)?;
-            let found = Boxes::new(data.get(start..)?, start as u64).next()?.ok()?;
-            found.child(kind::TRAF).filter(|_| !found.overruns)?;
-            Some(found)
-        })
-        .collect()
+    let first = below_movie(data, from);
+    let others = occurrences(data, from, &kind::MOOF, cancel).filter_map(|name| {
+        let start = name.checked_sub(size_of::<FourCc>()).filter(|&start| start >= from)?;
+        let found = Boxes::new(data.get(start..)?, start as u64).next()?.ok()?;
+        found.child(kind::TRAF).filter(|_| !found.overruns)?;
+        Some(found)
+    });
+    first.into_iter().chain(others).collect()
+}
+
+/// The first fragment when the end of a `moov` that got longer, as `mp4mux` of `GStreamer` makes it for AC-3, was written over its
+/// header.
+fn below_movie(data: &[u8], movie_end: usize) -> Option<Mp4Box<'_>> {
+    const NAME: usize = size_of::<FourCc>();
+    /// The header of the fragment, and the size in front of the name of its first box.
+    const MOST_OVERLAP: usize = HEADER + NAME;
+    let from = movie_end.checked_sub(MOST_OVERLAP)?;
+    let near = data.get(from..movie_end + MOST_OVERLAP)?;
+    let name = near.windows(NAME).position(|name| name == kind::MFHD)?;
+    let body = (from + name).checked_sub(NAME)?;
+    let rest = data.get(body..)?;
+    let parts = Boxes::new(rest, 0).map_while(Result::ok);
+    let parts = parts.take_while(|part| [kind::MFHD, kind::TRAF].contains(&part.kind) && !part.overruns);
+    let last = parts.last().filter(|part| part.kind == kind::TRAF)?;
+    let size = last.payload_offset as usize + last.payload.len();
+    Some(Mp4Box {
+        kind: kind::MOOF,
+        offset: body.checked_sub(HEADER)? as u64,
+        payload_offset: body as u64,
+        payload: rest.get(..size)?,
+        overruns: false,
+    })
 }
 
 /// Adds the runs of one fragment to `runs`, which is parallel to `tracks`.
@@ -110,6 +134,7 @@ pub(super) fn parse_moof<'a>(
 ) -> Result<()> {
     sequence.update(moof);
     let mut is_after_gap = false;
+    let mut without_size = None;
     // Without an explicit base the data of a track follows that of the previous one.
     let mut implicit_base = moof.offset;
     for traf in moof.children() {
@@ -157,18 +182,47 @@ pub(super) fn parse_moof<'a>(
         }
         runs.jumps = sequence.jumps;
         let run_base = base;
+        let mut first = None::<Entry>;
         for trun in traf.children() {
             let trun = trun?;
             if trun.kind == kind::TRUN {
+                if let Some(first) = &first
+                    && defaults.complete(&trun, first)
+                {
+                    without_size.get_or_insert(trun.offset);
+                }
                 base = runs.push(&trun, run_base, base, defaults)?;
+                first = first.or_else(|| runs.runs.last()?.entry(0));
             }
         }
         implicit_base = base;
+    }
+    if let Some(offset) = without_size {
+        return Err(Error::Malformed {
+            what: "file: a run of samples without their size",
+            offset,
+        });
     }
     if is_after_gap {
         return Err(moof_error(moof, "file: movie fragments are missing"));
     }
     Ok(())
+}
+
+impl FragmentDefaults {
+    /// `mp4mux` of `GStreamer` leaves out the size and the duration of samples that are like the first one of the fragment, but does not
+    /// tell that these are the usual ones. Returns whether there was no size.
+    fn complete(&mut self, trun: &Mp4Box<'_>, first: &Entry) -> bool {
+        let flags = trun.payload.first_chunk().map_or(0, |&flags| u32::from_be_bytes(flags));
+        if flags & run_flag::DURATION == 0 && self.duration == 0 {
+            self.duration = first.duration;
+        }
+        let is_untold = flags & run_flag::SIZE == 0 && self.size == 0;
+        if is_untold {
+            self.size = first.size;
+        }
+        is_untold && first.size > 0
+    }
 }
 
 fn parse_decode_time(tfdt: &Mp4Box<'_>) -> Result<i64> {

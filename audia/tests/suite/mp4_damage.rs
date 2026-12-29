@@ -226,3 +226,28 @@ fn tracks_that_an_editor_left_empty_are_no_damage() {
         }
     }
 }
+
+/// `mp4mux` of GStreamer makes the description of AC-3 longer after the first fragment stands behind it.
+#[test]
+fn a_description_over_the_header_of_the_first_fragment() {
+    const GROWN: usize = 11;
+    let whole = file("mp4", "aac_fragments.m4a");
+    let place = |name: &[u8]| whole.windows(name.len()).position(|bytes| bytes == name).unwrap() - 4;
+    let (movie, fragment, end) = (place(b"moov"), place(b"moof"), place(b"mfra"));
+    let size = u32::from_be_bytes(whole[movie..movie + 4].try_into().unwrap()) as usize;
+    let mut data = [&whole[..movie + size], &whole[fragment..end]].concat();
+    let (sound, problems) = decoded(&data);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    data[movie..movie + 4].copy_from_slice(&((size + GROWN) as u32).to_be_bytes());
+    let free = [&(GROWN as u32).to_be_bytes()[..], b"free", &[0; 3]].concat();
+    data[movie + size..movie + size + GROWN].copy_from_slice(&free);
+    let report = check(data.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Damaged);
+    assert!(decoded(&data).0 == sound);
+    let mut new = Cursor::new(Vec::new());
+    let report = repair(data.as_slice(), &mut new, &RepairOptions::default()).unwrap();
+    assert_eq!(report.outcome, Outcome::Repaired, "{report:?}");
+    let (found, problems) = decoded(new.get_ref());
+    assert!(problems.is_empty() && found == sound);
+}

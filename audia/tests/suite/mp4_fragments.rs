@@ -1,0 +1,113 @@
+//! Fragments of MP4 as `mp4mux` of GStreamer writes them.
+
+use std::io::Cursor;
+
+use audia::{
+    check::{CheckOptions, Verdict, check},
+    repair::{Outcome, RepairOptions, repair},
+};
+
+use crate::{
+    mpeg_damage::{decoded, file, frames},
+    old_quicktime::{RATE, boxed, entry, numbers},
+};
+
+const FRAME_SAMPLES: u32 = 1152;
+/// Every other frame of the sample is one byte longer.
+const FRAME_BYTES: usize = 418;
+
+fn description(usual_bytes: u32) -> Vec<u8> {
+    let tables = [
+        boxed(
+            *b"stsd",
+            &[&[0, 0, 0, 0, 0, 0, 0, 1][..], &entry(*b".mp3", 2, None)].concat(),
+        ),
+        numbers(*b"stts", &[0, 0]),
+        numbers(*b"stsc", &[0, 0]),
+        numbers(*b"stsz", &[0, 0, 0]),
+        numbers(*b"stco", &[0, 0]),
+    ];
+    let media = [
+        numbers(*b"mdhd", &[0, 0, 0, RATE, 0, 0]),
+        boxed(*b"hdlr", b"\0\0\0\0mhlrsoun\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+        boxed(*b"minf", &boxed(*b"stbl", &tables.concat())),
+    ];
+    let mut header = [0; 21];
+    header[3] = 1;
+    let track = [numbers(*b"tkhd", &header), boxed(*b"mdia", &media.concat())].concat();
+    let usual = numbers(*b"trex", &[0, 1, 1, 0, usual_bytes, 0]);
+    let parts = [boxed(*b"trak", &track), boxed(*b"mvex", &usual)].concat();
+    boxed(*b"moov", &parts)
+}
+
+/// Frames of the same size, each in a run of its own. Only the first run tells the size and the duration, and with `usual_bytes` the
+/// description of the file does so as well.
+fn fragment_of_like_frames(usual_bytes: u32) -> Vec<u8> {
+    const COUNT: usize = 5;
+    /// The runs count from the start of the fragment.
+    const BASE_IS_FRAGMENT: u32 = 0x2_0000;
+    const RUN_WITH_ALL: u32 = 0x301;
+    const RUN_WITH_PLACE: u32 = 1;
+    let whole = file("l3_128k_joint.mp3");
+    let sound: Vec<_> = frames(&whole)
+        .into_iter()
+        .filter(|frame| frame.len() == FRAME_BYTES)
+        .take(COUNT)
+        .flat_map(|frame| whole[frame].to_vec())
+        .collect();
+    assert_eq!(sound.len(), COUNT * FRAME_BYTES);
+    let fragment = |sound_place: usize| {
+        let runs = (0..COUNT).map(|index| {
+            let place = (sound_place + index * FRAME_BYTES) as u32;
+            if index == 0 {
+                numbers(*b"trun", &[RUN_WITH_ALL, 1, place, FRAME_SAMPLES, FRAME_BYTES as u32])
+            } else {
+                numbers(*b"trun", &[RUN_WITH_PLACE, 1, place])
+            }
+        });
+        let parts = [
+            numbers(*b"tfhd", &[BASE_IS_FRAGMENT, 1]),
+            numbers(*b"tfdt", &[0, 0]),
+            runs.collect::<Vec<_>>().concat(),
+        ];
+        let track = boxed(*b"traf", &parts.concat());
+        boxed(*b"moof", &[numbers(*b"mfhd", &[0, 1]), track].concat())
+    };
+    let sound_place = fragment(0).len() + 8;
+    [
+        boxed(*b"ftyp", b"isom\0\0\0\0isom"),
+        description(usual_bytes),
+        fragment(sound_place),
+        boxed(*b"mdat", &sound),
+    ]
+    .concat()
+}
+
+#[test]
+fn sizes_that_only_the_first_run_tells() {
+    let told = fragment_of_like_frames(FRAME_BYTES as u32);
+    let report = check(told.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
+    let untold = fragment_of_like_frames(0);
+    let report = check(untold.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Damaged);
+    let (sound, _) = decoded(&told);
+    assert!(!sound.is_empty() && decoded(&untold).0 == sound);
+
+    let mut new = Cursor::new(Vec::new());
+    let report = repair(untold.as_slice(), &mut new, &RepairOptions::default()).unwrap();
+    assert_eq!(report.outcome, Outcome::Repaired, "{report:?}");
+    let (found, problems) = decoded(new.get_ref());
+    assert!(problems.is_empty() && found == sound);
+}
+
+/// `mp4mux` of GStreamer reserves space for the description, and the disk may be full before anything else is written.
+#[test]
+fn an_empty_description_in_front_of_a_box_that_is_cut_off() {
+    let nothing = [boxed(*b"ftyp", b"isom\0\0\0\0isom"), description(0)].concat();
+    let report = check(nothing.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
+    let cut = [nothing.as_slice(), &66_000_u32.to_be_bytes(), b"free"].concat();
+    let report = check(cut.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Damaged);
+}

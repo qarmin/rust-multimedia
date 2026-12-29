@@ -133,6 +133,16 @@ pub(super) fn top(input: &mut Input<'_>, place: Range<u64>) -> Result<Top> {
             Ok(None) => true,
             Err(()) => false,
         };
+        if !is_sure
+            && top.boxes.last().is_some_and(|last| last.kind == *b"moov")
+            && let Some(fragment) = fragment_below_movie(input, start..place.end)?
+        {
+            top.broken.push(start);
+            has_fragments = true;
+            start = fragment.body.end;
+            top.boxes.push(fragment);
+            continue;
+        }
         if !is_sure {
             let last = top.boxes.last_mut().filter(|last| last.kind == *b"mdat");
             // Of the box with missing bytes, or that of the one that is cut off.
@@ -250,6 +260,46 @@ pub(super) fn search_fragment(input: &mut Input<'_>, place: Range<u64>) -> Resul
     search(input, place, *b"moof", is_fragment)?
         .map(|found| start_of_fragment(input, from, &found))
         .transpose()
+}
+
+/// The first fragment when the end of a `moov` that got longer, as `mp4mux` of GStreamer makes it for AC-3, was written over its header.
+/// `place` begins where the `moov` ends.
+fn fragment_below_movie(input: &mut Input<'_>, place: Range<u64>) -> Result<Option<BoxPlace>> {
+    const FIRST: Kind = *b"mfhd";
+    /// The header of the fragment, and the size in front of the name of its first box.
+    const MOST_OVERLAP: u64 = HEADER_BYTES + 4;
+    let Some(from) = place.start.checked_sub(MOST_OVERLAP) else {
+        return Ok(None);
+    };
+    let data = input.up_to(from, 2 * MOST_OVERLAP as usize)?;
+    let Some(name) = memmem::find(data, &FIRST) else {
+        return Ok(None);
+    };
+    let Some(body) = (from + name as u64).checked_sub(4) else {
+        return Ok(None);
+    };
+    let mut end = body;
+    let mut has_tracks = false;
+    for _ in 0..MAX_CHILDREN {
+        match first(input, end..place.end) {
+            Ok(Some(part)) if part.missing == 0 && [FIRST, *b"traf"].contains(&part.kind) => {
+                has_tracks |= part.kind != FIRST;
+                end = part.body.end;
+            }
+            Err(error) if !error.is_damage() => return Err(error),
+            _ => break,
+        }
+    }
+    Ok(body
+        .checked_sub(HEADER_BYTES)
+        .filter(|_| has_tracks)
+        .map(|start| BoxPlace {
+            kind: *b"moof",
+            start,
+            body: body..end,
+            missing: 0,
+            moved: 0,
+        }))
 }
 
 /// Whether a box begins like the description of a fragment, whatever its name is.

@@ -200,6 +200,14 @@ impl<'a> Mp4Demuxer<'a> {
         for error in fragments::read(&mut input, &movie.body, &fragments, &mut sound)? {
             problems.push(Problem::of_container(&error));
         }
+        // a program reserves space for the description and writes an empty one first
+        if let Some(last) = parts.last().filter(|last| last.missing > 0 && !is_stream)
+            && last.kind != *b"moov"
+            && sound.iter().all(|track| track.table.samples() == 0)
+        {
+            let error = Error::truncated("a recording without any sample is cut off", last.start);
+            problems.push(Problem::of_container(&error));
+        }
         let flow = if is_stream {
             let numbers = sound.iter().map(|track| track.number).collect();
             Flow::new(&mut input, movie, sound_start, numbers)?

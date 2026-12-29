@@ -95,30 +95,34 @@ pub(super) fn read_one(
     defaults: &[Defaults],
     tables: &mut [(u32, &mut SampleTable)],
 ) -> Result<()> {
+    let mut without_size = None;
     for part in boxes::all(input, fragment.body.clone())? {
         if part.kind == *b"traf" {
-            read_track_fragment(input, fragment, &part.body, defaults, tables)?;
+            without_size = without_size.or(read_track_fragment(input, fragment, &part.body, defaults, tables)?);
         }
     }
-    Ok(())
+    without_size.map_or(Ok(()), |run| {
+        Err(Error::damaged("a fragment does not tell the size of its samples", run))
+    })
 }
 
+/// Returns where a run is that does not tell the size of its samples.
 fn read_track_fragment(
     input: &mut Input<'_>,
     fragment: &BoxPlace,
     place: &Range<u64>,
     defaults: &[Defaults],
     tables: &mut [(u32, &mut SampleTable)],
-) -> Result<()> {
+) -> Result<Option<u64>> {
     let parts = boxes::all(input, place.clone())?;
     let Some(header) = parts.iter().find(|part| part.kind == *b"tfhd") else {
-        return Ok(());
+        return Ok(None);
     };
     let mut fields = header.read(input, "the header of a fragment")?;
     let flags = fields.u32()?;
     let number = fields.u32()?;
     let Some((_, table)) = tables.iter_mut().find(|(track, _)| *track == number) else {
-        return Ok(());
+        return Ok(None);
     };
     let mut defaults = defaults
         .iter()
@@ -143,6 +147,11 @@ fn read_track_fragment(
         defaults.bytes = fields.u32()?;
     }
     let mut next = base;
+    // `mp4mux` of `GStreamer` leaves out the duration and size of samples that are like the first one, but does not tell that these are
+    // the usual ones.
+    let mut learned = None::<SampleShape>;
+    let mut without_size = None;
+    let has_usual_size = defaults.bytes > 0;
     for part in &parts {
         match &part.kind {
             b"tfdt" => {
@@ -155,21 +164,44 @@ fn read_track_fragment(
                 };
                 table.go_to_time(i64::try_from(time).unwrap_or(i64::MAX));
             }
-            b"trun" => next = read_run(input, part, (base, next), defaults, table)?,
+            b"trun" => {
+                let run = read_run(input, part, (base, next), defaults, table)?;
+                next = run.end;
+                if learned.is_some() && !(has_usual_size || run.has_sizes) {
+                    without_size.get_or_insert(part.start);
+                }
+                learned = learned.or(run.first);
+                let (duration, bytes) = learned.unwrap_or_default();
+                if defaults.duration == 0 {
+                    defaults.duration = duration;
+                }
+                if defaults.bytes == 0 {
+                    defaults.bytes = bytes;
+                }
+            }
             _ => {}
         }
     }
-    Ok(())
+    Ok(without_size)
 }
 
-/// Returns the end of the samples in the file.
+/// Duration and size.
+type SampleShape = (u32, u32);
+
+struct FoundRun {
+    /// Of the samples in the file.
+    end: u64,
+    first: Option<SampleShape>,
+    has_sizes: bool,
+}
+
 fn read_run(
     input: &mut Input<'_>,
     run: &BoxPlace,
     (base, next): (u64, u64),
     defaults: Defaults,
     table: &mut SampleTable,
-) -> Result<u64> {
+) -> Result<FoundRun> {
     let (size, is_endless) = (input.size(), input.is_endless());
     let cancel = input.control().cancel.clone();
     let mut fields = run.read(input, "the samples of a fragment")?;
@@ -198,6 +230,7 @@ fn read_run(
             "so long fragments of MP4 from a stream whose end is not known",
         ));
     }
+    let mut first = None;
     let samples = (0..u64::from(count).min(most)).map_while(|_| {
         let mut sample = (defaults.duration, defaults.bytes);
         if has_duration {
@@ -211,8 +244,14 @@ fn read_run(
                 fields.u32().ok()?;
             }
         }
+        first.get_or_insert(sample);
         Some(sample)
     });
     let description = table.description_of(defaults.description)?;
-    table.add_fragment((start, description), samples, &cancel)
+    let end = table.add_fragment((start, description), samples, &cancel)?;
+    Ok(FoundRun {
+        end,
+        first,
+        has_sizes: has_bytes,
+    })
 }

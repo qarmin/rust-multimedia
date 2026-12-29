@@ -33,6 +33,7 @@ mod hostile;
 mod lost_start;
 mod matroska_damage;
 mod mp4_damage;
+mod mp4_fragments;
 mod mpeg_damage;
 mod musepack;
 mod ogg_damage;

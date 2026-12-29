@@ -6,6 +6,21 @@ Problems in external projects and their workarounds. Current state only. Nothing
 
 - `Cursor` has no hidden variant, so the pointer of the player stays over the picture in full screen. No workaround. Status: to report.
 
+## Muxers of GStreamer 1.26.11 and 1.28.10 (their files have to be read)
+
+What concerns only sound or tags is in `audia/docs/EXTERNAL_DEPS.md`. `scripts/gstreamer_files.py` makes the files and `scripts/compare_files.py` compares them with ffmpeg.
+
+- Every muxer: a recording whose program ends without the event for the end of the stream keeps what was written into the header at the start. `matroskamux` and `webmmux` then leave the length of the first moment and no index (`Cues`), `avimux` no index and no sizes, `mp4mux` no description at all unless it was told to reserve space for one, `flvmux` a length of 0. Files that were never finished are reported and repaired. Status: pitfall, not a bug.
+- `matroskamux streamable=true`, `webmmux streamable=true`: no length and no index even when the recording ends properly, so these files are reported as never finished as well. Status: pitfall, not a bug.
+- `mp4mux fragment-duration=...` with AC-3 or E-AC-3: the description of the sound (`dac3`, `dec3`) is known only after the first fragment was reserved, and the longer `moov` is written over the first bytes of this fragment. Other programs lose the whole first fragment without a word. Example: `audiotestsrc ! avenc_ac3 ! ac3parse ! mp4mux fragment-duration=500 ! filesink`. Workaround: `below_movie` in `src/containers/mp4/fragments.rs`, the file is damaged and can be repaired. Status: to report.
+- `mp4mux fragment-duration=...`: the last fragment of an interrupted recording may have runs (`trun`) whose samples have no size, neither there nor as a default; it is that of the first sample of the fragment. ffmpeg refuses the whole file. Workaround: `FragmentDefaults::complete` in `src/containers/mp4/fragments.rs`, the file is damaged and can be repaired. Status: to report.
+- `avenc_mpeg2video` and `avenc_mpeg4` with `max-bframes`: the packets get their times in the order of coding, so in every container the pictures that are shown later have earlier times. ffmpeg shows them as they are, vidia puts the times in the order of the pictures. Status: to report.
+- `flvmux`, `eflvmux`: with PCM, A-law or mu-law the length in the notes is that of the largest number (2^64 ns, about 584 years), and with a source that does not begin at 0 the length holds the start as well, 3602.6 s for a file of 2.6 s. The verdict is a wrong length, and a repair writes the right one. Status: to report.
+- `eflvmux` without `flv-track-mode` for several tracks writes H.265 as codec 8 without its settings, which no program can read. It is reported as unsupported. Status: to report.
+- `asfmux`: packets are longer than they say and their padding is not counted. Workaround: `src/containers/asf/packet.rs`. Status: to report.
+- `mxfmux` stops with a failed assertion when the source does not begin at 0. Status: to report.
+- `opusparse` in front of a muxer breaks Opus with more than two channels, no program can decode it; without `opusparse` the file is right. The sound is reported as damaged. Status: to report.
+
 ## Drivers of VA-API (Intel iHD 24 to 26, Mesa 25)
 
 - The driver of Intel gives an image of a surface (`vaDeriveImage`) that lies in memory in tiles and puts it in order with the processor, which is slow. No workaround, the picture is still right. Status: pitfall, not a bug.
