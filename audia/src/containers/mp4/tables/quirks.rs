@@ -39,16 +39,29 @@ impl SampleTable {
         true
     }
 
-    /// Gives the first packet of Opus the length of the others when the table leaves out the `delay` that a decoder drops. Returns whether it does.
+    /// Gives the first packets of Opus the length of the others when the table leaves out the `delay` that a decoder drops. Returns whether it does. More than one is shorter only when the delay is longer than a packet.
     pub(in super::super) fn add_delay(&mut self, delay: i64) -> bool {
-        let [first, second, ..] = self.runs.as_mut_slice() else {
+        const MOST_SHORTER: usize = 2;
+        let is_whole = |count: usize| {
+            let usual = self.runs.get(count)?;
+            let missing: i64 = self
+                .runs
+                .array_windows()
+                .take(count)
+                .map(|[run, next]| {
+                    (next.first - run.first) as i64 * (i64::from(usual.duration) - i64::from(run.duration))
+                })
+                .sum();
+            let are_shorter = self.runs.iter().take(count).all(|run| run.duration < usual.duration);
+            (missing == delay && are_shorter).then_some((count, usual.duration))
+        };
+        let Some((count, duration)) = (1..=MOST_SHORTER).find_map(is_whole).filter(|_| delay > 0) else {
             return false;
         };
-        let is_left_out = i64::from(first.duration) + delay == i64::from(second.duration);
-        if delay <= 0 || second.first != 1 || !is_left_out {
-            return false;
+        self.runs.drain(1..=count);
+        if let Some(first) = self.runs.first_mut() {
+            first.duration = duration;
         }
-        first.duration = second.duration;
         for run in self.runs.iter_mut().skip(1) {
             run.time = run.time.saturating_add(delay);
         }
@@ -110,5 +123,11 @@ mod tests {
         assert_eq!(packets.end(), 3840);
         assert_eq!(packets.next(&mut packets.at(1), 1).unwrap().time, 960);
         assert!(!packets.add_delay(312));
+
+        // packets of 5 ms are shorter than the delay
+        let mut packets = table(5, 100, &[0, 3, 1, 0, 1, 168, 3, 240]);
+        assert!(packets.add_delay(312));
+        assert_eq!(packets.end(), 1200);
+        assert_eq!(packets.next(&mut packets.at(1), 1).unwrap().time, 240);
     }
 }
