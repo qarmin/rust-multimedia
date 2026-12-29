@@ -88,7 +88,7 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - QuickTime with MP3 whose table counts samples: a repair is refused when frames go on in other chunks, and a source that only goes forward is refused; MACE (`MAC3`, `MAC6`) is found but not decoded
 - QuickTime with a packed description (`cmov`): changing tags is refused, and a repair of a file that also lost bytes in front of the description does not find it and guesses
 - MP4 and QuickTime: when the chunks of a track have several descriptions, a repair that needs new tables is refused (damaged packets are still made silent), and so is a cut across a change. `decode` cannot write such sound into one WAV; `--mix mono` puts it into one form, and `--raw` changes its form without a word
-- MP4: times of AAC in groups (960 ticks for some packets, then once 1408 or 1472) are evened out only in the table of `moov` and when the time unit gives a frame a whole number of ticks; in fragments and with other units `cut` still refuses them with "sound is missing here", and a seek into a group puts silence behind it
+- MP4: times of AAC in groups (960 ticks for some packets, then once 1408 or 1472) are evened out only in the table of `moov` and when the time unit gives a frame a whole number of ticks; in fragments and with other units `cut` copies them as packets of uneven length, and a seek into a group puts silence behind it
 - MP4: of an edit list with several pieces that do not go on from each other only the start is respected
 - MP4, verify: files of iTunes, phones and other encoders than ffmpeg
 - tags: longer ones in Wave64 leave no room for later changes; links of a chained Ogg behind the first one, Ogg whose headers are mixed with another stream
