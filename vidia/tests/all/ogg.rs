@@ -4,7 +4,7 @@
 use std::{fs, time::Duration};
 
 use vidia::{
-    Control,
+    Control, Error,
     check::{CheckOptions, Verdict, check},
     edit::{TrimOptions, trim},
 };
@@ -96,4 +96,17 @@ fn a_number_of_a_page_that_is_left_out_is_no_damage() {
     assert_eq!(verdict(&later(&pages)), Verdict::Intact);
     pages.remove(FIRST_LATER);
     assert_eq!(verdict(&pages.concat()), Verdict::Damaged);
+}
+
+/// Pictures of another codec cannot follow in the same track, so nobody may believe that they were checked or copied.
+#[test]
+fn a_chain_with_another_codec_is_not_intact() {
+    let (theora, vp8) = (read("ogg/theora.ogv"), read("ogg/vp8.ogg"));
+    let same = [&vp8[..], &vp8].concat();
+    assert_eq!(verdict(&same), Verdict::Intact);
+    for chain in [[&theora[..], &vp8].concat(), [&vp8[..], &theora].concat()] {
+        assert_eq!(verdict(&chain), Verdict::Unsupported);
+        let copy = trim(&chain, &TrimOptions::keep([Duration::ZERO..Duration::MAX]));
+        assert!(matches!(copy, Err(Error::Unsupported(_))));
+    }
 }

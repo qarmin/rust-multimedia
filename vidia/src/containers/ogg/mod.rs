@@ -58,6 +58,15 @@ struct Logical<'a> {
     is_behind_gap: bool,
 }
 
+/// The name of the codec of a stream that is played.
+fn codec_of(kind: &TrackKind) -> Option<String> {
+    match kind {
+        TrackKind::Video(video) => Some(video.codec.to_string()),
+        TrackKind::Audio { codec, .. } => Some(codec.to_string()),
+        TrackKind::Other => None,
+    }
+}
+
 impl Logical<'_> {
     fn new(start: &Start, track: u32) -> Self {
         Self {
@@ -262,6 +271,12 @@ impl<'a> OggDemuxer<'a> {
                 (known, new) => std::mem::discriminant(known) == std::mem::discriminant(new),
             };
             let Some(place) = free.iter().position(is_same) else {
+                if let Some(codec) = codec_of(&start.header.kind) {
+                    let what = format!(
+                        "a chained Ogg file that goes on with a stream of {codec}, which its start does not have"
+                    );
+                    self.errors.push_back(Error::Unsupported(what));
+                }
                 continue;
             };
             let track = free.remove(place).id;
