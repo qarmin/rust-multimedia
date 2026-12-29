@@ -78,3 +78,19 @@ fn size_of_the_container_counts_when_only_it_fits_the_pictures() {
     }
     assert!(decode(&file).iter().eq(&expected), "the pictures differ");
 }
+
+#[test]
+fn only_zeros_may_follow_the_last_macroblock() {
+    for name in ["mpeg4/simple.avi", "h263/sorenson.flv"] {
+        let file = fs::read(crate::decoders::testing::corpus().join(name)).unwrap();
+        let mut demuxer = containers::open(&file, Limits::default(), &crate::Cancel::default()).unwrap();
+        let track = demuxer.info().tracks[0].clone();
+        let mut decoder = codecs::open(&track, Limits::default(), &crate::Cancel::default()).unwrap();
+        while let Some(mut packet) = demuxer.next_packet().unwrap() {
+            packet.data.to_mut().extend([0; 100]);
+            decoder.send(&packet).unwrap();
+            packet.data.to_mut().push(0x55);
+            assert!(decoder.send(&packet).is_err(), "{name}");
+        }
+    }
+}
