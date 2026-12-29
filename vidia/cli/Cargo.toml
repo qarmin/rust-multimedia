@@ -1,6 +1,7 @@
 [package]
 name = "vidia-cli"
 description = "Command line for vidia: probe, check, repair and compare video files"
+readme = "README.md"
 version = "0.1.0"
 edition.workspace = true
 license = "MIT"
