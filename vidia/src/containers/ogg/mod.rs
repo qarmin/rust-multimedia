@@ -121,6 +121,9 @@ pub struct OggDemuxer<'a> {
     only: Option<u32>,
     /// The last packet is not what was written, or something in front of it is missing.
     is_last_damaged: bool,
+    /// Where the last packet of sound is over, when its page tells it, in ticks of the track.
+    #[cfg(feature = "rewrite")]
+    last_end: Option<i64>,
     /// Headers behind the first pages, for a new file.
     #[cfg(feature = "rewrite")]
     headers: Option<Vec<LateHeader<'a>>>,
@@ -179,6 +182,8 @@ impl<'a> OggDemuxer<'a> {
             has_checksums: false,
             only: None,
             is_last_damaged: false,
+            #[cfg(feature = "rewrite")]
+            last_end: None,
             #[cfg(feature = "rewrite")]
             headers: None,
         };
@@ -440,7 +445,14 @@ impl<'a> OggDemuxer<'a> {
             }
         };
         let (track, new_config) = (stream.track, stream.new_config.take());
+        #[cfg(feature = "rewrite")]
+        let mapping = stream.mapping;
         let place = self.place.streams.iter().find(|stream| stream.serial == page.serial);
+        #[cfg(feature = "rewrite")]
+        {
+            let end = stated.filter(|_| mapping == Mapping::Sound);
+            self.last_end = end.zip(place).map(|(time, stream)| self.track_time(stream, time));
+        }
         let pts = pts.zip(place).map(|(time, stream)| self.track_time(stream, time));
         Ok(Some(Packet {
             track,

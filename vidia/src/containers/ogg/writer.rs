@@ -15,7 +15,7 @@ use crate::{
     containers::{
         Demuxer,
         output::Output,
-        rewrite::{Changes, Choice, Choose, Kept, Rewrite, Sink},
+        rewrite::{Changes, Choice, Choose, Details, Kept, Rewrite, Sink},
     },
     error::{Error, Result},
     media::Packet,
@@ -403,6 +403,13 @@ impl<'a> Rewrite<'a> for OggDemuxer<'a> {
     #[cfg(feature = "repair")]
     fn is_last_damaged(&self) -> bool {
         self.is_last_damaged
+    }
+
+    fn last_details(&self) -> Details {
+        Details {
+            end: self.last_end,
+            extras: Vec::new(),
+        }
     }
 }
 

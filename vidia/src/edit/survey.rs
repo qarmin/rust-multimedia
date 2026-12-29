@@ -384,6 +384,10 @@ impl Times {
         /// Of the only packet of a track.
         const LONE_PACKET: f64 = 0.1;
         interpolate(&mut self.starts, (LONGEST_GUESS / base.seconds(1)) as i64);
+        // a file may play less than what the packets in front of the last one hold
+        if let (Some(Some(start)), Some(end)) = (self.starts.last(), self.ends.last_mut()) {
+            *end = end.filter(|end| end > start);
+        }
         // the last packet has no next one that would tell when it is over
         if let [.., Some(before), Some(last)] = self.starts[..]
             && let Some(end @ None) = self.ends.last_mut()
