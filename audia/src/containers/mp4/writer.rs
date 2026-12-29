@@ -308,6 +308,7 @@ fn sound_media(body: &[u8], sound: &NewSound, cancel: &Cancel) -> Result<Vec<u8>
                 {
                     field.copy_from_slice(new);
                 }
+                describe_single_samples(&mut body, &sound.layout);
                 out.extend(boxed(kind, &[&body]));
                 out.extend(sample_tables(&sound.layout, cancel)?);
             }
@@ -317,6 +318,30 @@ fn sound_media(body: &[u8], sound: &NewSound, cancel: &Cancel) -> Result<Vec<u8>
         }
     }
     Ok(out)
+}
+
+/// `qtmux` of GStreamer tells the samples of a whole buffer as those of a packet, without its bytes, which is senseless when the new tables count single samples.
+fn describe_single_samples(entries: &mut [u8], layout: &Layout) {
+    /// From the start of the only entry, behind the version and the number of entries.
+    const VERSION: usize = 8 + 16;
+    const CHANNELS: usize = VERSION + 8;
+    const SAMPLES_IN_PACKET: usize = CHANNELS + 12;
+    const VERSION_WITH_PACKETS: [u8; 2] = [0, 1];
+    let Layout::Blocks(blocks) = layout else { return };
+    let two_bytes = |place: usize| entries.get(place..)?.first_chunk::<2>().copied();
+    if blocks.samples != 1 || two_bytes(VERSION) != Some(VERSION_WITH_PACKETS) {
+        return;
+    }
+    let channels = two_bytes(CHANNELS).map_or(1, u16::from_be_bytes).max(1);
+    let fields = entries
+        .get_mut(SAMPLES_IN_PACKET..)
+        .and_then(<[u8]>::first_chunk_mut::<12>);
+    if let Some(fields) = fields
+        && fields[4..] == [0; 8]
+    {
+        let one_packet = words([1, blocks.sample_bytes / u32::from(channels), blocks.sample_bytes]);
+        fields.copy_from_slice(&one_packet);
+    }
 }
 
 /// Moves the places of a track that is not sound.

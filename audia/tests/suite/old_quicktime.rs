@@ -148,6 +148,26 @@ fn parts_of_split_frames_are_joined_by_a_cut() {
     assert_eq!(part[part.len() - settled..], whole[whole.len() - settled..]);
 }
 
+/// `qtmux` of GStreamer describes packets by the samples of its buffers and does not tell their bytes.
+#[test]
+fn a_part_of_single_samples_has_no_longer_packets() {
+    const SAMPLES_IN_BUFFER: u32 = 1023;
+    const IN_ENTRY: usize = 40;
+    let sound: Vec<_> = (0..RATE).map(|index| (index % 251) as u8).collect();
+    let movie = movie(*b"alaw", 1, Some([SAMPLES_IN_BUFFER, 0, 0]), &[(&sound, RATE)]);
+    let mut part = Cursor::new(Vec::new());
+    let options = CutOptions {
+        start: Duration::from_millis(200),
+        ..CutOptions::default()
+    };
+    cut(movie.as_slice(), &mut part, &options).unwrap();
+    let part = part.into_inner();
+    let packets = part.windows(4).rposition(|bytes| bytes == b"alaw").unwrap() + IN_ENTRY;
+    let one = [1_u32, 1, 1].map(u32::to_be_bytes);
+    assert_eq!(part[packets - 8..packets + 4], *one.as_flattened());
+    assert_eq!(decoded(&part).0, decoded(&movie).0[RATE as usize / 5..]);
+}
+
 #[test]
 fn damage_in_split_frames_is_told_and_nothing_else_is_overwritten() {
     let (sound, places) = frames_of_mp3();
