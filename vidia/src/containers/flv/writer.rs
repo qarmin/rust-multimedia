@@ -79,16 +79,22 @@ type Pair<'d> = (&'d [u8], &'d [u8]);
 
 /// Names and values up to the mark of the end, and the bytes they take with it.
 fn pairs(data: &[u8], depth: usize) -> Option<(Vec<Pair<'_>>, usize)> {
+    let mut found = Vec::new();
+    let length = read_pairs(data, depth, &mut found)?;
+    Some((found, length))
+}
+
+/// `None` when they are damaged, `found` then holds those in front of that place.
+fn read_pairs<'d>(data: &'d [u8], depth: usize, found: &mut Vec<Pair<'d>>) -> Option<usize> {
     if depth >= DEEPEST {
         return None;
     }
-    let mut found = Vec::new();
     let mut at = 0;
     loop {
         let size = usize::from(u16::from_be_bytes(*data.get(at..)?.first_chunk()?));
         at += 2;
         if size == 0 && data.get(at) == Some(&END) {
-            return Some((found, at + 1));
+            return Some(at + 1);
         }
         let name = data.get(at..at + size)?;
         at += size;
@@ -98,7 +104,7 @@ fn pairs(data: &[u8], depth: usize) -> Option<(Vec<Pair<'_>>, usize)> {
     }
 }
 
-/// The description of the file with a new duration, without what is not true any more; `None` when it cannot be read.
+/// The description of the file with a new duration, without what is not true any more and what cannot be read; `None` when that is all.
 fn changed_script(data: &[u8], duration: f64) -> Option<Vec<u8>> {
     let name = value_length(data, 0)?;
     let (title, rest) = data.split_at_checked(name)?;
@@ -107,7 +113,10 @@ fn changed_script(data: &[u8], duration: f64) -> Option<Vec<u8>> {
         OBJECT => rest.get(1..)?,
         _ => return None,
     };
-    let (found, _) = pairs(list, 0)?;
+    let mut found = Vec::new();
+    if read_pairs(list, 0, &mut found).is_none() && found.is_empty() {
+        return None;
+    }
     let kept: Vec<_> = found.iter().filter(|(name, _)| !OUTDATED.contains(name)).collect();
     let mut script = title.to_vec();
     script.push(LIST);
@@ -194,7 +203,9 @@ impl Ends {
     fn length(&self, stated: Option<f64>) -> f64 {
         let seconds = |time: i64| time as f64 / MILLISECONDS;
         let length = seconds(self.last - self.first.unwrap_or(0));
-        let is_right = |stated: &f64| (length..seconds(self.last) + LONGEST_LAST_FRAME).contains(stated);
+        let last_begin = self.begins.values().copied().max().unwrap_or(self.last);
+        let latest = seconds(self.last).max(seconds(last_begin) + LONGEST_LAST_FRAME);
+        let is_right = |stated: &f64| (length..latest).contains(stated);
         stated.filter(is_right).unwrap_or(length)
     }
 }
@@ -263,7 +274,7 @@ impl<'a> Writer<'a> for FlvWriter<'a> {
         let mut output = self.head;
         match changed_script(self.script, duration) {
             Some(script) => write_tag(&mut output, (SCRIPT, 0), &[], script.into()),
-            None if self.duration.is_none() && !self.script.is_empty() => {
+            None if self.duration.is_none() && stated.is_none() && !self.script.is_empty() => {
                 write_tag(&mut output, (SCRIPT, 0), &[], self.script.into());
             }
             None => {}
@@ -345,7 +356,10 @@ mod tests {
         assert_eq!(super::super::tracks::metadata(&changed, "gstfiller"), None);
         assert_eq!(super::super::tracks::metadata(&changed, "width"), Some(64.0));
         assert_eq!(value_length(&changed[5..], 0), Some(changed.len() - 5));
-        assert_eq!(changed_script(&script[..30], 2.5), None);
+        let of_damaged = changed_script(&script[..60], 2.5).unwrap();
+        assert_eq!(super::super::tracks::metadata(&of_damaged, "duration"), Some(2.5));
+        assert_eq!(super::super::tracks::metadata(&of_damaged, "width"), None);
+        assert_eq!(changed_script(&script[..20], 2.5), None);
     }
 
     #[test]
