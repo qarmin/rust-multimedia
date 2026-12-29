@@ -9,6 +9,7 @@ mod corpus;
 mod crop;
 mod edit;
 mod encode;
+mod encrypted;
 mod index_times;
 mod late_start;
 mod mp4_of_gstreamer;

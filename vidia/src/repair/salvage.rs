@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{Method, RepairOptions, Repaired, finder::find_pictures, judge};
 use crate::{
-    check::{CheckOptions, ProblemKind, Report, sound::Sounds},
+    check::{CheckOptions, ProblemKind, Report, is_wiped, sound::Sounds},
     codecs::Segmenter,
     containers::rewrite::{BoxedRewrite, Changes, Choice, Kept},
     error::{Error, Result},
@@ -104,6 +104,8 @@ pub(super) fn salvage<'a>(
     };
     let mut other_packets = 0;
     let mut sound_lost = 0;
+    // of video that cannot be decoded
+    let mut wiped = 0;
     let choose = &mut |packet: &Packet<'_>| {
         let mut data = None;
         let key = if let Some((_, track)) = judged.iter().find(|(id, _)| *id == packet.track) {
@@ -113,6 +115,12 @@ pub(super) fn salvage<'a>(
         } else if broken.contains(&(packet.track, packet.offset)) || (packet.data.is_empty() && is_sound(packet.track))
         {
             sound_lost += 1;
+            None
+        } else if tracks
+            .iter()
+            .any(|track| track.id == packet.track && is_wiped(track, packet))
+        {
+            wiped += 1;
             None
         } else {
             other_packets += 1;
@@ -145,7 +153,7 @@ pub(super) fn salvage<'a>(
         output,
         method,
         frames_kept: kept,
-        frames_lost: judged.iter().map(|(_, track)| track.lost).sum(),
+        frames_lost: wiped + judged.iter().map(|(_, track)| track.lost).sum::<u64>(),
         other_packets,
         sound_lost: is_sound_known.then_some(sound_lost),
         verified: !has_unknown && judged.iter().all(|(_, track)| track.verified),
