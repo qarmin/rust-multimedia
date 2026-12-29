@@ -119,6 +119,16 @@ impl Sound {
         }
     }
 
+    /// Of the codecs that both forms have, `None` for others of the older one.
+    pub(super) const fn codec(self) -> Option<NewCodec> {
+        match (self.new_codec, self.format) {
+            (Some(codec), _) => Some(codec),
+            (None, Self::AAC) => Some(NewCodec::Aac),
+            (None, Self::MP3 | Self::SLOW_MP3) => Some(NewCodec::Mp3),
+            (None, _) => None,
+        }
+    }
+
     pub(super) fn is_same_codec(self, other: Self) -> bool {
         self.format == other.format && self.new_codec == other.new_codec
     }

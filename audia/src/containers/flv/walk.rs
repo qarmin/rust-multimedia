@@ -267,6 +267,13 @@ impl Walk {
         if read.as_ref().is_some_and(|(_, body)| is_other_track(body)) {
             return Ok(OTHER);
         }
+        // ffmpeg describes the places of the channels in the newer form, also next to AAC in the older one.
+        let is_note = |&(sound, body): &(Sound, Body)| {
+            body.role == Role::Other && self.sound.is_none_or(|known| known.codec() == sound.codec())
+        };
+        if !tag.is_encrypted && read.as_ref().is_some_and(is_note) {
+            return Ok(OTHER);
+        }
         let is_stranger = self
             .sound
             .is_some_and(|known| read.is_none_or(|(sound, _)| !known.is_same_codec(sound)));
