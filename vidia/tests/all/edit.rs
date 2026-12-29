@@ -367,6 +367,44 @@ fn pieces_become_whole_again() {
     assert!(count > 100, "{count}\n{}", refused.join("\n"));
 }
 
+/// Recordings of a screen show some pictures much shorter than most, also the last one in front of a cut.
+#[cfg(feature = "convert")]
+#[test]
+fn short_pictures_in_front_of_a_cut_stay() {
+    const FILE_HEADER: usize = 32;
+    const FRAME_HEADER: usize = 12;
+    const TICKS: u64 = 8;
+    /// Of a frame of VP9, set in all but key pictures.
+    const NOT_KEY: u8 = 4;
+    let mut data = fs::read(corpus().join("vp9/realtime.ivf")).unwrap();
+    let mut place = FILE_HEADER;
+    let mut number = 0;
+    let mut cut = 0;
+    while let Some(&[a, b, c, d]) = data[place..].first_chunk() {
+        let size = u32::from_le_bytes([a, b, c, d]) as usize;
+        let is_key = data[place + FRAME_HEADER] & NOT_KEY == 0;
+        let next = data.get(place + size + 2 * FRAME_HEADER);
+        let next_is_key = next.is_some_and(|first| first & NOT_KEY == 0);
+        let time = number * TICKS + if next_is_key { TICKS - 1 } else { 0 };
+        data[place + 4..place + FRAME_HEADER].copy_from_slice(&time.to_le_bytes());
+        if is_key {
+            cut = time;
+        }
+        number += 1;
+        place += FRAME_HEADER + size;
+    }
+    assert!(cut > 0);
+    // the header of the old file tells a rate, which MP4 has only as a mean
+    let options = TrimOptions {
+        container: Some(vidia::ContainerFormat::Mp4),
+        ..TrimOptions::default()
+    };
+    let data = written(&trim(&data, &options).unwrap());
+    let old = pictures(&data).unwrap();
+    let cut = Duration::from_secs_f64(old[(cut / TICKS) as usize].0);
+    roundtrip(&data, &old, &[cut]).unwrap().unwrap();
+}
+
 #[test]
 fn joined_files_of_ogg_are_a_chain() {
     const FIRST_PAGE: u8 = 2;

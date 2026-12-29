@@ -179,7 +179,17 @@ impl Pictures {
 
     /// The time in ticks, a bit earlier: rounding must not turn the picture that is meant into the one after it.
     fn time_of(&self, seconds: f64) -> i64 {
-        self.ticks(seconds).saturating_sub(self.step / 2)
+        let time = self.ticks(seconds);
+        time.saturating_sub(self.margin_at(time))
+    }
+
+    /// Half of the time for which the picture before the nearest one is shown, as recordings of a screen have pictures of any length.
+    fn margin_at(&self, time: i64) -> i64 {
+        let shown = self.list.iter().map(|picture| picture.pts);
+        let nearest = shown.clone().min_by_key(|pts| pts.abs_diff(time)).unwrap_or(time);
+        let before = shown.filter(|&pts| pts < nearest).max();
+        let length = before.map_or(self.step, |before| nearest.saturating_sub(before));
+        length.min(self.step) / 2
     }
 
     /// When a part starts, not behind the last picture.
@@ -248,7 +258,8 @@ impl Pictures {
             return None;
         }
         let wanted = self.start_of(seconds);
-        let first = self.entry_for(wanted.saturating_add(self.step / 2), least, start)?;
+        let latest = wanted.saturating_add(self.margin_at(self.ticks(seconds.start)));
+        let first = self.entry_for(latest, least, start)?;
         let shown_from = self.list.get(first)?.pts;
         // the shortest part has one picture
         let end = self.time_of(seconds.end).max(wanted.saturating_add(self.step));
