@@ -113,9 +113,16 @@ pub(super) fn read_payloads<'a>(data: &'a [u8], base: u64, payloads: &mut Vec<Pa
         count = payload_flags & COUNT;
         layout.length = Some(payload_flags >> 6);
     }
+    // GStreamer does not count the padding in the length
+    let is_padded_outside = flags & MULTIPLE != 0 && behind == padding;
+    let unused = if is_padded_outside {
+        padding
+    } else {
+        padding.saturating_add(behind)
+    };
     let body = reader
         .remaining()
-        .checked_sub(padding.saturating_add(behind))
+        .checked_sub(unused)
         .ok_or_else(|| reader.malformed())?;
     let base = reader.offset();
     let mut reader = ByteReader::new(reader.bytes(body)?, base, "ASF payload");
@@ -240,5 +247,18 @@ mod tests {
         read_payloads(&data, 0, &mut payloads).unwrap();
         let found: Vec<_> = payloads.iter().map(|payload| (payload.size, payload.data)).collect();
         assert_eq!(found, [(2, &[1, 2][..])]);
+    }
+
+    /// The last packet of a file by asfmux of `GStreamer` 1.28, made smaller.
+    #[test]
+    fn padding_may_lie_behind_the_length_of_a_packet() {
+        const PADDING: usize = 30;
+        let mut data = vec![0x82, 0, 0, 0x51, 0x5D, 0, 0, PADDING as u8, 0, 0, 0, 0, 0, 0, 0, 0x81];
+        data.extend([0x81, 7, 0, 0, 0, 0, 8, 2, 0, 0, 0, 40, 0, 0, 0, 2, 0, 1, 2]);
+        data[5] = data.len() as u8;
+        data.extend([0; PADDING]);
+        let mut payloads = Vec::new();
+        read_payloads(&data, 0, &mut payloads).unwrap();
+        assert_eq!(payloads[0].data, [1, 2]);
     }
 }
