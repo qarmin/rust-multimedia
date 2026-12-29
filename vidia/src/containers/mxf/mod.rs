@@ -19,7 +19,7 @@ use index::Layout;
 use klv::{Kind, Klv, LONGEST_HEAD, SMPTE, is_landmark};
 use metadata::{Partition, Source, read_tracks};
 
-use super::Demuxer;
+use super::{Demuxer, StatedLength};
 use crate::{
     error::{Error, Result},
     format::mxf_start,
@@ -493,6 +493,10 @@ impl<'a> Demuxer<'a> for MxfDemuxer<'a> {
 
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn stated_length(&self) -> StatedLength {
+        self.info.duration.map_or(StatedLength::Missing, StatedLength::Told)
     }
 
     fn structure_errors(&self) -> &[Error] {

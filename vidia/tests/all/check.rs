@@ -8,6 +8,8 @@ use vidia::{
     check::{CheckOptions, Depth, ProblemKind, Report, Verdict, check},
 };
 
+use crate::support::UNFINISHED;
+
 const SAMPLE: &str = "h264/main_cabac_b.mp4";
 
 fn read(name: &str) -> Vec<u8> {
@@ -59,6 +61,11 @@ fn healthy_samples_are_intact_with_any_number_of_threads() {
                 check(&data, &options).unwrap()
             });
             assert_eq!(reports[0], reports[1], "{path:?}");
+            let expected = if path.ends_with(UNFINISHED) {
+                Verdict::Damaged
+            } else {
+                expected
+            };
             assert_eq!(reports[0].verdict, expected, "{path:?}: {:?}", reports[0]);
             checked += 1;
         }

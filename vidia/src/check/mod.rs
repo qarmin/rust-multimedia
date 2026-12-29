@@ -10,6 +10,7 @@
 //! ```
 
 mod decode;
+mod length;
 pub(crate) mod sound;
 
 use std::{
@@ -18,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use self::sound::Sounds;
+use self::{length::Span, sound::Sounds};
 use crate::{
     containers::{self, Demuxer},
     control::{Control, Meter, Stage, Unit},
@@ -69,6 +70,9 @@ pub enum ProblemKind {
     Video,
     /// Coded sound that breaks the rules of its codec.
     Sound,
+    /// The file does not tell how long it is, or tells a wrong length, because its recording was never finished. No picture and no sound is
+    /// missing for that, but players show a wrong length and cannot seek; [`repair`](mod@crate::repair) writes a file with the right one.
+    Length,
 }
 
 impl fmt::Display for ProblemKind {
@@ -78,6 +82,7 @@ impl fmt::Display for ProblemKind {
             Self::MissingData => "missing data",
             Self::Video => "video",
             Self::Sound => "sound",
+            Self::Length => "length",
         })
     }
 }
@@ -193,17 +198,22 @@ impl Findings {
             | Error::TargetTooSmall { .. }
             | Error::Cancelled => return Err(error),
         };
+        let problem = Problem {
+            kind: place.content.unwrap_or(kind),
+            offset: Some(offset),
+            time: place.time.map(as_duration),
+            track: place.track,
+            message: error.to_string(),
+        };
+        self.push(problem, max_problems);
+        Ok(())
+    }
+
+    fn push(&mut self, problem: Problem, max_problems: usize) {
         self.count += 1;
         if self.problems.len() < max_problems {
-            self.problems.push(Problem {
-                kind: place.content.unwrap_or(kind),
-                offset: Some(offset),
-                time: place.time.map(as_duration),
-                track: place.track,
-                message: error.to_string(),
-            });
+            self.problems.push(problem);
         }
-        Ok(())
     }
 
     fn append(&mut self, mut other: Self, max_problems: usize) {
@@ -365,11 +375,21 @@ fn read_all_packets<'a>(
     (report, findings, sounds): (&mut Report, &mut Findings, &mut Sounds),
 ) -> Result<BTreeMap<u32, u64>> {
     let mut counts = BTreeMap::new();
+    let mut span = Span::default();
     loop {
         meter.check()?;
         let packet = match demuxer.next_packet() {
             Ok(Some(packet)) => packet,
-            Ok(None) => return Ok(counts),
+            Ok(None) => {
+                let is_cut = findings
+                    .problems
+                    .iter()
+                    .any(|problem| problem.kind == ProblemKind::MissingData);
+                if let Some(problem) = span.compare(demuxer.stated_length(), is_cut) {
+                    findings.push(problem, options.max_problems);
+                }
+                return Ok(counts);
+            }
             Err(error) => {
                 findings.add(error, Place::default(), options.max_problems)?;
                 if options.stop_early && findings.count > 0 {
@@ -384,6 +404,7 @@ fn read_all_packets<'a>(
         let track = tracks.iter().find(|track| track.id == packet.track);
         if let Some(track) = track {
             sounds.check(&packet, track, options)?;
+            span.add(&packet, track);
         }
         if let Some(track) = track
             && is_wiped(track, &packet)

@@ -225,10 +225,11 @@ impl<'a> Writer<'a> for MkvWriter<'a> {
         let measured = self.last_time as f64;
         let ticks = |seconds: f64| seconds * f64::from(self.base.denominator) / f64::from(self.base.numerator.max(1));
         let stated = self.source.info.duration.map(|duration| duration.as_secs_f64());
-        let stated = self.changes.duration().or(stated).map(ticks);
-        let duration = stated.map_or(measured, |stated| {
-            stated.clamp(measured, measured + ticks(LONGEST_LAST_FRAME))
-        });
+        let longest = measured + ticks(LONGEST_LAST_FRAME);
+        // a longer one is what the program of an unfinished recording expected
+        let stated = stated.map(ticks).filter(|&stated| stated <= longest);
+        let wanted = self.changes.duration().map(ticks).or(stated);
+        let duration = wanted.map_or(measured, |wanted| wanted.clamp(measured, longest));
         let mut head = Vec::new();
         self.source.write_info(&mut head, duration);
         self.source

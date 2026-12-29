@@ -101,6 +101,8 @@ mod telecine;
 )]
 mod units;
 
+use std::time::Duration;
+
 #[cfg(feature = "asf")]
 pub use asf::AsfDemuxer;
 #[cfg(feature = "avi")]
@@ -143,11 +145,28 @@ use crate::{
     media::{MediaInfo, Packet},
 };
 
+/// What the header of a file tells about its length, which players show and use for their seek bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedLength {
+    /// Players find it without the header.
+    Unneeded,
+    /// The header leaves it out or says zero, as programs do that write the length only when a recording is finished.
+    Missing,
+    Told(Duration),
+    /// Nothing shows that the file was finished, so this may be what its program expected.
+    Expected(Duration),
+}
+
 pub trait Demuxer<'a> {
     fn info(&self) -> &MediaInfo;
 
     /// Damage of the container itself found so far that did not stop the demuxer.
     fn structure_errors(&self) -> &[Error];
+
+    /// Unlike [`MediaInfo::duration`] never a guess from the packets.
+    fn stated_length(&self) -> StatedLength {
+        StatedLength::Unneeded
+    }
 
     /// Next packet in file order, `None` at the end. Packets of one track always come in decoding order. After an
     /// error the demuxer may resynchronize and go on, so a checker keeps calling until `None`; every call makes progress.

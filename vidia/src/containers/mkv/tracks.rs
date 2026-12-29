@@ -61,6 +61,8 @@ pub(super) struct MkvTrack<'a> {
 pub(super) struct SegmentInfo {
     pub(super) base: TimeBase,
     pub(super) duration: Option<Duration>,
+    /// Whether there is one at all, be it zero or without sense.
+    pub(super) has_duration: bool,
 }
 
 impl Default for SegmentInfo {
@@ -68,6 +70,7 @@ impl Default for SegmentInfo {
         Self {
             base: TimeBase::new(DEFAULT_TIMESTAMP_SCALE, NANOSECONDS),
             duration: None,
+            has_duration: false,
         }
     }
 }
@@ -79,13 +82,14 @@ impl SegmentInfo {
             .and_then(|scale| u32::try_from(scale.unsigned(data)?).ok())
             .filter(|&scale| scale > 0)
             .unwrap_or(DEFAULT_TIMESTAMP_SCALE);
-        let duration = info
-            .child(data, id::DURATION)
+        let element = info.child(data, id::DURATION);
+        let duration = element
             .and_then(|duration| duration.float(data))
             .and_then(|ticks| Duration::try_from_secs_f64(ticks * f64::from(scale) / f64::from(NANOSECONDS)).ok());
         Self {
             base: TimeBase::new(scale, NANOSECONDS),
             duration: duration.filter(|duration| !duration.is_zero()),
+            has_duration: element.is_some(),
         }
     }
 }

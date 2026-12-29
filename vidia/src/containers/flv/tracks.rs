@@ -106,7 +106,11 @@ impl FlvDemuxer<'_> {
         }
         let stated = metadata(script, "duration").and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
         let length = start.and_then(|start| self.last_time(start));
-        self.info.duration = stated.map(|stated| without_start(stated, start, length)).or(length);
+        self.stated = stated.filter(|stated| !stated.is_zero());
+        self.info.duration = self
+            .stated
+            .map(|stated| without_start(stated, start, length))
+            .or(length);
     }
 
     /// Adds the track that the body belongs to when it is new. The size that the script states holds only until the

@@ -22,6 +22,8 @@ use vidia::{
 };
 
 const MICROSECONDS: f64 = 1e6;
+/// The sample whose program never wrote the length, although all pictures are there.
+pub const UNFINISHED: &str = "mkv/live.mkv";
 
 pub fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")

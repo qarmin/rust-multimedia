@@ -32,7 +32,7 @@ use element::{Children, Element, id, is_top_level, unsigned};
 pub(super) use skeleton::empty_file;
 use tracks::{MkvTrack, SegmentInfo};
 
-use super::Demuxer;
+use super::{Demuxer, StatedLength};
 use crate::{
     error::{Error, Result},
     limits::{Cancel, Limits},
@@ -80,6 +80,7 @@ pub struct MkvDemuxer<'a> {
     info: MediaInfo,
     tracks: Vec<MkvTrack<'a>>,
     segment: Element,
+    segment_info: SegmentInfo,
     errors: Vec<Error>,
     cursor: Cursor,
     /// Index of the only track to read.
@@ -115,6 +116,7 @@ impl<'a> MkvDemuxer<'a> {
             info: MediaInfo::default(),
             tracks: Vec::new(),
             segment,
+            segment_info: SegmentInfo::default(),
             errors: Vec::new(),
             cursor: Cursor::default(),
             selected: None,
@@ -165,6 +167,7 @@ impl<'a> MkvDemuxer<'a> {
                 Err(error) => self.errors.push(error),
             }
         }
+        self.segment_info = segment;
         self.info = MediaInfo {
             duration: segment.duration,
             tracks: self.tracks.iter().map(|track| track.info.clone()).collect(),
@@ -533,6 +536,17 @@ impl<'a> Demuxer<'a> for MkvDemuxer<'a> {
 
     fn structure_errors(&self) -> &[Error] {
         &self.errors
+    }
+
+    fn stated_length(&self) -> StatedLength {
+        // whoever wrote the index at the end has finished the file
+        let has_index = || self.find_top_level(id::CUES).is_some();
+        match self.segment_info.duration {
+            Some(duration) if self.segment.end.is_none() && !has_index() => StatedLength::Expected(duration),
+            Some(duration) => StatedLength::Told(duration),
+            None if !self.segment_info.has_duration && has_index() => StatedLength::Unneeded,
+            None => StatedLength::Missing,
+        }
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet<'a>>> {

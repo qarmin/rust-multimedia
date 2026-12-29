@@ -5,6 +5,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 use super::{
     FILE_HEADER, FlvDemuxer, SIGNATURE,
     tag::{AUDIO_TRACKS, FOURCC_END, SCRIPT, TAG_HEADER, TAIL, TRACK_END, Tag, VIDEO, VIDEO_TRACKS},
+    tracks::metadata,
 };
 use crate::{
     containers::{
@@ -37,7 +38,12 @@ const OUTDATED: [&[u8]; 9] = [
     b"keyframes",
     b"hasKeyframes",
 ];
-const DURATION: &[u8] = b"duration";
+const DURATION_NAME: &str = "duration";
+const MILLISECONDS: f64 = 1000.0;
+/// Longer steps are pauses of the recording.
+const LONGEST_STEP: i64 = 1000;
+/// Seconds that the last picture may stay.
+const LONGEST_LAST_FRAME: f64 = 1.0;
 
 /// Bytes of a value of AMF 0.
 fn value_length(data: &[u8], depth: usize) -> Option<usize> {
@@ -105,7 +111,7 @@ fn changed_script(data: &[u8], duration: f64) -> Option<Vec<u8>> {
     for (name, value) in kept {
         script.extend((name.len() as u16).to_be_bytes());
         script.extend_from_slice(name);
-        if *name == DURATION {
+        if *name == DURATION_NAME.as_bytes() {
             script.push(NUMBER);
             script.extend(duration.to_be_bytes());
         } else {
@@ -162,7 +168,40 @@ fn config_header(frame: &[u8], kind: u8) -> Vec<u8> {
     header
 }
 
+/// When the packets of the new file begin, in milliseconds.
+#[derive(Default)]
+struct Ends {
+    first: Option<i64>,
+    /// End of the last packet, which lasts as long as the one before it.
+    last: i64,
+    begins: BTreeMap<u32, i64>,
+}
+
+impl Ends {
+    fn add(&mut self, track: u32, time: i64) {
+        let before = self.begins.insert(track, time);
+        self.first = Some(self.first.map_or(time, |first| first.min(time)));
+        self.last = self
+            .last
+            .max(time + before.map_or(0, |before| (time - before).clamp(0, LONGEST_STEP)));
+    }
+
+    /// The length that the old file tells, unless its program only expected it.
+    fn length(&self, stated: Option<f64>) -> f64 {
+        let seconds = |time: i64| time as f64 / MILLISECONDS;
+        let length = seconds(self.last - self.first.unwrap_or(0));
+        let is_right = |stated: &f64| (length..seconds(self.last) + LONGEST_LAST_FRAME).contains(stated);
+        stated.filter(is_right).unwrap_or(length)
+    }
+}
+
 struct FlvWriter<'a> {
+    /// Up to the description of the file.
+    head: Output<'a>,
+    script: &'a [u8],
+    /// Of the parts that are kept, when not all is.
+    duration: Option<f64>,
+    ends: Ends,
     output: Output<'a>,
     /// Settings that a track starts with.
     configs: BTreeMap<u32, Vec<u8>>,
@@ -171,14 +210,18 @@ struct FlvWriter<'a> {
 
 impl<'a> FlvWriter<'a> {
     fn add_tag(&mut self, kind: u8, time: i64, header: &[u8], data: Cow<'a, [u8]>) {
-        let size = header.len() + data.len();
-        let [_, s2, s1, s0] = (size as u32).to_be_bytes();
-        let [t3, t2, t1, t0] = i32::try_from(time).unwrap_or(i32::MAX).to_be_bytes();
-        self.output.push(&[kind, s2, s1, s0, t2, t1, t0, t3, 0, 0, 0]);
-        self.output.push(header);
-        self.output.add(data);
-        self.output.push(&((TAG_HEADER + size) as u32).to_be_bytes());
+        write_tag(&mut self.output, (kind, time), header, data);
     }
+}
+
+fn write_tag<'a>(output: &mut Output<'a>, (kind, time): (u8, i64), header: &[u8], data: Cow<'a, [u8]>) {
+    let size = header.len() + data.len();
+    let [_, s2, s1, s0] = (size as u32).to_be_bytes();
+    let [t3, t2, t1, t0] = i32::try_from(time).unwrap_or(i32::MAX).to_be_bytes();
+    output.push(&[kind, s2, s1, s0, t2, t1, t0, t3, 0, 0, 0]);
+    output.push(header);
+    output.add(data);
+    output.push(&((TAG_HEADER + size) as u32).to_be_bytes());
 }
 
 impl<'a> Writer<'a> for FlvWriter<'a> {
@@ -205,19 +248,38 @@ impl<'a> Writer<'a> for FlvWriter<'a> {
                 *field = bytes;
             }
         }
+        self.ends.add(packet.track, time);
         self.add_tag(kind, time, &header, packet.data);
         Ok(())
     }
 
     fn finish(self: Box<Self>) -> Result<Output<'a>> {
-        Ok(self.output)
+        let stated = metadata(self.script, DURATION_NAME);
+        let duration = self.duration.unwrap_or_else(|| self.ends.length(stated));
+        let mut output = self.head;
+        match changed_script(self.script, duration) {
+            Some(script) => write_tag(&mut output, (SCRIPT, 0), &[], script.into()),
+            None if self.duration.is_none() && !self.script.is_empty() => {
+                write_tag(&mut output, (SCRIPT, 0), &[], self.script.into());
+            }
+            None => {}
+        }
+        output.append(self.output);
+        Ok(output)
     }
 }
 
 impl<'a> Rewrite<'a> for FlvDemuxer<'a> {
     fn writer(&self, changes: &Changes) -> Result<BoxedWriter<'a>> {
         let tracks = self.info.tracks.iter().filter(|track| changes.keeps(track.id));
+        let script = Tag::parse(self.data, self.first_tag).filter(|tag| tag.kind == SCRIPT && !tag.is_encrypted);
         let mut writer = FlvWriter {
+            head: Output::new(self.data),
+            script: script
+                .and_then(|tag| self.data.get(tag.body()..tag.end()))
+                .unwrap_or_default(),
+            duration: changes.duration(),
+            ends: Ends::default(),
             output: Output::new(self.data),
             configs: tracks
                 .clone()
@@ -234,15 +296,7 @@ impl<'a> Rewrite<'a> for FlvDemuxer<'a> {
         header.push(flags);
         header.extend((FILE_HEADER as u32).to_be_bytes());
         header.extend([0; TAIL]);
-        writer.output.push(&header);
-        let script = Tag::parse(self.data, self.first_tag).filter(|tag| tag.kind == SCRIPT && !tag.is_encrypted);
-        if let Some(script) = script.and_then(|tag| self.data.get(tag.body()..tag.end())) {
-            match changes.duration().map(|duration| changed_script(script, duration)) {
-                None => writer.add_tag(SCRIPT, 0, &[], Cow::Borrowed(script)),
-                Some(Some(changed)) => writer.add_tag(SCRIPT, 0, &[], Cow::Owned(changed)),
-                Some(None) => {}
-            }
-        }
+        writer.head.push(&header);
         Ok(Box::new(writer))
     }
 

@@ -8,11 +8,12 @@ mod writer;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, VecDeque},
+    time::Duration,
 };
 
 use tag::{Body, Content, SCRIPT, TAG_HEADER, TAIL, Tag};
 
-use super::Demuxer;
+use super::{Demuxer, StatedLength};
 use crate::{
     error::{Error, Result},
     limits::{Cancel, Limits},
@@ -60,6 +61,8 @@ pub struct FlvDemuxer<'a> {
     limits: Limits,
     cancel: Cancel,
     info: MediaInfo,
+    /// Length in the description of the file, `None` when it is zero.
+    stated: Option<Duration>,
     first_tag: usize,
     position: usize,
     clock: Clock,
@@ -83,6 +86,7 @@ impl<'a> FlvDemuxer<'a> {
             limits,
             cancel: cancel.clone(),
             info: MediaInfo::default(),
+            stated: None,
             first_tag,
             position: first_tag,
             clock: Clock::default(),
@@ -239,6 +243,11 @@ impl<'a> Demuxer<'a> for FlvDemuxer<'a> {
 
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    /// Players take a length that is missing or zero from the last tag.
+    fn stated_length(&self) -> StatedLength {
+        self.stated.map_or(StatedLength::Unneeded, StatedLength::Expected)
     }
 
     fn structure_errors(&self) -> &[Error] {

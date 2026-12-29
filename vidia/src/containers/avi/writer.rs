@@ -3,10 +3,11 @@
 use std::borrow::Cow;
 
 use super::{
-    AVIH, AviDemuxer, FLAGS_AT, HAS_INDEX, HDRL, IDX1, INDX, MOVI, STRH, STRL,
+    AVIH, AviDemuxer, FLAGS_AT, HAS_INDEX, HDRL, IDX1, INDX, MOVI, STRF, STRH, STRL,
     chunk::{FourCc, LIST, RIFF},
     lost::silence,
     open_dml::{IndexEntry, Place, index_of_indexes, index_of_list},
+    stream::{LENGTH_AT, RATE_AT, SAMPLE_SIZE_AT, SCALE_AT, START_AT, Stream},
 };
 use crate::{
     containers::{
@@ -35,8 +36,6 @@ const OLD_ENTRY: usize = 16;
 const MAX_LIST: u64 = 1 << 30;
 const FRAMES_AT: usize = 16;
 const STREAMS_AT: usize = 24;
-const START_AT: usize = 28;
-const LENGTH_AT: usize = 32;
 const MAIN_HEADER: usize = 56;
 const MICROSECONDS: f64 = 1e6;
 
@@ -63,6 +62,26 @@ fn write_list(out: &mut Vec<u8>, kind: FourCc, payload: &[u8]) {
 fn set(payload: &mut [u8], at: usize, value: u32) {
     if let Some(field) = payload.get_mut(at..at + 4) {
         field.copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// Tells how fast sound is played whose program had not written it yet.
+fn set_speed(stream: &Stream, new: &NewStream, id: FourCc, payload: &mut [u8]) {
+    const BYTES_PER_SECOND_AT: usize = 8;
+    const BLOCK_AT: usize = 12;
+    let base = stream.track.time_base;
+    if id == STRH {
+        set(payload, SCALE_AT, base.numerator);
+        set(payload, RATE_AT, base.denominator);
+        set(payload, SAMPLE_SIZE_AT, 0);
+    } else if id == STRF {
+        let seconds = base.seconds(new.ticks);
+        if seconds > 0.0 {
+            set(payload, BYTES_PER_SECOND_AT, (new.bytes as f64 / seconds) as u32);
+        }
+        if let Some(block) = payload.get_mut(BLOCK_AT..BLOCK_AT + 2) {
+            block.copy_from_slice(&(base.numerator as u16).to_le_bytes());
+        }
     }
 }
 
@@ -104,13 +123,17 @@ impl AviDemuxer<'_> {
         let mut header = Vec::new();
         write_chunk(&mut header, AVIH, &self.main_header(first_frames, streams));
         let lists = self.header.children(self.data).filter(|chunk| chunk.list == Some(STRL));
-        for (list, new) in lists.zip(streams).filter(|(_, new)| new.number.is_some()) {
+        let lists = lists.zip(&self.streams).zip(streams);
+        for ((list, old), new) in lists.filter(|(_, new)| new.number.is_some()) {
             let mut stream = Vec::new();
             for child in list.children(self.data).filter(|child| child.id != INDX) {
                 let mut payload = child.payload(self.data).to_vec();
                 if child.id == STRH {
                     set(&mut payload, START_AT, new.start as u32);
                     set(&mut payload, LENGTH_AT, new.ticks as u32);
+                }
+                if old.lacks_rate {
+                    set_speed(old, new, child.id, &mut payload);
                 }
                 write_chunk(&mut stream, child.id, &payload);
             }
@@ -149,6 +172,7 @@ struct NewStream {
     number: Option<u8>,
     /// Ticks in the file so far.
     ticks: i64,
+    bytes: u64,
     /// Ticks before the first packet, for sound that begins late.
     start: i64,
     /// When its last packet is over.
@@ -318,6 +342,7 @@ impl<'a> Writer<'a> for AviWriter<'a> {
             sample => data.len() as i64 / i64::from(sample),
         };
         new.ticks += missing + ticks_of(&packet.data) + silent.iter().map(|chunk| ticks_of(chunk)).sum::<i64>();
+        new.bytes += packet.data.len() as u64;
         let [kind, format] = extras
             .first_chunk()
             .copied()
@@ -369,6 +394,7 @@ impl<'a> Rewrite<'a> for AviDemuxer<'a> {
         let streams = (0..self.streams.len() as u32).map(|track| NewStream {
             number: changes.keeps(track).then(|| numbers.next()).flatten(),
             ticks: 0,
+            bytes: 0,
             start: 0,
             end: None,
         });
@@ -450,6 +476,7 @@ mod tests {
                 .map(|_| NewStream {
                     number: numbers.next(),
                     ticks: 0,
+                    bytes: 0,
                     start: 0,
                     end: None,
                 })
