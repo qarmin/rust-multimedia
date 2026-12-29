@@ -134,6 +134,7 @@ impl SoundChecker {
     }
 
     /// Whether a packet passes only when nothing of its last frame is missing.
+    #[cfg(all(feature = "mp4", feature = "repair"))]
     pub(crate) const fn finds_ends(&self) -> bool {
         matches!(self.rules, Rules::Aac(_) | Rules::Ac3 | Rules::Flac | Rules::Mpeg(_))
     }
@@ -194,6 +195,7 @@ impl SoundChecker {
         false
     }
 
+    #[cfg(all(feature = "mp4", feature = "repair"))]
     pub(crate) const fn finds_ends(&self) -> bool {
         false
     }

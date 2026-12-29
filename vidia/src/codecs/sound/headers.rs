@@ -1,5 +1,9 @@
 //! Headers of the frames of coded sound.
 
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 use super::ac3;
 
 /// What the header of a frame tells.
@@ -11,6 +15,10 @@ pub(crate) struct Frame {
 }
 
 /// Enough for the headers of all formats.
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 pub(crate) const LONGEST_HEADER: usize = 7;
 
 /// Bit rates of layer II in kbit/s, for the codes from 1 on.
@@ -57,6 +65,10 @@ pub(crate) fn mpeg_frame(data: &[u8]) -> Option<Frame> {
 }
 
 /// `adts_frame`, ISO/IEC 14496-3 section 1.A.2.2.
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 pub(crate) fn adts_frame(data: &[u8]) -> Option<Frame> {
     const SAMPLES: u32 = 1024;
     const RATES: [u32; 13] = [
@@ -80,6 +92,10 @@ pub(crate) fn adts_frame(data: &[u8]) -> Option<Frame> {
 
 /// `syncframe` of ETSI TS 102 366. One that adds channels to the one before has no time of its own, so such streams are
 /// not taken apart.
+#[cfg(any(
+    feature = "convert",
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+))]
 pub(crate) fn ac3_frame(data: &[u8]) -> Option<Frame> {
     const BLOCK: u32 = 256;
     const BLOCKS: [u32; 4] = [1, 2, 3, 6];
