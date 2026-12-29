@@ -358,6 +358,11 @@ pub(super) fn decode_planes(bytes: &[u8], options: &DecodeOptions, request: Requ
                 }
                 Err(e) => return Err(e),
             };
+            if options.strict
+                && let Some(anomaly) = decoded.anomaly
+            {
+                return Err(corrupt(anomaly));
+            }
             for (c, info) in siz.comps.iter().enumerate() {
                 let rect = (
                     decoded.rect.0.div_ceil(info.dx << reduce),

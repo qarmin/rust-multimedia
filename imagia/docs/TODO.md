@@ -214,7 +214,7 @@ Ports of the central code paths compiled and ran against imagia for all of them;
 - `proc` against imageproc: `_parallel` variants of the functions that have none yet (`grep "pub fn .*_parallel" -r src/proc` lists the existing ones).
 
 ## API
-- `Decode::strict` gaps: the contents of HEIF/AVIF boxes other than `iloc`, `iinf`, `iref`, `pitm` and `ispe`, of JP2 boxes other than `ihdr` and `jp2c` and of JPEG XL boxes; packet data left over or missing in a complete JPEG 2000 tile-part; a JPEG XL file that uses an unsupported frame feature is not checked after it; trailing data of TIFF and checks for the formats not named in the documentation of `strict`; damage inside entropy data (HEVC without a picture hash, the restart interval of lossless or DNL JPEG files, a scan that runs out of data in the lossless and hierarchical JPEG paths).
+- `Decode::strict` gaps: the contents of HEIF/AVIF boxes other than `iloc`, `iinf`, `iref`, `pitm` and `ispe`, of JP2 boxes other than `ihdr` and `jp2c` and of JPEG XL boxes; the length of the data of high-throughput JPEG 2000 code-blocks; a JPEG XL file that uses an unsupported frame feature is not checked after it; trailing data of TIFF and checks for the formats not named in the documentation of `strict`; damage inside entropy data (HEVC without a picture hash, the restart interval of lossless or DNL JPEG files, a scan that runs out of data in the lossless and hierarchical JPEG paths).
 
 ## Metadata
 - HEIF and AVIF: `mini` files and sequences without a still picture (no `meta` box) take no metadata; `embed_metadata` adds none to the `meta` box of a track that has no items of that kind yet, so libavif, which reads those of the track only, does not see it in an animation (`moov` would have to grow).

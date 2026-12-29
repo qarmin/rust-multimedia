@@ -3,7 +3,7 @@
 //! no vertical causal contexts, no segmentation symbols). The passes are written once and run by the encoder, which
 //! supplies the bits to code, and by the decoder, which returns the decoded ones.
 
-use super::mq::{ContextStates, Decoder, Encoder, RUN_CONTEXT, UNIFORM_CONTEXT};
+use super::mq::{ContextStates, Decoder, Encoder, MAX_PADDED_BYTES, MAX_UNUSED_BYTES, RUN_CONTEXT, UNIFORM_CONTEXT};
 use crate::prelude::*;
 
 /// Code-block style bits of the COD marker that change only the context modelling (T.800 table A.19).
@@ -48,6 +48,19 @@ fn is_raw(pass: u32, style: u8) -> bool {
     style & STYLE_BYPASS != 0 && pass >= 10 && (pass - 10) % 3 < 2
 }
 
+/// Magnitude bit planes that fit the samples; lower ones are not decoded.
+pub(super) const MAX_BIT_PLANES: u32 = 31;
+
+pub(super) const SEGMENTATION_SYMBOLS: [u8; 4] = [1, 0, 1, 0];
+
+/// The values of a code-block.
+#[derive(Debug, PartialEq)]
+pub(crate) struct DecodedBlock {
+    pub values: Vec<i32>,
+    /// The data does not end where the coding passes end, which is all that shows damage in arithmetic coded data.
+    pub lost_place: bool,
+}
+
 struct RawBits<'a> {
     data: &'a [u8],
     pos: usize,
@@ -75,6 +88,11 @@ impl<'a> RawBits<'a> {
         self.left -= 1;
         (self.current >> self.left) & 1
     }
+
+    fn is_at_end(&self) -> bool {
+        (self.pos..=self.pos + MAX_UNUSED_BYTES).contains(&self.data.len())
+            || (self.data.len()..=self.data.len() + MAX_PADDED_BYTES).contains(&self.pos)
+    }
 }
 
 /// Subband orientation: selects the significance context table.
@@ -97,6 +115,9 @@ trait BitIo {
     fn raw(&self) -> bool {
         false
     }
+
+    /// Damage that the coder noticed itself.
+    fn note_damage(&mut self) {}
 }
 
 impl BitIo for Encoder {
@@ -363,6 +384,7 @@ impl<'t> Block<'t> {
         for pass in 0..passes {
             if pass == 0 || kind == 0 {
                 if plane == 0 {
+                    io.note_damage();
                     break;
                 }
                 plane -= 1;
@@ -373,8 +395,10 @@ impl<'t> Block<'t> {
                 _ => self.cleanup_pass(io, states, plane),
             }
             if kind == 2 && self.style & STYLE_SEGMENTATION != 0 {
-                for symbol in [1, 0, 1, 0] {
-                    io.code(states, UNIFORM_CONTEXT, symbol);
+                for symbol in SEGMENTATION_SYMBOLS {
+                    if io.code(states, UNIFORM_CONTEXT, symbol) != symbol {
+                        io.note_damage();
+                    }
                 }
             }
             if self.style & STYLE_RESET != 0 {
@@ -448,6 +472,7 @@ struct SegmentedDecoder<'a> {
     raw_pass: bool,
     decoder: Decoder<'a>,
     raw: RawBits<'a>,
+    lost_place: bool,
 }
 
 impl<'a> SegmentedDecoder<'a> {
@@ -461,7 +486,17 @@ impl<'a> SegmentedDecoder<'a> {
             raw_pass: false,
             decoder: Decoder::new(first),
             raw: RawBits::new(first),
+            lost_place: false,
         }
+    }
+
+    fn check_segment_end(&mut self) {
+        let is_at_end = if self.raw_pass {
+            self.raw.is_at_end()
+        } else {
+            self.decoder.is_at_end()
+        };
+        self.lost_place |= !is_at_end;
     }
 }
 
@@ -478,6 +513,7 @@ impl BitIo for SegmentedDecoder<'_> {
         self.pass += 1;
         let (segment, _) = segment_of(self.pass, self.style);
         if segment != self.segment {
+            self.check_segment_end();
             self.segment = segment;
             let data = self.segments.get(segment).copied().unwrap_or(&[]);
             self.decoder = Decoder::new(data);
@@ -488,6 +524,10 @@ impl BitIo for SegmentedDecoder<'_> {
 
     fn raw(&self) -> bool {
         self.raw_pass
+    }
+
+    fn note_damage(&mut self) {
+        self.lost_place = true;
     }
 }
 
@@ -500,7 +540,7 @@ pub(crate) fn decode_block_half(
     style: u8,
     numbps: u32,
     passes: u32,
-) -> Vec<i32> {
+) -> DecodedBlock {
     if style & (STYLE_BYPASS | STYLE_CAUSAL) == 0 {
         return super::t1_fast::decode_block_half(segments, w, h, orientation, style, numbps, passes);
     }
@@ -516,12 +556,16 @@ pub(super) fn decode_block_half_generic(
     style: u8,
     numbps: u32,
     passes: u32,
-) -> Vec<i32> {
+) -> DecodedBlock {
     let mut block = Block::new(w, h, orientation, style, None);
     let mut states = ContextStates::new();
     let mut decoder = SegmentedDecoder::new(segments, style);
-    block.run(&mut decoder, &mut states, numbps.min(31), passes);
-    block.signed_half()
+    block.run(&mut decoder, &mut states, numbps.min(MAX_BIT_PLANES), passes);
+    decoder.check_segment_end();
+    DecodedBlock {
+        values: block.signed_half(),
+        lost_place: decoder.lost_place,
+    }
 }
 
 /// Decodes a `w` x `h` block of `numbps` magnitude bit planes from `passes` coding passes; `segments` holds one
@@ -539,7 +583,7 @@ pub(crate) fn decode_block(
     let mut block = Block::new(w, h, orientation, style, None);
     let mut states = ContextStates::new();
     let mut decoder = SegmentedDecoder::new(segments, style);
-    block.run(&mut decoder, &mut states, numbps.min(31), passes);
+    block.run(&mut decoder, &mut states, numbps.min(MAX_BIT_PLANES), passes);
     block.signed()
 }
 
@@ -871,7 +915,7 @@ mod tests {
             let measured = super::super::t1_fast::encode_block_measured(&coefficients, w, h, Orientation::Hl, false);
             assert_eq!(measured.remaining.len(), measured.passes as usize + 1);
             let distance = |passes: u32, segment: &[u8]| -> i64 {
-                let decoded = decode_block_half(&[segment], w, h, Orientation::Hl, 0, measured.numbps, passes);
+                let decoded = decode_block_half(&[segment], w, h, Orientation::Hl, 0, measured.numbps, passes).values;
                 let quarters: i64 = coefficients
                     .iter()
                     .zip(decoded)
