@@ -21,7 +21,6 @@ use crate::{
 const PROGRAM_END: u8 = 0xB9;
 const PACK: u8 = 0xBA;
 /// Tells the codecs, which only streams with others than those of MPEG need.
-#[cfg(feature = "rewrite")]
 const STREAM_MAP: u8 = 0xBC;
 const FIRST_AUDIO: u8 = 0xC0;
 const LAST_AUDIO: u8 = 0xDF;
@@ -34,6 +33,8 @@ const FILLER: u8 = 0xFF;
 /// Private streams of DVDs that hold sound: AC-3, DTS and PCM.
 const PRIVATE_AUDIO: RangeInclusive<u8> = 0x80..=0xAF;
 const PRIVATE_AC3: RangeInclusive<u8> = 0x80..=0x87;
+/// A stream map is repeated often, in a recording that was cut it is behind the first pictures.
+const MAP_SEARCH: usize = 1 << 20;
 
 #[derive(Debug, Clone)]
 pub(super) struct ProgramLayer<'a> {
@@ -89,8 +90,32 @@ fn sound_kind(payload: &[u8]) -> Kind {
     })
 }
 
-fn video_kind(payload: &[u8]) -> Kind {
-    Kind::Video(codec_of_stream(payload).unwrap_or(VideoCodec::Mpeg2))
+/// The codec that the next stream map names for the video with the code `id`.
+fn mapped_codec(data: &[u8], id: u8, cancel: &Cancel) -> Option<VideoCodec> {
+    let data = data.get(..MAP_SEARCH).unwrap_or(data);
+    occurrences(data, 0, &[0, 0, 1, STREAM_MAP], cancel).find_map(|found| {
+        let size = data.get(found + PREFIX - 2..)?.first_chunk::<2>()?;
+        let packet = data.get(found..found + PREFIX + usize::from(u16::from_be_bytes(*size)))?;
+        (pes::checksum(packet) == 0).then(|| codec_of_map(packet, id)).flatten()
+    })
+}
+
+fn codec_of_map(packet: &[u8], id: u8) -> Option<VideoCodec> {
+    let (packet, _checksum) = packet.split_last_chunk::<4>()?;
+    let (size, rest) = packet.get(PREFIX + 2..)?.split_first_chunk::<2>()?;
+    let mut entries = rest.get(usize::from(u16::from_be_bytes(*size)) + 2..)?;
+    while let [stream_type, stream, high, low, rest @ ..] = entries {
+        if *stream == id {
+            return match stream_type {
+                0x10 => Some(VideoCodec::Mpeg4Part2),
+                0x1B => Some(VideoCodec::H264),
+                0x24 => Some(VideoCodec::Hevc),
+                _ => None,
+            };
+        }
+        entries = rest.get(usize::from(u16::from_be_bytes([*high, *low]))..)?;
+    }
+    None
 }
 
 impl<'a> Layer<'a> for ProgramLayer<'a> {
@@ -165,7 +190,11 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
             };
             let id = match code {
                 FIRST_VIDEO..=LAST_VIDEO => {
-                    self.register(u32::from(code), || video_kind(payload()));
+                    let (data, cancel) = (rest, self.cancel.clone());
+                    self.register(u32::from(code), || {
+                        let codec = codec_of_stream(payload()).or_else(|| mapped_codec(data, code, &cancel));
+                        Kind::Video(codec.unwrap_or(VideoCodec::Mpeg2))
+                    });
                     u32::from(code)
                 }
                 FIRST_AUDIO..=LAST_AUDIO => {
@@ -228,5 +257,29 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
         if !self.data.get(position..).is_some_and(is_packet) {
             self.resync();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAP_OF_MPEG4: [u8; 24] = [
+        0, 0, 1, 0xBC, 0, 0x12, 0xE0, 0xFF, 0, 0, 0, 8, 0x10, 0xE0, 0, 0, 3, 0xC0, 0, 0, 0xF7, 0x34, 0xAB, 0x67,
+    ];
+
+    #[test]
+    fn a_later_stream_map_names_the_codec_of_the_first_pictures() {
+        let slice_of_a_picture = [0, 0, 1, 0xE0, 0, 7, 0x80, 0, 0, 0x11, 0x81, 0x6B, 0xC0];
+        let kind = |data: &[u8]| {
+            let mut layer = ProgramLayer::new(data, &Cancel::default());
+            layer.next().unwrap().unwrap();
+            layer.streams()
+        };
+        let video = |codec| vec![(0xE0, Kind::Video(codec))];
+        let mut data = [&slice_of_a_picture[..], &MAP_OF_MPEG4].concat();
+        assert_eq!(kind(&data), video(VideoCodec::Mpeg4Part2));
+        *data.last_mut().unwrap() ^= 1;
+        assert_eq!(kind(&data), video(VideoCodec::Mpeg2), "the checksum is wrong");
     }
 }
