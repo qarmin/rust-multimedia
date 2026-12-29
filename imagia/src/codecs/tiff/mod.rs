@@ -276,6 +276,16 @@ fn jpeg_chunk(codec: &Codec, ifd: &Ifd, data: &[u8], g: &Geometry, width: usize,
             Err(corrupt("JPEG chunk does not match the tile or strip size"))
         };
     }
+    if g.per_chunk == 2 {
+        // gray and alpha, which no JPEG file has
+        let stored =
+            super::jpeg::components::decode(&joined, super::jpeg::components::YccOutput::Stored, &options.limits)?;
+        return if (stored.width as usize, stored.height as usize, stored.components) == (width, rows, g.per_chunk) {
+            Ok(stored.data)
+        } else {
+            Err(corrupt("JPEG chunk does not match the tile or strip size"))
+        };
+    }
     let (image, _) = super::jpeg::decode(&joined, &options)?;
     if (image.width() as usize, image.height() as usize) != (width, rows) || image.channels() != g.per_chunk {
         return Err(corrupt("JPEG chunk does not match the tile or strip size"));

@@ -73,6 +73,7 @@ fn parse(data: &[u8], limits: &Limits) -> Result<(Frame, [[u16; 64]; 4], Option<
         limits,
         Mode {
             differential: false,
+            two_components: false,
             damage: Damage::Tolerate,
         },
     )
@@ -82,6 +83,8 @@ fn parse(data: &[u8], limits: &Limits) -> Result<(Frame, [[u16; 64]; 4], Option<
 struct Mode {
     /// Accept the differential frames of hierarchical files.
     differential: bool,
+    /// Accept two components, which only make sense to a caller that knows what they are.
+    two_components: bool,
     damage: Damage,
 }
 
@@ -168,7 +171,7 @@ fn parse_frame(data: &[u8], limits: &Limits, mode: Mode) -> Result<(Frame, [[u16
                     if !(8..=12).contains(&precision)
                         || width == 0
                         || height == 0
-                        || !matches!(n, 1 | 3 | 4)
+                        || !(matches!(n, 1 | 3 | 4) || n == 2 && mode.two_components)
                         || seg.len() < 6 + 3 * n
                     {
                         return Err(unsupported(format!("{precision}-bit, {n} components")));
@@ -456,6 +459,7 @@ fn parse_for_pixels(
 ) -> Result<(Frame, [[u16; 64]; 4], Option<u8>)> {
     let mode = Mode {
         differential: false,
+        two_components: false,
         damage,
     };
     let parsed = parse_frame(data, limits, mode)?;
@@ -516,6 +520,7 @@ pub(super) fn frame_components(
         limits,
         Mode {
             differential: true,
+            two_components: false,
             damage: Damage::Tolerate,
         },
     )?;
@@ -625,7 +630,12 @@ pub(crate) fn decode_planes(data: &[u8], limits: &Limits) -> Result<(usize, usiz
 /// Width, height and every component plane upsampled to full size and left as stored (no colour conversion, Adobe
 /// inversion kept), 8-bit streams only.
 pub(crate) fn decode_stored_planes(data: &[u8], limits: &Limits) -> Result<(usize, usize, Vec<Vec<u8>>)> {
-    let (f, quant, _) = parse(data, limits)?;
+    let mode = Mode {
+        differential: false,
+        two_components: true,
+        damage: Damage::Tolerate,
+    };
+    let (f, quant, _) = parse_frame(data, limits, mode)?;
     if f.precision != 8 {
         return Err(unsupported("planes of non 8-bit streams"));
     }
