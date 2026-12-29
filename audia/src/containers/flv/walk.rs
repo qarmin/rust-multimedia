@@ -27,6 +27,8 @@ const SURE_CHANGE: usize = 3;
 const MOST_OTHERS: usize = 16;
 /// Tags that have to follow each other where a file without its start is recognized.
 const SURE_TAGS: usize = 4;
+/// Milliseconds by which no packet is sent before its turn.
+pub(crate) const FAR_AHEAD: i32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -339,7 +341,9 @@ impl Walk {
             };
             let next = packets.peek().and_then(|next| next.time);
             let is_early = last.is_some_and(|last| time < last);
-            let is_late = next.is_some_and(|next| next < time && last.is_none_or(|last| next >= last));
+            let is_late = next.is_some_and(|next| {
+                next < time && last.is_none_or(|last| next >= last) || time.saturating_sub(next) > FAR_AHEAD
+            });
             if is_early || is_late {
                 tag.time = None;
             } else {

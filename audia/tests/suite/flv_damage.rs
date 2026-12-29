@@ -457,3 +457,55 @@ fn places_of_channels_may_stand_beside_aac_of_the_older_form() {
         assert!(repaired.windows(PLACES.len()).any(|bytes| bytes == PLACES));
     }
 }
+
+/// Milliseconds of a tag, whose highest byte stands behind the others.
+fn set_time(tag: &mut [u8], time: u32) {
+    let [high, a, b, c] = time.to_be_bytes();
+    tag[4..8].copy_from_slice(&[a, b, c, high]);
+}
+
+#[test]
+fn a_single_time_of_days_moves_nothing() {
+    let healthy = lossy("mp3.flv");
+    let sounds: Vec<_> = tags(&healthy)
+        .into_iter()
+        .filter(|(kind, _)| *kind == SOUND)
+        .map(|(_, place)| place)
+        .collect();
+    let mut wrong = healthy.clone();
+    let [_, _, _, _, before, days, behind, ..] = &sounds[..] else {
+        panic!("too few packets");
+    };
+    wrong[days.start + 7] ^= 8;
+    set_time(&mut wrong[behind.clone()], 0);
+    assert_eq!(length(&wrong), length(&healthy));
+    wrong[before.start + 12..before.end - SIZE_BYTES].fill(0);
+    let (new, _) = repaired(&wrong);
+    assert_eq!(length(&new), length(&healthy));
+}
+
+/// The pictures would not wait for sound that is left out, and hours of silence are of no use.
+#[test]
+fn a_pause_of_hours_next_to_pictures_stays_empty() {
+    const HOURS: u32 = 7_200_000;
+    let sound = lossy("mp3.flv");
+    let places = tags(&sound);
+    let mut data = sound[..HEADER_BYTES].to_vec();
+    data.extend(tag(PICTURE, 0, b"\x17 a picture"));
+    for (index, (_, place)) in places.iter().enumerate() {
+        let start = data.len();
+        data.extend_from_slice(&sound[place.clone()]);
+        if index >= places.len() / 2 {
+            let old = u32::from_be_bytes([0, data[start + 4], data[start + 5], data[start + 6]]);
+            set_time(&mut data[start..], old + HOURS);
+        }
+    }
+    let lost = tags(&data)[4].1.clone();
+    data[lost.start + 20..lost.end - SIZE_BYTES].fill(0xFF);
+    let (new, kinds) = repaired(&data);
+    assert!(kinds.contains(&ChangeKind::Removed), "{kinds:?}");
+    assert!(new.len() < 2 * data.len(), "{} of {}", new.len(), data.len());
+    let (_, last) = tags(&new).pop().unwrap();
+    assert!(new[last.start + 7] == 0 && new[last.start + 4] == (HOURS >> 16) as u8);
+    assert_eq!(verdict(&new), Verdict::Intact);
+}

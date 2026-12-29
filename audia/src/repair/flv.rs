@@ -13,7 +13,7 @@ use crate::{
     codecs::{self, Decoder},
     containers::{
         Demuxer,
-        flv::{FlvFile, FlvWriter, Tag, TagRole},
+        flv::{FAR_AHEAD, FlvFile, FlvWriter, Tag, TagRole},
     },
     error::{Error, ErrorKind, Result},
     input::Input,
@@ -258,11 +258,13 @@ impl Rebuilder<'_, '_> {
 
     /// The time that the old file tells, as long as it can be right.
     fn time_of(&self, found: &Found) -> i32 {
+        let counted = self.millis(found.time - self.removed);
+        let latest = counted.saturating_add(FAR_AHEAD);
         let told = found
             .tag
             .time
-            .filter(|&time| self.removed == 0 && time >= self.last_time);
-        told.unwrap_or_else(|| self.millis(found.time - self.removed).max(self.last_time))
+            .filter(|&time| self.removed == 0 && time >= self.last_time && time <= latest);
+        told.unwrap_or_else(|| counted.max(self.last_time))
     }
 
     fn write_packet(&mut self, time: i32, packet: &[u8]) -> Result<()> {
@@ -286,6 +288,14 @@ impl Rebuilder<'_, '_> {
         } else {
             self.options.damaged_sound
         };
+        // The tags tell when the sound goes on, so nothing moves.
+        if !self.is_alone && run.duration > self.silence_left {
+            if let Some(filler) = &mut self.filler {
+                filler.forget();
+            }
+            self.changes.push(run.change(ChangeKind::Removed, &self.track));
+            return Ok(());
+        }
         let kind = match run.fate(wanted, self.silence_left) {
             ChangeKind::Removed if !self.is_alone => ChangeKind::Silenced,
             kind => kind,

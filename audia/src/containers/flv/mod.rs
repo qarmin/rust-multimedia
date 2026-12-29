@@ -26,7 +26,7 @@ use self::{
 pub(super) use self::{tag::is_start, walk::find_first_tag};
 #[cfg(feature = "repair")]
 pub(crate) use self::{
-    walk::{Role as TagRole, TagPlace as Tag},
+    walk::{FAR_AHEAD, Role as TagRole, TagPlace as Tag},
     writer::FlvWriter,
 };
 #[cfg(feature = "std")]
