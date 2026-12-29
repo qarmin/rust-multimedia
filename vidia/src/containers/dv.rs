@@ -266,4 +266,15 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn frames_of_two_channels_in_another_container_are_not_taken_for_dv() {
+        let mut second = frame(2);
+        second[1] = 0x0F;
+        let whole = [frame(1), second].concat();
+        let lost_start = [&[0; 5000], &whole[..], &whole, &whole].concat();
+        assert_eq!(ContainerFormat::detect(&lost_start), Some(ContainerFormat::Dv));
+        let with_headers = [&[1; 276][..], &whole, &[1; 29], &whole, &[1; 29], &whole].concat();
+        assert_eq!(ContainerFormat::detect(&with_headers), None);
+    }
 }

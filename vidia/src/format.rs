@@ -191,19 +191,20 @@ pub(crate) fn dv_start(data: &[u8]) -> Option<usize> {
     /// Bytes of a frame: twelve thousand for each of its parts, which are ten or twelve in up to four channels.
     const SIZES: [usize; 6] = [120_000, 144_000, 240_000, 288_000, 480_000, LARGEST];
     const LARGEST: usize = 576_000;
-    /// The bits that are reserved are ones.
+    /// The bits that are reserved are ones, and the others number the channel, which looks like a frame of its own.
     const FIRST_BLOCK: &[u8] = &[0x1F, 7, 0];
     if is_dv_frame(data) {
         return Some(0);
     }
     let searched = data.get(..LARGEST.min(data.len()))?;
+    let begins = |place: &[u8]| place.starts_with(FIRST_BLOCK) && is_dv_frame(place);
     let is_followed = |frame: &[u8]| {
         let mut next = SIZES.iter().map(|&size| frame.get(size..));
-        next.any(|next| next.is_none_or(is_dv_frame))
+        next.any(|next| next.is_none_or(begins))
     };
     memchr::memmem::find_iter(searched, FIRST_BLOCK).find(|&place| {
         let frame = data.get(place..).unwrap_or_default();
-        is_dv_frame(frame) && is_followed(frame)
+        begins(frame) && is_followed(frame)
     })
 }
 
