@@ -232,6 +232,13 @@ impl Element {
         data.get(self.start..end).unwrap_or_default()
     }
 
+    /// A string without the zeros that may stand behind it, as `GStreamer` writes them.
+    pub(super) fn string<'a>(&self, data: &'a [u8]) -> &'a [u8] {
+        let bytes = self.payload(data);
+        let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len());
+        bytes.get(..end).unwrap_or_default()
+    }
+
     pub(super) fn children<'a>(&self, data: &'a [u8]) -> Children<'a> {
         Children {
             data,

@@ -59,7 +59,7 @@ impl MkvDemuxer<'_> {
                 .or_else(|| Pcm::new(bits, is_big_endian, PcmValue::Unsigned))
                 .map(|pcm| SoundSettings::Codec(SoundCodec::Pcm(pcm)))
         };
-        match payload(id::CODEC_ID)? {
+        match entry.child(self.data, id::CODEC_ID)?.string(self.data) {
             b"A_ALAC" => Some(SoundSettings::Codec(SoundCodec::Alac(
                 alac_settings(private()).to_vec(),
             ))),
@@ -79,7 +79,7 @@ impl MkvDemuxer<'_> {
 
     pub(super) fn text_format_of(&self, track: u32) -> Option<TextFormat> {
         let entry = self.entry(track).filter(|_| self.is_readable(track))?;
-        match entry.child(self.data, id::CODEC_ID)?.payload(self.data) {
+        match entry.child(self.data, id::CODEC_ID)?.string(self.data) {
             b"S_TEXT/UTF8" | b"S_TEXT/ASCII" => Some(TextFormat::Plain),
             b"S_TEXT/ASS" | b"S_TEXT/SSA" | b"S_ASS" | b"S_SSA" => Some(TextFormat::SubStation),
             b"S_TEXT/WEBVTT" => Some(TextFormat::WebCue),
@@ -89,9 +89,8 @@ impl MkvDemuxer<'_> {
     }
 
     fn text(&self, parent: &Element, id: u32) -> Option<String> {
-        let bytes = parent.child(self.data, id)?.payload(self.data);
-        let text = String::from_utf8_lossy(bytes);
-        Some(text.trim_end_matches('\0').to_owned())
+        let bytes = parent.child(self.data, id)?.string(self.data);
+        Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
     pub(super) fn label_of(&self, track: u32) -> Label {
@@ -101,7 +100,7 @@ impl MkvDemuxer<'_> {
         let language = entry.child(self.data, id::LANGUAGE);
         Label {
             language: language.map_or(Language::ENGLISH, |code| {
-                Language::new(code.payload(self.data)).unwrap_or_default()
+                Language::new(code.string(self.data)).unwrap_or_default()
             }),
             name: self.text(&entry, id::NAME).unwrap_or_default(),
         }

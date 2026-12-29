@@ -284,7 +284,7 @@ impl MkvDemuxer<'_> {
                 if part.id != id::SIMPLE_TAG {
                     return Some(Vec::new());
                 }
-                let name = part.child(data, id::TAG_NAME).map(|name| name.payload(data));
+                let name = part.child(data, id::TAG_NAME).map(|name| name.string(data));
                 let is_outdated = name.is_some_and(|name| {
                     STATISTICS.iter().any(|known| {
                         // some programs add the language

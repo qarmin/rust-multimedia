@@ -102,7 +102,7 @@ impl<'a> MkvTrack<'a> {
             .ok_or_else(|| missing("Matroska track without a number"))?;
         let codec_id = entry
             .child(data, id::CODEC_ID)
-            .map(|codec| codec.payload(data))
+            .map(|codec| codec.string(data))
             .unwrap_or_default();
         let mut codec_config = entry
             .child(data, id::CODEC_PRIVATE)
@@ -357,6 +357,7 @@ impl<'a> Packing<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::containers::mkv::writer::{write_element, write_unsigned};
 
     #[test]
     fn video_for_windows_names_the_codec_in_its_header() {
@@ -367,6 +368,27 @@ mod tests {
             video_codec(b"V_MS/VFW/FOURCC", &header),
             (VideoCodec::Mpeg4Part2, &[1, 2][..])
         );
+    }
+
+    #[test]
+    fn zeros_behind_the_name_of_a_codec_do_not_count() {
+        let mut entry = Vec::new();
+        write_unsigned(&mut entry, id::TRACK_NUMBER, 1);
+        write_unsigned(&mut entry, id::TRACK_TYPE, TYPE_VIDEO);
+        write_element(&mut entry, id::CODEC_ID, b"V_VP8\0");
+        let mut file = Vec::new();
+        write_element(&mut file, id::TRACK_ENTRY, &entry);
+        let entry = Element {
+            id: id::TRACK_ENTRY,
+            offset: 0,
+            start: file.len() - entry.len(),
+            end: Some(file.len()),
+        };
+        let track = MkvTrack::parse(&file, &entry, SegmentInfo::default()).unwrap();
+        let TrackKind::Video(video) = track.info.kind else {
+            panic!("not a video");
+        };
+        assert_eq!(video.codec, VideoCodec::Vp8);
     }
 
     #[test]
