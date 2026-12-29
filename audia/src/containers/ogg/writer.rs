@@ -92,7 +92,7 @@ impl PageWriter {
     }
 }
 
-/// Copies the pages in front of the sound. The MD5 and the length in the description of FLAC would be wrong, so they are taken out, which is told.
+/// Copies the pages in front of the sound. The MD5 and the length in the description of FLAC would be wrong, so they are taken out, which is told. A stream that describes the others would be wrong as well.
 #[cfg(feature = "repair")]
 pub(crate) fn copy_headers(input: &mut Input<'_>, outline: &Outline, out: &mut Output<'_>) -> Result<bool> {
     let config = &outline.track.codec_config;
@@ -100,29 +100,32 @@ pub(crate) fn copy_headers(input: &mut Input<'_>, outline: &Outline, out: &mut O
         Timing::Flac { .. } => without_totals(config).filter(|new| new != config),
         _ => None,
     };
-    let Some(new) = new else {
+    if new.is_none() && !outline.has_skeleton {
         out.copy(input, outline.headers.clone())?;
         return Ok(false);
-    };
+    }
+    let mut is_changed = false;
     let mut offset = outline.headers.start;
     while offset < outline.headers.end {
         let Some(page) = page::read(input, offset)? else {
             break;
         };
-        let mut data = input.exactly(offset, page.bytes(), "a page with headers")?.to_vec();
-        let place = data.windows(config.len()).position(|part| part == &config[..]);
-        if let Some(field) = place.and_then(|place| data.get_mut(place..place + new.len())) {
-            field.copy_from_slice(&new);
-            set_checksum(&mut data);
-            out.copy(input, outline.headers.start..offset)?;
+        if page.serial == outline.serial {
+            let mut data = input.exactly(offset, page.bytes(), "a page with headers")?.to_vec();
+            if let Some(new) = new.as_ref().filter(|_| !is_changed)
+                && let Some(place) = data.windows(config.len()).position(|part| part == &config[..])
+                && let Some(field) = data.get_mut(place..place + new.len())
+            {
+                field.copy_from_slice(new);
+                set_checksum(&mut data);
+                is_changed = true;
+            }
             out.write(&data)?;
-            out.copy(input, page.end()..outline.headers.end)?;
-            return Ok(true);
         }
         offset = page.end();
     }
-    out.copy(input, outline.headers.clone())?;
-    Ok(false)
+    out.copy(input, offset..outline.headers.end)?;
+    Ok(is_changed)
 }
 
 /// Gives a changed page a right checksum.

@@ -38,6 +38,9 @@ pub(super) struct Link {
     pub(super) streams: Vec<Stream>,
     /// Of all streams, whatever they hold.
     serials: Vec<u32>,
+    /// Has a stream that only describes the others, which `oggmux` of GStreamer writes on request.
+    #[cfg(feature = "repair")]
+    pub(super) has_skeleton: bool,
 }
 
 /// A stream whose headers are being read.
@@ -50,7 +53,11 @@ struct Opening {
 impl Link {
     /// Reads the headers at the start of a link.
     pub(super) fn open(input: &mut Input<'_>, start: u64, end: u64) -> Result<Self> {
+        #[cfg(feature = "repair")]
+        const SKELETON: &[u8] = b"fishead\0";
         let mut serials = Vec::new();
+        #[cfg(feature = "repair")]
+        let mut has_skeleton = false;
         let mut openings: Vec<Opening> = Vec::new();
         let mut offset = start;
         let mut data_start = start;
@@ -67,6 +74,10 @@ impl Link {
                 let piece = page.pieces().next();
                 let len = piece.map_or(0, |piece| piece.len);
                 let packet = input.exactly(piece.map_or(offset, |piece| piece.offset), len, "a header")?;
+                #[cfg(feature = "repair")]
+                {
+                    has_skeleton |= packet.starts_with(SKELETON);
+                }
                 openings.extend(Headers::new(packet).map(|headers| Opening {
                     serial: page.serial,
                     headers,
@@ -108,12 +119,14 @@ impl Link {
             pages: data_start..end,
             streams,
             serials,
+            #[cfg(feature = "repair")]
+            has_skeleton,
         })
     }
 
     #[cfg(feature = "repair")]
-    pub(super) const fn has_only_sound(&self) -> bool {
-        self.serials.len() == self.streams.len()
+    pub(super) fn has_only_sound(&self) -> bool {
+        self.serials.len() == self.streams.len() + usize::from(self.has_skeleton)
     }
 
     /// Like [`Self::open`] in a stream whose end is not known.

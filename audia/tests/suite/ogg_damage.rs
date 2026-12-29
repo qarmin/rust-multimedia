@@ -15,7 +15,7 @@ use md5::{Digest, Md5};
 
 use crate::samples::samples;
 
-const HEADER_BYTES: usize = 27;
+pub(crate) const HEADER_BYTES: usize = 27;
 
 #[test]
 fn old_flac_is_read_and_gets_tags() {
@@ -40,19 +40,19 @@ fn old_flac_is_read_and_gets_tags() {
     assert_eq!(texts(&tagged), texts(&new));
 }
 
-fn file(directory: &str, name: &str) -> Vec<u8> {
+pub(crate) fn file(directory: &str, name: &str) -> Vec<u8> {
     let found = samples(directory).into_iter().find(|sample| sample.name == name);
     found.unwrap_or_else(|| panic!("no sample {name}")).data
 }
 
 /// More than what a checksum can put right.
-fn damage(file: &mut [u8], page: &Range<usize>) {
+pub(crate) fn damage(file: &mut [u8], page: &Range<usize>) {
     file[page.end - 10] ^= 1;
     file[page.end - 40] ^= 1;
 }
 
 /// Places of the pages.
-fn pages(file: &[u8]) -> Vec<Range<usize>> {
+pub(crate) fn pages(file: &[u8]) -> Vec<Range<usize>> {
     let mut pages = Vec::new();
     let mut start = 0;
     while start < file.len() {
@@ -66,7 +66,7 @@ fn pages(file: &[u8]) -> Vec<Range<usize>> {
     pages
 }
 
-fn decoded(file: &[u8]) -> Vec<f32> {
+pub(crate) fn decoded(file: &[u8]) -> Vec<f32> {
     decode::<f32>(file, &ReaderOptions::default()).unwrap().samples
 }
 
@@ -180,7 +180,7 @@ fn a_missing_page_is_found() {
     assert_eq!(decoded(&file).len(), sound.len());
 }
 
-fn repaired(file: &[u8], options: &RepairOptions) -> (Vec<u8>, Repair) {
+pub(crate) fn repaired(file: &[u8], options: &RepairOptions) -> (Vec<u8>, Repair) {
     let mut out = Cursor::new(Vec::new());
     let report = repair(file, &mut out, options).unwrap();
     assert_eq!(report.outcome, Outcome::Repaired, "{report:?}");
@@ -383,7 +383,7 @@ fn a_damaged_page_can_be_removed() {
     }
 }
 
-fn checksum(page: &[u8]) -> u32 {
+pub(crate) fn checksum(page: &[u8]) -> u32 {
     page.iter().fold(0, |crc, &byte| {
         (0..8).fold(crc ^ u32::from(byte) << 24, |crc, _| {
             crc << 1 ^ if crc >> 31 == 1 { 0x04c1_1db7 } else { 0 }

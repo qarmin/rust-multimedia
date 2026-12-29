@@ -30,6 +30,7 @@ What `mp4mux`, `matroskamux` and others write that differs from the specificatio
 
 - `matroskamux`, `webmmux`: texts of tags are written as GStreamer serializes strings, in quotes, with a backslash in front of spaces and bytes outside of ASCII in octal: `"Za\305\274\303\263\305\202\304\207"`. Example: a FLAC with the title `Zażółć`, `filesrc ! flacparse ! flacdec ! opusenc ! matroskamux`. Workaround: `without_gstreamer_escapes` in `src/tags/text.rs`. Status: to report.
 - `mp4mux`, `qtmux`: title, artist and most other tags of a song stand in the box `udta` of the track and not in that of the file, where all other programs look. Workaround: `src/tags/files/song_track.rs`, only for files with a single track; a change moves them to the usual place. Status: to report.
+- `oggmux skeleton=true`: a stream that only describes the others. It is read past, and a cut or a repair leaves it out, because it would be wrong. Status: pitfall, not a bug.
 - `flvmux`: the notes hold a text `gstfiller` of blanks, room for places of key pictures. Workaround: `FILLER` in `src/tags/flv.rs`. Status: pitfall, not a bug.
 - `avimux`: speed, sizes and lengths of compressed sound are written only when the file is finished. Workaround: `src/containers/avi/speed.rs`. Status: pitfall, not a bug.
 - `mp4mux`, `qtmux`, `isomp4mux`: A-law, mu-law and PCM get one entry in the sample table for every buffer instead of every sample, and the first packet of Opus is told shorter by the pre-skip. Workaround: `src/containers/mp4/tables/quirks.rs`. Status: to report.

@@ -54,6 +54,10 @@ struct State {
 pub(crate) struct Outline {
     /// Pages in front of the sound.
     pub(crate) headers: Range<u64>,
+    has_skeleton: bool,
+    /// The first page of the sound itself.
+    #[cfg(feature = "cut")]
+    pub(crate) first_header: u64,
     pub(crate) end: u64,
     /// Number of the first page with sound.
     pub(crate) first_page: u32,
@@ -187,13 +191,24 @@ impl<'a> OggDemuxer<'a> {
         let mut timing = stream.timing.clone();
         timing.reset();
         let mut pages = 0;
+        #[cfg(feature = "cut")]
+        let mut first_header = None;
         let mut next = page::find(&mut self.input, headers.clone())?;
         while let Some(page) = next {
-            pages = page.sequence.wrapping_add(1);
+            if page.serial == stream.serial {
+                #[cfg(feature = "cut")]
+                {
+                    first_header.get_or_insert(page.offset);
+                }
+                pages = page.sequence.wrapping_add(1);
+            }
             next = page_behind(&mut self.input, &page, headers.end)?;
         }
         Ok(Some(Outline {
             headers,
+            has_skeleton: link.has_skeleton,
+            #[cfg(feature = "cut")]
+            first_header: first_header.unwrap_or(link.start),
             end: link.pages.end,
             first_page: pages,
             serial: stream.serial,

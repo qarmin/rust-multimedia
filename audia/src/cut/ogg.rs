@@ -278,7 +278,7 @@ fn write_link(
     sink.writer.write(&mut sink.out, true)?;
     drop(sink);
     if codec == Codec::Opus {
-        let mut page = first_page(one.demuxer.input(), outline.headers.start)?;
+        let mut page = first_page(one.demuxer.input(), outline.first_header)?;
         let packet = page.get_mut(FIRST_PACKET..).unwrap_or_default();
         opus::set_skip(packet, part.hidden_at_start() as u16)
             .ok_or_else(|| Error::damaged("the header of Opus is broken", outline.headers.start))?;

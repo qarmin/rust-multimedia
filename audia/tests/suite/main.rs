@@ -37,6 +37,7 @@ mod mp4_fragments;
 mod mpeg_damage;
 mod musepack;
 mod ogg_damage;
+mod ogg_skeleton;
 mod old_quicktime;
 mod open_ends;
 mod overview;
