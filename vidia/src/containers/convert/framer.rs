@@ -1,6 +1,7 @@
 //! Puts the frames of sound together from packets that are cut anywhere.
 
 use crate::codecs::sound::{
+    dts::dts_frame,
     headers::{Frame, LONGEST_HEADER, ac3_frame, adts_frame, mpeg_frame},
     vorbis,
 };
@@ -87,11 +88,17 @@ impl Framing {
         skipped: 0,
         without_header: true,
     };
-    pub(super) const DVD_AC3: Self = Self::Frames {
-        parser: ac3_frame,
-        skipped: Self::DVD_HEADER,
-        without_header: false,
-    };
+    pub(super) const DTS: Self = Self::plain(dts_frame);
+    pub(super) const DVD_AC3: Self = Self::of_dvd(ac3_frame);
+    pub(super) const DVD_DTS: Self = Self::of_dvd(dts_frame);
+
+    const fn of_dvd(parser: HeaderParser) -> Self {
+        Self::Frames {
+            parser,
+            skipped: Self::DVD_HEADER,
+            without_header: false,
+        }
+    }
 
     const fn plain(parser: HeaderParser) -> Self {
         Self::Frames {

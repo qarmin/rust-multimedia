@@ -42,7 +42,7 @@ fn kind_of(stream_type: u8, descriptors: &[u8]) -> Kind {
         // AC-3 and E-AC-3, the latter on Blu-ray and in broadcasts
         0x81 | 0x84 | 0x87 => Kind::Audio(AudioCodec::Ac3Stream),
         0x03 | 0x04 => Kind::Audio(AudioCodec::MpegStream),
-        0x11 | 0x1C | 0x80..=0x87 | 0xA1 | 0xA2 => Kind::Audio(AudioCodec::Other),
+        0x11 | 0x1C | 0x80..=0x87 | 0x8A | 0xA1 | 0xA2 => Kind::Audio(AudioCodec::Other),
         PRIVATE => private_kind(descriptors),
         _ => Kind::Other,
     }
@@ -515,5 +515,7 @@ mod tests {
         );
         assert_eq!(kind_of(6, &[0x52, 1, 0, 0x6A, 0]), Kind::Audio(AudioCodec::Ac3Stream));
         assert_eq!(kind_of(6, &[0x59]), Kind::Other);
+        // DTS of GStreamer
+        assert_eq!(kind_of(0x8A, &[]), Kind::Audio(AudioCodec::Other));
     }
 }

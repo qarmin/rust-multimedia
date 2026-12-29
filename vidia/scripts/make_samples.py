@@ -627,7 +627,10 @@ VORBIS_OPUS = [
     "libvorbis",
 ]
 SMALL_PICTURES = pattern("64x48", frames=40, noise=2)
+DTS = ["-c:v", "mpeg1video", "-q:v", "20", "-c:a", "dca", "-strict", "-2", "-ac", "2", "-b:a", "256k"]
 REMUX = [
+    Sample("remux/dts.ts", with_tone(pattern("64x48", frames=10)), DTS),
+    Sample("remux/dts.vob", with_tone(pattern("64x48", frames=10)), DTS),
     # several pictures share a packet, of which only the first one has a time
     Sample("remux/shared_packets.mpg", SMALL_PICTURES, ["-c:v", "mpeg2video", "-g", "10", "-q:v", "14"]),
     Sample("remux/everything.mkv", EVERYTHING, [*x264("bframes=2:keyint=4"), *TRACKS, *CODECS, *LABELS]),

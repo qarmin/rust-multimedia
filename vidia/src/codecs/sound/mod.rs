@@ -10,6 +10,8 @@ mod aac_tables;
     all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
 ))]
 pub(crate) mod ac3;
+#[cfg(any(feature = "mpegts", feature = "mpegps", feature = "convert"))]
+pub(crate) mod dts;
 #[cfg(all(feature = "check", feature = "sound"))]
 mod frames;
 #[cfg(any(

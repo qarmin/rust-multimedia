@@ -7,7 +7,7 @@ use super::{
 use crate::{
     codecs::{
         aac,
-        sound::{ac3, headers::adts_frame},
+        sound::{ac3, dts, headers::adts_frame},
     },
     containers::{
         Demuxer,
@@ -61,7 +61,7 @@ impl SoundFormat {
         let mut by_frames: &[Framing] = match track.kind {
             TrackKind::Video(_) => &[],
             // streams of private data in MPEG-TS may be sound without anything that says so
-            TrackKind::Other => &[Framing::MPEG, Framing::AC3, Framing::ADTS],
+            TrackKind::Other => &[Framing::MPEG, Framing::AC3, Framing::ADTS, Framing::DTS],
             TrackKind::Audio { codec, .. } => match codec {
                 AudioCodec::Aac => {
                     let found = Self::of_aac(&track.codec_config, Framing::Packets(Samples::Unknown));
@@ -71,7 +71,8 @@ impl SoundFormat {
                 AudioCodec::Ac3 | AudioCodec::Ac3Stream => &[Framing::AC3],
                 AudioCodec::Ac3Dvd => &[Framing::DVD_AC3],
                 AudioCodec::Flac | AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::Dts => &[],
-                AudioCodec::Mpeg | AudioCodec::MpegStream | AudioCodec::Other => &[Framing::MPEG],
+                AudioCodec::Mpeg | AudioCodec::MpegStream => &[Framing::MPEG],
+                AudioCodec::Other => &[Framing::DTS, Framing::DVD_DTS, Framing::MPEG],
             },
         };
         if let Some(found) = Self::of_magic(&track.codec_config) {
@@ -110,10 +111,11 @@ impl SoundFormat {
                 _ => &[],
             };
         }
-        let first = by_frames.iter().find_map(|&framing| {
-            let frame = first_frame(track, framing, demuxer.boxed_clone())?;
-            Self::of_frame(&frame, framing)
+        let found = by_frames.iter().filter_map(|&framing| {
+            let (frame, skipped) = first_frame(track, framing, demuxer.boxed_clone())?;
+            Some((Self::of_frame(&frame, framing)?, skipped))
         });
+        let first = found.min_by_key(|&(_, skipped)| skipped).map(|(found, _)| found);
         first.or_else(|| {
             wave.map(|(bytes, parsed)| Self::new(SoundCodec::Wave(bytes.to_vec()), parsed.rate, parsed.channels))
         })
@@ -247,6 +249,8 @@ impl SoundFormat {
         let header = framing.parse(frame)?;
         let (codec, channels) = if frame.starts_with(&ac3::SYNC) {
             of_ac3(frame)?
+        } else if let Some(core) = dts::Core::read(frame) {
+            (SoundCodec::Dts, core.channels)
         } else if adts_frame(frame).is_some() {
             let &[_, _, format, rest, ..] = frame else { return None };
             // the profile counts from the first object type, the other fields are the same
@@ -339,8 +343,12 @@ fn of_ac3(frame: &[u8]) -> Option<(SoundCodec, u16)> {
     Some((SoundCodec::Ac3(bytes), CHANNELS.get(usize::from(acmod))? + lfe))
 }
 
-/// The first whole frame of a track, if there are more like it and little else.
-fn first_frame<'a>(track: &Track, framing: Framing, mut demuxer: Box<dyn Demuxer<'a> + Send + 'a>) -> Option<Vec<u8>> {
+/// The first whole frame of a track, if there are more like it and little else, and the bytes that belong to none.
+fn first_frame<'a>(
+    track: &Track,
+    framing: Framing,
+    mut demuxer: Box<dyn Demuxer<'a> + Send + 'a>,
+) -> Option<(Vec<u8>, usize)> {
     const MOST_PACKETS: usize = 200;
     const ENOUGH: usize = 3;
     demuxer.seek(track.id, 0).ok()?;
@@ -355,7 +363,8 @@ fn first_frame<'a>(track: &Track, framing: Framing, mut demuxer: Box<dyn Demuxer
         }
     }
     let bytes: usize = frames.iter().map(Vec::len).sum();
-    (framer.skipped <= bytes).then(|| frames.into_iter().next())?
+    let first = frames.into_iter().next()?;
+    (framer.skipped <= bytes).then_some((first, framer.skipped))
 }
 
 #[cfg(test)]

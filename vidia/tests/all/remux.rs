@@ -519,3 +519,36 @@ fn old_sound_of_flv_goes_into_matroska() {
         assert_eq!(kind(&file), kind(&data), "{mark:#x}");
     }
 }
+
+/// Frames of DTS lie across the packets of a DVD, each of which begins with a header of its own.
+#[test]
+fn dts_goes_into_matroska() {
+    const SYNC: [u8; 4] = [0x7F, 0xFE, 0x80, 0x01];
+    const SAMPLES: f64 = 512.0;
+    const RATE: f64 = 44_100.0;
+    for (name, header) in [("remux/dts.ts", 0), ("remux/dts.vob", 4)] {
+        let data = sample(name);
+        let old: Vec<u8> = sound_packets(&data)
+            .iter()
+            .flat_map(|(packet, _)| packet[header..].to_vec())
+            .collect();
+        let file = copied(&data, ContainerFormat::Matroska, TrimOptions::default()).unwrap();
+        let new = sound_packets(&file);
+        assert!(new.len() > 20, "{name}: {}", new.len());
+        for (index, (frame, time)) in new.iter().enumerate() {
+            assert!(frame.starts_with(&SYNC), "{name}: frame {index}");
+            let expected = new[0].1.unwrap() + index as f64 * SAMPLES / RATE;
+            assert!((time.unwrap() - expected).abs() < TOLERANCE, "{name}: frame {index}");
+        }
+        let new: Vec<u8> = new.into_iter().flat_map(|(frame, _)| frame).collect();
+        assert!(contains(&old, &new), "{name}");
+        assert!(old.len() - new.len() < 2000, "{name}: {} of {}", new.len(), old.len());
+        let result = copied(&data, ContainerFormat::Mp4, TrimOptions::default());
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{name}");
+    }
+}
+
+/// Of the first track of sound, also when its codec is not known.
+fn sound_packets(data: &[u8]) -> Vec<(Vec<u8>, Option<f64>)> {
+    sound_times(data).swap_remove(0)
+}

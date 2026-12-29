@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, ops::RangeInclusive};
 
-use crate::{codecs::aac, media::AudioCodec};
+use crate::{
+    codecs::{aac, sound::dts::Core},
+    media::AudioCodec,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Announced {
@@ -161,35 +164,10 @@ impl Announced {
         })
     }
 
-    /// The core of a frame of DTS, ETSI TS 102 114 section 5.3.1.
     fn of_dts(frame: &[u8]) -> Option<Self> {
-        const SYNC: u32 = 0x7FFE_8001;
-        /// Kind and length of the frame, up to `AMODE`.
-        const BEFORE_CHANNELS_BITS: u32 = 28;
-        /// From `RATE` to `ASPF`.
-        const BEFORE_LOW_BITS: u32 = 15;
-        /// By `SFREQ`, zero for those that are not in use.
-        const RATES: [u32; 16] = [
-            0, 8000, 16_000, 32_000, 0, 0, 11_025, 22_050, 44_100, 0, 0, 12_000, 24_000, 48_000, 0, 0,
-        ];
-        /// By `AMODE`; larger ones are defined by whoever uses them.
-        const CHANNELS: [u16; 16] = [1, 2, 2, 2, 2, 3, 3, 4, 4, 5, 6, 6, 6, 7, 8, 8];
-        let mut bits = Bits::new(frame)?;
-        if bits.take(32) != SYNC {
-            return None;
-        }
-        bits.take(BEFORE_CHANNELS_BITS);
-        let channels = *CHANNELS.get(bits.take(6) as usize)?;
-        let rate = *RATES.get(bits.take(4) as usize)?;
-        bits.take(BEFORE_LOW_BITS);
-        let has_low = match bits.take(2) {
-            0 => 0,
-            1 | 2 => 1,
-            _ => return None,
-        };
-        (rate > 0).then_some(Self {
-            rate,
-            channels: channels + has_low,
+        Core::read(frame).map(|core| Self {
+            rate: core.rate,
+            channels: core.channels,
         })
     }
 

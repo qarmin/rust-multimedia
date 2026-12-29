@@ -75,7 +75,6 @@
 - `trim`, `split`: sound of a recording from before its first whole picture is left out, also when everything is wanted.
 - `trim`: a part of Vorbis from Ogg in a Matroska file begins up to 30 ms off, until the first packet that has a time in the old file, as the times in between are guessed from their number and not from the sizes of the blocks.
 - `trim`, `join`: sound of TTA in Matroska, whose packets all have the same length but the last one, is copied as it is, so a short packet lands in the middle of a joined file and decoders lose sound there; `trim` with several parts as well.
-- Matroska: DTS out of MPEG-TS is not copied into it, although `A_DTS` exists.
 - `trim`: chapters of MP4 that are only in a track of text, not in the user data (`chpl`), keep their number, but not always their times when the new file is MP4 as well.
 - `trim`: a cut at a recovery point of H.264 makes ffmpeg complain about marked references that are not there (`mmco: unref short failure`); the pictures are right.
 - `pictures`: VP8 leaves out only pictures whose header says that nothing refers to them, as recordings of WebRTC have them, H.264 none in streams whose fields come in packets of their own. A picture counts as needed when a slice could refer to it, whether a block does or not. Videos whose packets have no times or wrong ones (MPEG-PS with few times, AVI with B pictures) are decoded without shortcuts.
@@ -123,6 +122,7 @@ It compiles and passes the tests, but could not be tried where it counts. Each l
 - Limits of the levels of MPEG-2 (`LEVELS` in `src/encoders/mpeg2/header.rs`): next to tables 8-11 to 8-14 of H.262, which could not be downloaded.
 - Overlapped blocks of H.263 (annex F, `src/decoders/mpeg4/h263/`): the luma differs from ffmpeg. Our weights follow the specification, and the error against the source of the encoder does not grow from picture to picture as that of ffmpeg does, but no other decoder or conformance stream was at hand.
 - `src/containers/mxf/`: recordings of cameras and files of Avid, of which none was at hand. Files that ffmpeg writes (frames and clips of MPEG-2, H.264, ProRes, DNxHD, D-10 and uncompressed sound) are read as by ffprobe.
+- `src/codecs/sound/dts.rs`: DTS-HD of a Blu-ray disc copied into Matroska. DTS of ffmpeg and GStreamer from MPEG-TS and of ffmpeg from a DVD is right; frames with extensions were only made by hand. DTS Express, whose frames have no core, is refused.
 - Joining files of Ogg as a chain (`write_chain` in `src/edit/join.rs`): whether players go on behind the first link. ffmpeg reads two links of VP8 or Theora with sound only up to the end of the first one ("failed to create or replace stream"), while `check` finds the whole file intact.
 - Sound through `encode::Muxer` and `FragmentedMp4` (`MuxerOptions::sound`): AAC, Opus, FLAC and MP3 of ffmpeg are in step with the pictures in ffmpeg to the sample as in its own files; Chrome and QuickTime were not tried.
 - `Chroma::Yuv411` and `Yuv410` of FFV1 decode as in ffmpeg, but the corpus has no sample of them.
