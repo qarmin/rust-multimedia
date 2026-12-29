@@ -135,7 +135,9 @@ impl<'a> Writer<'a> for Mp4Writer<'a> {
             limit: u64::from(u32::MAX),
         })?;
         let pts = packet.pts.or(packet.dts).unwrap_or(0);
-        let after = track.samples.last().map(|last| last.dts.saturating_add(1));
+        // short packets of sound may begin at the same time when the clock of the track is slow
+        let step = i64::from(source.info.video().is_some());
+        let after = track.samples.last().map(|last| last.dts.saturating_add(step));
         let dts = packet.dts.unwrap_or(pts).max(after.unwrap_or(i64::MIN));
         let (position, starts_chunk) = self.media.place(index);
         self.media.output.add(packet.data);
