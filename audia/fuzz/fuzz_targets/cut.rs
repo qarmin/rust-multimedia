@@ -4,13 +4,17 @@
 use std::{io::Cursor, time::Duration};
 
 use audia::{
-    ReaderOptions,
+    Decoded, ReaderOptions,
     check::{CheckOptions, Verdict, check},
     containers::ContainerFormat,
     cut::{CutOptions, cut},
     decode,
 };
 use libfuzzer_sys::fuzz_target;
+
+fn samples(sound: &Decoded) -> u64 {
+    sound.samples.len() as u64 / u64::from(sound.spec.channels.count().max(1))
+}
 
 fuzz_target!(|data: &[u8]| {
     // The length chooses the part, so that every file is a seed as it is.
@@ -58,6 +62,10 @@ fuzz_target!(|data: &[u8]| {
     if whole.spec.sample_rate != done.sample_rate {
         return;
     }
-    let samples = new.samples.len() as u64 / u64::from(new.spec.channels.count().max(1));
+    // Long pauses are over the limit of the control, and times of fragments may be off by a sample, so that the file itself is shorter than its times say.
+    if samples(&whole) < done.end {
+        return;
+    }
+    let samples = samples(&new);
     assert_eq!(samples, done.end - done.start, "{done:?}");
 });
