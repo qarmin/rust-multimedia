@@ -77,6 +77,24 @@ const TAG_EXTENSIBLE: u16 = 0xfffe;
 const GUID_TAIL: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
 /// As the bytes stand in files, which is 38FAC13A-1D81-6143-A40D-CE53CA607CD1 for programs that read the fields of a GUID.
 const GUID_OF_DFPWM: [u8; 16] = *b"\x3a\xc1\xfa\x38\x81\x1d\x43\x61\xa4\x0d\xce\x53\xca\x60\x7c\xd1";
+/// Codecs with a GUID that is not made from their tag, as the bytes stand in files. The frames tell AC-3 and E-AC-3 apart.
+const OTHER_GUIDS: [([u8; 16], u16); 3] = [
+    // MEDIASUBTYPE_DOLBY_AC3 and KSDATAFORMAT_SUBTYPE_AC3_AUDIO
+    (
+        *b"\x2c\x80\x6d\xe0\x46\xdb\xcf\x11\xb4\xd1\x00\x80\x5f\x6c\xbb\xea",
+        TAG_AC3,
+    ),
+    // MEDIASUBTYPE_DOLBY_DDPLUS
+    (
+        *b"\xaf\x87\xfb\xa7\x02\x2d\xfb\x42\xa4\xd4\x05\xcd\x93\x84\x3b\xdd",
+        TAG_AC3,
+    ),
+    // MEDIASUBTYPE_MPEG2_AUDIO
+    (
+        *b"\x2b\x80\x6d\xe0\x46\xdb\xcf\x11\xb4\xd1\x00\x80\x5f\x6c\xbb\xea",
+        TAG_MPEG,
+    ),
+];
 /// Bytes that `WAVEFORMATEXTENSIBLE` adds to `WAVEFORMATEX`.
 const EXTENSION_BYTES: u16 = 22;
 

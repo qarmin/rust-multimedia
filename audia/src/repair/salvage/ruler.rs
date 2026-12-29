@@ -88,7 +88,7 @@ impl Ruler {
                 )
             }
             #[cfg(feature = "mp3")]
-            Codec::Mp3 => (Kind::Mpeg(None), MOST_BYTES_OF_MPEG),
+            Codec::Mp1 | Codec::Mp2 | Codec::Mp3 => (Kind::Mpeg(None), MOST_BYTES_OF_MPEG),
             #[cfg(feature = "ac3")]
             Codec::Ac3 | Codec::Eac3 => (Kind::Ac3(None), Group::MOST_BYTES),
             Codec::Opus => (Kind::Opus(None), 0),

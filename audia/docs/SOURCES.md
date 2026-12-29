@@ -8,7 +8,7 @@ The standards of ISO (11172-3, 13818-3, 13818-7, 14496-3) are sold and were not 
 
 | part | opened | knowledge of the format, described in | code read |
 |---|---|---|---|
-| WAV, RIFF, RIFX | none | Multimedia Programming Interface and Data Specifications 1.0 (IBM, Microsoft, 1991); Multiple Channel Audio Data and WAVE Files (Microsoft); the format tags of AAC and the fields of `HEAACWAVEINFO` from memory | none |
+| WAV, RIFF, RIFX | none | Multimedia Programming Interface and Data Specifications 1.0 (IBM, Microsoft, 1991); Multiple Channel Audio Data and WAVE Files (Microsoft); the format tags of AAC and the fields of `HEAACWAVEINFO` from memory; the GUID of E-AC-3 from a file of ffmpeg, those of AC-3 and MPEG audio (`MEDIASUBTYPE_DOLBY_AC3`, `MEDIASUBTYPE_MPEG2_AUDIO`) from memory, checked with ffprobe | none |
 | RF64, BW64 | none | EBU Tech 3306, ITU-R BS.2088 | none |
 | Sound packed for a digital output in WAV (IEC 61937) | none | the two words that begin a burst, the numbers of the kinds of sound and the distances of bursts, from memory of IEC 61937; those of AC-3, E-AC-3, MPEG audio (5, 9 and 10), AAC, DTS (11) and TrueHD, and whether bits or bytes are counted, from the bytes of files written by ffmpeg; the first bytes of DTS with 14 bits in a word from real copies of discs | none |
 | Wave64 | none | Sony Wave64 file format; checked against files written by ffmpeg | none |

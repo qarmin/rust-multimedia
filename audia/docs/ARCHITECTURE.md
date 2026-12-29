@@ -173,7 +173,7 @@ When no signature fits, `containers/lost_start.rs` asks the formats whether the 
 
 `codecs/ac3/`: `header.rs` knows the length and the loudspeakers of a frame and joins frames for the same time to a `Group`, which is a packet. `plan.rs` reads what holds for a whole frame, and brings both formats into the same form. `block.rs` reads a block with a `Coded` (`coded.rs`) for each channel: `allocation.rs` computes how many bits each line has, `lines.rs` reads the lines, also those of the hybrid transform over six blocks (`vectors.rs`), `joining.rs` takes shared channels apart and `extension.rs` makes the high lines from low ones. `transform.rs` makes samples of them. `describe.rs` writes the boxes of MP4. `tables.rs` and `vectors.rs` are printed by `scripts/ac3_tables.py` from the text of the standard.
 
-Frames of one packet follow each other in a bare file, so `Syntax::LOOK_BYTES` tells the walker of `containers/framed/` how far it has to look to find the end of the last one. MP4 mostly says two channels whatever the sound has; `containers/correction.rs` looks at the first packet and corrects the track, as it does for HE-AAC and for MPEG audio whose container tells another sample rate than most of its first frames.
+Frames of one packet follow each other in a bare file, so `Syntax::LOOK_BYTES` tells the walker of `containers/framed/` how far it has to look to find the end of the last one. MP4 mostly says two channels whatever the sound has; `containers/correction.rs` looks at the first packet and corrects the track, as it does for HE-AAC and for MPEG audio whose container tells another sample rate than most of its first frames. In MP4 the layer comes from the frames as well, because the container has one name for all of them.
 
 ### AAC
 

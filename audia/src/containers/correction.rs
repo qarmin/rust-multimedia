@@ -24,6 +24,12 @@ pub(super) trait SetOutput: Demuxer {
     fn set_frames(&mut self, index: usize, frame: FrameHeader) {
         self.set_output(index, frame.sample_rate(), frame.channels());
     }
+
+    /// Changes the layer of MPEG audio when the container has one name for all of them. Tells whether it did.
+    #[cfg(feature = "mp3")]
+    fn set_layer(&mut self, _index: usize, _codec: Codec) -> bool {
+        false
+    }
 }
 
 /// The unit of the times of a track whose packets last `packet_ticks` and hold a frame each, `None` when the times fit neither the rate of the container nor that of the frames.
@@ -141,7 +147,16 @@ fn correct_surround(demuxer: &mut impl SetOutput) -> Result<()> {
     Ok(())
 }
 
-/// Some programs write a sample rate into the container that is not that of the frames.
+#[cfg(feature = "mp3")]
+const fn codec_of(layer: Layer) -> Codec {
+    match layer {
+        Layer::I => Codec::Mp1,
+        Layer::II => Codec::Mp2,
+        Layer::III => Codec::Mp3,
+    }
+}
+
+/// Some programs write a sample rate into the container that is not that of the frames, and MP4 does not tell the layer.
 #[cfg(feature = "mp3")]
 fn correct_mpeg(demuxer: &mut impl SetOutput) -> Result<()> {
     /// Of all tracks together, for files with other sound in front.
@@ -152,21 +167,20 @@ fn correct_mpeg(demuxer: &mut impl SetOutput) -> Result<()> {
         let Some(track) = demuxer.tracks().get(index) else {
             continue;
         };
-        let layer = match track.codec {
-            Codec::Mp1 => Layer::I,
-            Codec::Mp2 => Layer::II,
-            Codec::Mp3 => Layer::III,
-            _ => continue,
-        };
-        let (id, told_rate) = (track.id, track.sample_rate);
+        if !matches!(track.codec, Codec::Mp1 | Codec::Mp2 | Codec::Mp3) {
+            continue;
+        }
+        let (id, told_codec, told_rate) = (track.id, track.codec, track.sample_rate);
         let mut seen = 0;
         let mut found: Option<(FrameHeader, usize)> = None;
         for _ in 0..MOST_PACKETS {
             match demuxer.next_packet() {
                 Ok(Some(Packet { track, data, .. })) if track == id => {
                     seen += 1;
-                    let header = FrameHeader::parse(&data).filter(|header| header.layer == layer);
-                    if header.is_some_and(|header| header.sample_rate() == told_rate) {
+                    let header = FrameHeader::parse(&data);
+                    if header
+                        .is_some_and(|header| codec_of(header.layer) == told_codec && header.sample_rate() == told_rate)
+                    {
                         found = None;
                         break;
                     }
@@ -190,7 +204,10 @@ fn correct_mpeg(demuxer: &mut impl SetOutput) -> Result<()> {
         }
         demuxer.seek(id, i64::MIN)?;
         if let Some((frame, _)) = found.filter(|&(_, count)| 2 * count > seen) {
-            demuxer.set_frames(index, frame);
+            let codec = codec_of(frame.layer);
+            if codec == told_codec || demuxer.set_layer(index, codec) {
+                demuxer.set_frames(index, frame);
+            }
         }
     }
     Ok(())

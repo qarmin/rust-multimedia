@@ -93,6 +93,17 @@ impl Description {
             && self.packet_samples == PACKING.packet_samples()
     }
 
+    /// ADPCM as in WAV files, `None` for everything else and when the sizes do not fit the codec.
+    fn wave_adpcm(&self) -> Option<AdpcmKind> {
+        let kind = match &self.kind {
+            b"ms\0\x02" => AdpcmKind::Microsoft,
+            b"ms\0\x11" => AdpcmKind::Ima,
+            _ => return None,
+        };
+        let samples = kind.samples_in(self.packet_bytes.into(), self.channels);
+        (samples > 0 && samples == u64::from(self.packet_samples)).then_some(kind)
+    }
+
     fn pcm_layout(&self) -> Option<PcmLayout> {
         const IS_FLOAT: u32 = 1;
         const IS_LITTLE_ENDIAN: u32 = 1 << 1;
@@ -392,6 +403,11 @@ fn track_of(description: &Description, order: Option<ChannelOrder>, cookie: &[u8
     if let Some(layout) = layout {
         track.codec = Codec::Pcm(layout);
         track.sample_format = layout.sample_format();
+        return Ok(track);
+    }
+    if let Some(kind) = description.wave_adpcm() {
+        track.codec = Codec::Adpcm(kind);
+        track.sample_format = SampleFormat::I16;
         return Ok(track);
     }
     let mut set = |codec, config: &[u8], known: Option<(u32, Channels)>| {

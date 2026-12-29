@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 
 use super::{
-    EXTENSION_BYTES, GUID_OF_DFPWM, GUID_TAIL, TAG_ALAW, TAG_CREATIVE_ADPCM, TAG_DIALOGIC_ADPCM, TAG_EXTENSIBLE,
-    TAG_FLOAT, TAG_G722, TAG_G726, TAG_GSM, TAG_IMA_ADPCM, TAG_MS_ADPCM, TAG_MULAW, TAG_OKI_ADPCM, TAG_PCM,
-    TAG_YAMAHA_ADPCM,
+    EXTENSION_BYTES, GUID_OF_DFPWM, GUID_TAIL, OTHER_GUIDS, TAG_ALAW, TAG_CREATIVE_ADPCM, TAG_DIALOGIC_ADPCM,
+    TAG_EXTENSIBLE, TAG_FLOAT, TAG_G722, TAG_G726, TAG_GSM, TAG_IMA_ADPCM, TAG_MS_ADPCM, TAG_MULAW, TAG_OKI_ADPCM,
+    TAG_PCM, TAG_YAMAHA_ADPCM,
 };
 use crate::{
     bytes::ByteReader,
@@ -128,8 +128,12 @@ pub(in crate::containers) fn parse_little_endian(data: &[u8], offset: u64, limit
     parse(data, offset, Endian::Little, limits)
 }
 
-/// The format tag at the start of a GUID; `None` for GUIDs that are not made from one.
-fn tag_of_guid([first, second, tail @ ..]: [u8; 16], endian: Endian) -> Option<u16> {
+/// The format tag of a codec with this GUID, which mostly begins with it.
+fn tag_of_guid(guid: [u8; 16], endian: Endian) -> Option<u16> {
+    if let Some((_, tag)) = OTHER_GUIDS.iter().find(|(other, _)| *other == guid) {
+        return Some(*tag);
+    }
+    let [first, second, tail @ ..] = guid;
     // Only the first fields of a GUID follow the byte order of the file; RIFX files that differ in them are not known.
     (tail == GUID_TAIL).then_some(match endian {
         Endian::Little => u16::from_le_bytes([first, second]),
