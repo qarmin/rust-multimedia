@@ -14,12 +14,20 @@ use crate::{
 
 const TRACK_FRAGMENT: [u8; 4] = *b"traf";
 const FRAGMENT_HEADER: [u8; 4] = *b"tfhd";
+const RUN: [u8; 4] = *b"trun";
 /// The table at the end of the file with the fragments of all tracks, and that of a track.
 const RANDOM_ACCESS: [u8; 4] = *b"mfra";
 const TRACK_ACCESS: [u8; 4] = *b"tfra";
 const WHAT: &str = "the fragments of MP4";
 /// Version, flags and the number of a track.
 const START_BYTES: usize = 8;
+
+/// Bytes that tell a place in the file.
+struct Place {
+    field: Range<usize>,
+    /// How far behind that place its data begins.
+    distance: i64,
+}
 
 /// Kinds and contents of the boxes in `part` of `data`, `None` when one of them is broken.
 fn boxes(data: &[u8], mut part: Range<usize>) -> Option<Vec<([u8; 4], Range<usize>)>> {
@@ -40,21 +48,35 @@ fn boxes(data: &[u8], mut part: Range<usize>) -> Option<Vec<([u8; 4], Range<usiz
 }
 
 /// Where the headers of the tracks in a fragment tell a place in the file.
-fn places_in_fragment(data: &[u8]) -> Option<Vec<Range<usize>>> {
+fn places_in_fragment(data: &[u8]) -> Option<Vec<Place>> {
     const HAS_PLACE: u8 = 1;
     let mut places = Vec::new();
     for (_, track) in boxes(data, 0..data.len())?
         .into_iter()
         .filter(|(kind, _)| *kind == TRACK_FRAGMENT)
     {
-        for (_, header) in boxes(data, track)?
-            .into_iter()
-            .filter(|(kind, _)| *kind == FRAGMENT_HEADER)
-        {
-            let &[_, _, _, flags] = data.get(header.clone())?.first_chunk()?;
+        let parts = boxes(data, track)?;
+        let contents = |wanted| {
+            parts
+                .iter()
+                .filter(move |(kind, _)| *kind == wanted)
+                .filter_map(|(_, content)| Some((content.start, data.get(content.clone())?)))
+        };
+        // mp4mux of GStreamer counts from the end of `moov`, where nothing but free room may be
+        let distance = contents(RUN).find_map(|(_, run)| match *run {
+            [_, _, _, flags, _, _, _, _, a, b, c, d, ..] if flags & HAS_PLACE != 0 => {
+                Some(i32::from_be_bytes([a, b, c, d]))
+            }
+            _ => None,
+        });
+        for (start, header) in contents(FRAGMENT_HEADER) {
+            let &[_, _, _, flags] = header.first_chunk()?;
             if flags & HAS_PLACE != 0 {
-                let start = header.start + START_BYTES;
-                places.push(start..start + size_of::<u64>());
+                let start = start + START_BYTES;
+                places.push(Place {
+                    field: start..start + size_of::<u64>(),
+                    distance: distance.unwrap_or(0).into(),
+                });
             }
         }
     }
@@ -62,7 +84,7 @@ fn places_in_fragment(data: &[u8]) -> Option<Vec<Range<usize>>> {
 }
 
 /// Where the tables at the end of the file tell the places of fragments.
-fn places_in_tables(data: &[u8]) -> Option<Vec<Range<usize>>> {
+fn places_in_tables(data: &[u8]) -> Option<Vec<Place>> {
     /// Up to the first entry: also the widths of its last three fields and the number of entries.
     const FIXED_BYTES: usize = START_BYTES + 8;
     let mut places = Vec::new();
@@ -88,16 +110,19 @@ fn places_in_tables(data: &[u8]) -> Option<Vec<Range<usize>>> {
         }
         places.extend(entries.step_by(entry_bytes).take(count).map(|entry| {
             let start = entry + width;
-            start..start + width
+            Place {
+                field: start..start + width,
+                distance: 0,
+            }
         }));
     }
     Some(places)
 }
 
-/// The number at a place, larger by `by` when it leads behind `behind`.
-fn moved(field: &[u8], behind: u64, by: i64) -> Option<Data> {
+/// The number at a place, larger by `by` when what is `distance` bytes further lies behind `behind`.
+fn moved(field: &[u8], distance: i64, behind: u64, by: i64) -> Option<Data> {
     let new = |old: u64| {
-        if old < behind {
+        if old.saturating_add_signed(distance) < behind {
             Some(old)
         } else {
             old.checked_add_signed(by)
@@ -131,10 +156,10 @@ pub(super) fn moved_places(input: &mut Input<'_>, behind: u64, by: i64) -> Resul
         let data = data.bytes();
         let broken = || Error::damaged("a fragment of MP4 is broken", offset);
         for place in find(data).ok_or_else(broken)? {
-            let field = data.get(place.clone()).ok_or_else(broken)?;
-            let new = moved(field, behind, by);
+            let field = data.get(place.field.clone()).ok_or_else(broken)?;
+            let new = moved(field, place.distance, behind, by);
             let new = new.ok_or_else(|| Error::unsupported("longer tags in MP4 whose places have no room to grow"))?;
-            let start = body.start + place.start as u64;
+            let start = body.start + place.field.start as u64;
             splices.push(Splice {
                 place: start..start + field.len() as u64,
                 data: new,
@@ -162,7 +187,7 @@ pub(super) fn moved_index(input: &mut Input<'_>, body: &Range<u64>, behind: u64,
     let field = field.ok_or_else(|| Error::damaged("an index of fragments is broken", body.start))?;
     let new = behind
         .checked_sub(body.end)
-        .and_then(|distance| moved(field, distance, by))
+        .and_then(|distance| moved(field, 0, distance, by))
         .ok_or_else(|| Error::unsupported("longer tags in MP4 whose places have no room to grow"))?;
     let start = body.start + place.start as u64;
     Ok(Splice {
@@ -187,6 +212,19 @@ mod tests {
             let body = [&[0, 0, 0, flags, 0, 0, 0, 1][..], &place.to_be_bytes()].concat();
             atom(*b"traf", &atom(*b"tfhd", &body))
         };
+        let run = |distance: i32| {
+            atom(
+                *b"trun",
+                &[&[0, 0, 0, 1, 0, 0, 0, 1][..], &distance.to_be_bytes()].concat(),
+            )
+        };
+        let with_run = |flags: u8, place: u64, distance: i32| {
+            let mut track = header(flags, place);
+            track.extend(run(distance));
+            let len = track.len() as u32;
+            track[..4].copy_from_slice(&len.to_be_bytes());
+            track
+        };
         let table = |version: u8, entry: &[u8]| {
             let fixed = [version, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0b0110, 0, 0, 0, 2];
             atom(*b"tfra", &[&fixed[..], entry, entry].concat())
@@ -195,7 +233,16 @@ mod tests {
         let long = [&[0; 8][..], &100_u64.to_be_bytes(), &[1; 1 + 2 + 3]].concat();
         let data = [
             vec![0xff; 200],
-            atom(*b"moof", &[header(1, 200), header(0, 200)].concat()),
+            atom(
+                *b"moof",
+                &[
+                    header(1, 200),
+                    header(0, 200),
+                    with_run(1, 190, 10),
+                    with_run(1, 190, 9),
+                ]
+                .concat(),
+            ),
             atom(*b"mdat", b"sound"),
             atom(*b"mfra", &[table(0, &short), table(1, &long)].concat()),
         ]
@@ -220,7 +267,18 @@ mod tests {
                 (old.iter().fold(0, |old, &byte| old << 8 | u64::from(byte)), new)
             })
             .collect();
-        assert_eq!(found, [(200, 1200), (300, 1300), (300, 1300), (100, 100), (100, 100)]);
+        assert_eq!(
+            found,
+            [
+                (200, 1200),
+                (190, 1190),
+                (190, 190),
+                (300, 1300),
+                (300, 1300),
+                (100, 100),
+                (100, 100)
+            ]
+        );
         for (version, times) in [
             (0, &[0_u8, 0, 0, 9, 0, 0, 0, 50][..]),
             (1, &[&[0; 15][..], &[50]].concat()[..]),
