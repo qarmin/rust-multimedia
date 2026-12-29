@@ -160,9 +160,21 @@ impl Writer for TransportWriter {
     fn finish(&mut self, _output: &mut Output<'_>) {}
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ProgramWriter {
     has_begun: bool,
+    /// The packet that tells the codecs, behind every pack so that a player can start anywhere. Without it players take AAC for MPEG audio.
+    stream_map: Vec<u8>,
+}
+
+impl ProgramWriter {
+    /// `stream_map` is empty when the original has none.
+    pub(super) fn new(stream_map: &[u8]) -> Self {
+        Self {
+            has_begun: false,
+            stream_map: stream_map.to_vec(),
+        }
+    }
 }
 
 impl Writer for ProgramWriter {
@@ -184,6 +196,7 @@ impl Writer for ProgramWriter {
         output.push(&field);
         output.push(&RATE);
         output.push(&[NO_STUFFING]);
+        output.push(&self.stream_map);
     }
 
     fn write_packet(&mut self, output: &mut Output<'_>, _id: u32, pes_stream: u8, times: Times, data: &[u8]) {
@@ -213,7 +226,8 @@ mod tests {
     fn program_streams_begin_with_a_pack() {
         const SOUND: u8 = 0xBD;
         let mut output = Output::new(&[]);
-        let mut writer = ProgramWriter::default();
+        let map = [0, 0, 1, 0xBC, 0, 2, 0xE1, 0xFF];
+        let mut writer = ProgramWriter::new(&map);
         for _ in 0..2 {
             writer.write_packet(&mut output, 0, SOUND, Times::default(), &[1, 2, 3]);
         }
@@ -221,5 +235,6 @@ mod tests {
         assert!(data.starts_with(&[0, 0, 1, 0xBA]));
         let packs = data.windows(4).filter(|bytes| *bytes == [0, 0, 1, 0xBA]);
         assert_eq!(packs.count(), 1);
+        assert_eq!(data[14..22], map);
     }
 }

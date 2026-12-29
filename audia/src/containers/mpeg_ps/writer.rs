@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     containers::{
+        mpeg_crc::crc32_mpeg,
         mpeg_ts::{TICKS, TIME_RATE, duration_of},
         pieces::{Pieces, Stream, place_in_file},
     },
@@ -177,6 +178,9 @@ impl<'w> PsWriter<'w> {
         let mut pack = pack_header(in_time(self.first_time) - DELAY).to_vec();
         if !core::mem::replace(&mut self.has_description, true) {
             pack.extend(description(self.id.code, FRAMES_MEMORY));
+            if self.codec == Codec::Adts {
+                pack.extend(map_of_adts(self.id.code));
+            }
         }
         let own_bytes = match self.codec {
             Codec::TrueHd => music::MLP_BYTES,
@@ -318,6 +322,20 @@ pub(super) fn description(code: u8, memory: [u8; 2]) -> [u8; 15] {
     ]
 }
 
+/// The program stream map of ISO/IEC 13818-1, 2.5.4. Without it players take every sound for MPEG audio.
+fn map_of_adts(code: u8) -> Vec<u8> {
+    const MAP: u8 = 0xbc;
+    /// It counts now, and is the first version.
+    const VERSION: u8 = 0xe1;
+    const ADTS: u8 = 0x0f;
+    const ENTRY_BYTES: u8 = 4;
+    const BODY_BYTES: usize = 6 + ENTRY_BYTES as usize + size_of::<u32>();
+    let mut map = packet_start(MAP, BODY_BYTES).to_vec();
+    map.extend([VERSION, FILLER, 0, 0, 0, ENTRY_BYTES, ADTS, code, 0, 0]);
+    map.extend(crc32_mpeg(&map).to_be_bytes());
+    map
+}
+
 impl Write for PsWriter<'_> {
     fn write(&mut self, frame: &[u8]) -> io::Result<usize> {
         if !self.is_going_back && !frame.is_empty() {
@@ -341,5 +359,20 @@ impl Seek for PsWriter<'_> {
             SeekFrom::Current(_) | SeekFrom::End(_) => return Err(io::ErrorKind::Unsupported.into()),
         }
         Ok(self.position)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_map_tells_aac() {
+        const CODE: u8 = 0xc0;
+        let map = map_of_adts(CODE);
+        let length = usize::from(u16::from_be_bytes([map[4], map[5]]));
+        assert_eq!(length, map.len() - LEAST_PACKET_BYTES);
+        assert_eq!(map[12..16], [0x0f, CODE, 0, 0]);
+        assert_eq!(crc32_mpeg(&map), 0);
     }
 }

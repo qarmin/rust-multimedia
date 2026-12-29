@@ -165,6 +165,21 @@ pub(super) fn header(stream: u8, times: Times, size: usize) -> Vec<u8> {
     header
 }
 
+/// CRC-32 as MPEG tables have it, zero over a section with its checksum.
+#[cfg(any(feature = "mpegts", feature = "rewrite"))]
+pub(super) fn checksum(data: &[u8]) -> u32 {
+    const POLYNOMIAL: u32 = 0x04C1_1DB7;
+    data.iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte) << 24, |crc, _| {
+            if crc >> 31 == 1 {
+                crc << 1 ^ POLYNOMIAL
+            } else {
+                crc << 1
+            }
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

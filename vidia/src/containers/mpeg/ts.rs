@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Layer, Piece, stream::Kind};
+use super::{Layer, Piece, pes::checksum, stream::Kind};
 use crate::{
     error::{Error, Result},
     format::{TS_PACKET, TS_SYNC, transport_stream_layout},
@@ -64,20 +64,6 @@ fn private_kind(mut descriptors: &[u8]) -> Kind {
         descriptors = next;
     }
     Kind::Other
-}
-
-/// CRC-32 as MPEG tables have it, zero over a section with its checksum.
-fn checksum(data: &[u8]) -> u32 {
-    const POLYNOMIAL: u32 = 0x04C1_1DB7;
-    data.iter().fold(u32::MAX, |crc, &byte| {
-        (0..8).fold(crc ^ u32::from(byte) << 24, |crc, _| {
-            if crc >> 31 == 1 {
-                crc << 1 ^ POLYNOMIAL
-            } else {
-                crc << 1
-            }
-        })
-    })
 }
 
 /// Tables while their packets come in. They may follow each other without filling up the packets.

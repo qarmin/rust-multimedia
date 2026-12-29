@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use super::{PACKET_BYTES, SYNC, TABLE_OF_PROGRAMS};
+use crate::containers::mpeg_crc::crc32_mpeg;
 
 const PROGRAMS: u8 = 0;
 const STREAMS: u8 = 2;
@@ -87,21 +88,11 @@ fn packet(pid: u16, kind: u8, body: &[u8]) -> Option<[u8; PACKET_BYTES]> {
     let [high, low] = pid.to_be_bytes();
     let len = u16::try_from(body.len() + CHECKSUM_BYTES).ok()?;
     let mut section = [&[kind], &(HAS_LONG_FORM | len).to_be_bytes()[..], body].concat();
-    section.extend(checksum(&section).to_be_bytes());
+    section.extend(crc32_mpeg(&section).to_be_bytes());
     let data = [&[SYNC, STARTS_UNIT | high, low, HAS_DATA, DISTANCE], &section[..]].concat();
     let mut packet = [FILLER; PACKET_BYTES];
     packet.get_mut(..data.len())?.copy_from_slice(&data);
     Some(packet)
-}
-
-/// CRC of 32 bits with the polynomial of Ethernet, but with the highest bit first, starting with ones.
-fn checksum(data: &[u8]) -> u32 {
-    const POLYNOMIAL: u32 = 0x04c1_1db7;
-    data.iter().fold(u32::MAX, |crc, &byte| {
-        (0..8).fold(crc ^ u32::from(byte) << 24, |crc, _| {
-            (crc << 1) ^ if crc >> 31 == 0 { 0 } else { POLYNOMIAL }
-        })
-    })
 }
 
 #[cfg(test)]

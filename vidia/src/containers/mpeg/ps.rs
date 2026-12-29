@@ -20,6 +20,9 @@ use crate::{
 
 const PROGRAM_END: u8 = 0xB9;
 const PACK: u8 = 0xBA;
+/// Tells the codecs, which only streams with others than those of MPEG need.
+#[cfg(feature = "rewrite")]
+const STREAM_MAP: u8 = 0xBC;
 const FIRST_AUDIO: u8 = 0xC0;
 const LAST_AUDIO: u8 = 0xDF;
 const FIRST_VIDEO: u8 = 0xE0;
@@ -40,6 +43,8 @@ pub(super) struct ProgramLayer<'a> {
     position: usize,
     kinds: BTreeMap<u32, Kind>,
     order: Vec<u32>,
+    #[cfg(feature = "rewrite")]
+    stream_map: &'a [u8],
     cancel: Cancel,
 }
 
@@ -52,6 +57,8 @@ impl<'a> ProgramLayer<'a> {
             position: start,
             kinds: BTreeMap::new(),
             order: Vec::new(),
+            #[cfg(feature = "rewrite")]
+            stream_map: &[],
             cancel: cancel.clone(),
         }
     }
@@ -180,6 +187,10 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
                     id
                 }
                 _ => {
+                    #[cfg(feature = "rewrite")]
+                    if code == STREAM_MAP && pes::checksum(packet) == 0 {
+                        self.stream_map = packet;
+                    }
                     self.position += end;
                     continue;
                 }
@@ -203,7 +214,7 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
 
     #[cfg(feature = "rewrite")]
     fn writer(&self, _dropped: &[u32]) -> Box<dyn super::writer::Writer + Send> {
-        Box::new(super::writer::ProgramWriter::default())
+        Box::new(super::writer::ProgramWriter::new(self.stream_map))
     }
 
     fn position(&self) -> usize {

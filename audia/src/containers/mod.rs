@@ -91,6 +91,11 @@ pub(crate) mod matroska;
 pub(crate) mod mp4;
 #[cfg(feature = "mp3")]
 pub(crate) mod mpeg;
+#[cfg(any(
+    all(feature = "cut", feature = "mpegts"),
+    all(feature = "repair", feature = "mpegps")
+))]
+mod mpeg_crc;
 #[cfg(feature = "mpegps")]
 pub(crate) mod mpeg_ps;
 #[cfg(feature = "mpegts")]

@@ -456,3 +456,26 @@ fn turned_and_mirrored_videos_stay_so() {
         assert_eq!(seen(&data).unwrap().pictures, seen(&mp4).unwrap().pictures);
     }
 }
+
+/// Players take AAC in a program stream for MPEG audio when the map is missing.
+#[test]
+fn the_map_of_a_program_stream_stays() {
+    const PACK_BYTES: usize = 14;
+    const MAP: [u8; 24] = [
+        0, 0, 1, 0xBC, 0, 18, 0xE1, 0xFF, 0, 0, 0, 8, 0x0F, 0xC0, 0, 0, 0x02, 0xE0, 0, 0, 0x60, 0x6F, 0xEC, 0xEA,
+    ];
+    let source = std::fs::read(corpus().join("mpegps/mpeg2.vob")).unwrap();
+    let (pack, rest) = source.split_at(PACK_BYTES);
+    let copy = |map: &[u8]| {
+        let data = [pack, map, rest].concat();
+        let mut file = Vec::new();
+        let trimmed = trim(&data, &TrimOptions::default()).unwrap();
+        trimmed.write_to(&mut file, &Control::default()).unwrap();
+        file
+    };
+    let count = |data: &[u8]| data.windows(MAP.len()).filter(|bytes| *bytes == MAP).count();
+    assert!(count(&copy(&MAP)) > 0);
+    let mut damaged = MAP;
+    damaged[12] = 0x11;
+    assert!(copy(&damaged) == copy(&[]));
+}
