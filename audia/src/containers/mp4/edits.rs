@@ -17,6 +17,14 @@ pub(crate) struct Edit {
     pub(crate) end: Option<i64>,
 }
 
+impl Edit {
+    /// Nothing is played before the first sample, whose time in a recording of a stream may be that of the stream.
+    pub(super) fn begin_at(&mut self, first: i64) {
+        self.start = self.start.max(first);
+        self.end = self.end.filter(|&end| end > self.start);
+    }
+}
+
 pub(super) struct Edits {
     pub(super) shown: Edit,
     /// `isomp4mux` of GStreamer lists only what is cut off the first and the last packet, as if nothing in between was played.
@@ -47,6 +55,7 @@ impl SoundTrack {
             self.hides_sound |= *start - table_end > i64::from(self.time_base.denominator());
             self.edit = Edit::default();
         }
+        self.edit.begin_at(self.table.start());
     }
 }
 

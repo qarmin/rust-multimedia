@@ -3,8 +3,10 @@
 use std::io::Cursor;
 
 use audia::{
+    ReaderOptions, StreamSource,
     check::{CheckOptions, Verdict, check},
     cut::{CutOptions, cut},
+    decode,
     repair::{Outcome, RepairOptions, repair},
 };
 
@@ -101,6 +103,45 @@ fn sizes_that_only_the_first_run_tells() {
     assert_eq!(report.outcome, Outcome::Repaired, "{report:?}");
     let (found, problems) = decoded(new.get_ref());
     assert!(problems.is_empty() && found == sound);
+}
+
+/// A recording of a stream begins at the time that the stream had, and an edit may lead to that place.
+#[test]
+fn a_damaged_recording_with_a_late_start() {
+    const START: u32 = 50_000_000;
+    const HIDDEN: u32 = 100;
+    let mut late = fragment_of_like_frames(FRAME_BYTES as u32);
+    let time = late.windows(4).rposition(|bytes| bytes == b"tfdt").unwrap() + 8;
+    late[time..time + 4].copy_from_slice(&START.to_be_bytes());
+    let edits = boxed(*b"edts", &numbers(*b"elst", &[0, 1, 0, START + HIDDEN, 0x1_0000]));
+    let mut edited = late.clone();
+    let track = late.windows(4).position(|bytes| bytes == b"trak").unwrap() + 4;
+    edited.splice(track..track, edits.iter().copied());
+    for name in [b"moov", b"trak"] {
+        let place = late.windows(4).position(|bytes| bytes == name).unwrap() - 4;
+        let length = u32::from_be_bytes(late[place..place + 4].try_into().unwrap()) + edits.len() as u32;
+        edited[place..place + 4].copy_from_slice(&length.to_be_bytes());
+    }
+    let usual = decoded(&fragment_of_like_frames(FRAME_BYTES as u32)).0.len();
+    assert_eq!(decoded(&late).0.len(), usual);
+    assert!(decoded(&edited).0.len() < usual);
+    for mut data in [late, edited] {
+        let report = check(data.as_slice(), &CheckOptions::default()).unwrap();
+        assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
+        let expected = decoded(&data).0.len();
+        let live = decode::<f32>(StreamSource::new(Cursor::new(data.clone())), &ReaderOptions::default());
+        assert_eq!(live.unwrap().samples.len(), expected);
+        let frame = data.len() - 2 * FRAME_BYTES;
+        data[frame..frame + 4].fill(0);
+        let report = check(data.as_slice(), &CheckOptions::default()).unwrap();
+        assert_eq!(report.verdict, Verdict::Damaged);
+        let mut new = Cursor::new(Vec::new());
+        let report = repair(data.as_slice(), &mut new, &RepairOptions::default()).unwrap();
+        assert_eq!(report.outcome, Outcome::Repaired, "{report:?}");
+        let (found, problems) = decoded(new.get_ref());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(found.len(), expected);
+    }
 }
 
 /// `mp4mux` of GStreamer reserves space for the description, and the disk may be full before anything else is written.

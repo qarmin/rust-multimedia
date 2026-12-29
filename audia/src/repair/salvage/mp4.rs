@@ -259,9 +259,13 @@ fn rebuild(
     (changes, shifts): (&mut Changes, &mut BTreeMap<u64, i64>),
 ) -> Result<Rebuilt> {
     let place = sound.place;
-    let edit = sound.edit;
+    let mut edit = sound.edit;
     let is_edit_right = remains.has_lengths && !sound.hides_sound;
     let table = sound.table.clone();
+    // A recording of a stream may begin at any time, a new table begins at zero.
+    let first_time = table.start();
+    edit.start = edit.start.saturating_sub(first_time);
+    edit.end = edit.end.map(|end| end.saturating_sub(first_time));
     if table.has_split_samples() {
         return Err(Error::unsupported("repairing MP3 whose frames go on in other chunks"));
     }
@@ -336,7 +340,11 @@ fn rebuild(
     } else {
         let end = sound.duration().cast_signed();
         Some(Edit {
-            start: if sound.is_start_dropped { 0 } else { edit.start },
+            start: if sound.is_start_dropped || edit.start >= end {
+                0
+            } else {
+                edit.start
+            },
             end: edit.end.map(|old| old.min(end)),
         })
     };

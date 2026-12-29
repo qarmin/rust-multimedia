@@ -356,6 +356,11 @@ impl SampleTable {
         self.rests.get(start..end).unwrap_or_default()
     }
 
+    /// When the first sample begins, which is later than zero only in recordings of streams.
+    pub(crate) fn start(&self) -> i64 {
+        self.runs.first().map_or(0, |run| run.time.max(0))
+    }
+
     pub(crate) const fn end(&self) -> i64 {
         self.end
     }

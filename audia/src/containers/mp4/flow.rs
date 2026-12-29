@@ -163,6 +163,11 @@ impl Mp4Demuxer<'_> {
         }
         for stream in &mut self.streams {
             stream.cursor = stream.table.at(stream.cursor.sample);
+            if stream.cursor.sample == 0 {
+                let silence = stream.table.start().saturating_sub(stream.start).max(0);
+                stream.start = stream.start.saturating_add(silence);
+                stream.played = stream.played.saturating_sub(silence);
+            }
         }
         self.flow = Some(flow);
         Ok(true)
