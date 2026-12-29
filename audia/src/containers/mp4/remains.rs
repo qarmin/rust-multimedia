@@ -250,6 +250,9 @@ fn read_sounds(
     let mut sounds = movie::read_tracks(input, movie, is_quicktime)?;
     let fragments: Vec<_> = parts.iter().filter(|part| part.kind == *b"moof").cloned().collect();
     fragments::read(input, movie, &fragments, &mut sounds)?;
+    for sound in &mut sounds {
+        sound.correct_edit(!fragments.is_empty());
+    }
     if sounds.is_empty() {
         return Err(Error::unsupported("the file has no track of sound"));
     }

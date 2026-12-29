@@ -3,6 +3,7 @@
 mod descriptions;
 #[cfg(feature = "mp3")]
 mod frames;
+mod quirks;
 mod steady;
 
 use alloc::{vec, vec::Vec};

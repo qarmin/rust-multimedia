@@ -35,6 +35,28 @@ pub(crate) struct SoundTrack {
 }
 
 impl SoundTrack {
+    /// Corrects what `GStreamer` writes into the list of edits. All samples have to be known.
+    pub(super) fn correct_edit(&mut self, has_fragments: bool) {
+        let delay = self
+            .time_base
+            .ticks_of_samples(self.entry.delay.into(), self.entry.sample_rate);
+        let Edit { start, end } = &mut self.edit;
+        let old_end = self.table.end();
+        if self.entry.codec == Codec::Opus && self.table.add_delay(delay) {
+            *end = end.filter(|&end| end < old_end).map(|end| end.saturating_add(delay));
+            if *start != delay {
+                *start = start.saturating_add(delay);
+            }
+        }
+        // It tells the length of the first fragment, and once a start of many hours.
+        if has_fragments && end.is_some_and(|end| self.table.goes_on_behind(end)) {
+            *end = None;
+        }
+        if *start >= self.table.end() && self.table.end() > 0 {
+            self.edit = Edit::default();
+        }
+    }
+
     /// Makes the description of the first sound the one of the track. Fragments only tell it when they are read.
     pub(super) fn begin_with_used(&mut self) {
         let used = usize::from(self.table.begin_with_used());
@@ -334,6 +356,7 @@ fn read_track(
         table.group_each(&units.map(SoundEntry::units).collect::<Vec<_>>())?;
     } else {
         match entry.units() {
+            Units::Samples { bytes } if table.split_buffers(bytes) => {}
             Units::Samples { bytes } => table.set_size(bytes),
             Units::Blocks { bytes, samples } => table.group(bytes, samples),
             Units::Packets => {}

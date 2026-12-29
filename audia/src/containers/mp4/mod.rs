@@ -212,6 +212,11 @@ impl<'a> Mp4Demuxer<'a> {
             }
         }
         let is_whole = flow.is_none();
+        if is_whole {
+            for track in &mut sound {
+                track.correct_edit(!fragments.is_empty());
+            }
+        }
         let sound = (0..).zip(sound);
         let (tracks, streams) = sound.map(|(id, track)| describe(id, track, is_whole)).unzip();
         #[cfg_attr(
