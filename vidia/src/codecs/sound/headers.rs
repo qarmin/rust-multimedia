@@ -71,9 +71,6 @@ pub(crate) fn mpeg_frame(data: &[u8]) -> Option<Frame> {
 ))]
 pub(crate) fn adts_frame(data: &[u8]) -> Option<Frame> {
     const SAMPLES: u32 = 1024;
-    const RATES: [u32; 13] = [
-        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8000, 7350,
-    ];
     let &[0xFF, flags, format, channels, length, rest, last, ..] = data else {
         return None;
     };
@@ -85,7 +82,7 @@ pub(crate) fn adts_frame(data: &[u8]) -> Option<Frame> {
     Some(Frame {
         bytes,
         samples: SAMPLES * blocks,
-        rate: *RATES.get(usize::from(format >> 2 & 0xF))?,
+        rate: *crate::codecs::aac::RATES.get(usize::from(format >> 2 & 0xF))?,
     })
     .filter(|frame| frame.bytes > LONGEST_HEADER)
 }

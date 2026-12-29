@@ -5,7 +5,10 @@ use super::{
     settings::{Pcm, SoundSettings, Wave},
 };
 use crate::{
-    codecs::sound::{ac3, headers::adts_frame},
+    codecs::{
+        aac,
+        sound::{ac3, headers::adts_frame},
+    },
     containers::{
         Demuxer,
         rewrite::{BoxedRewrite, Grain},
@@ -148,32 +151,19 @@ impl SoundFormat {
 
     /// `AudioSpecificConfig`, ISO/IEC 14496-3 section 1.6.2.1.
     fn of_aac(config: &[u8], framing: Framing) -> Option<Self> {
-        const RATES: [u32; 13] = [
-            96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8000, 7350,
-        ];
-        const EIGHT_CHANNELS: u8 = 7;
         const SAMPLES: u32 = 1024;
         const SHORT_SAMPLES: u32 = 960;
         /// With `frameLengthFlag` right behind the channels.
         const PLAIN: std::ops::RangeInclusive<u8> = 1..=4;
-        const LONG_NUMBER: u8 = 31;
         let &[first, second, ..] = config else { return None };
         let kind = first >> 3;
-        if kind == LONG_NUMBER {
-            return None;
-        }
         let is_short = PLAIN.contains(&kind) && second >> 2 & 1 == 1;
-        let rate = *RATES.get(usize::from(first << 1 & 0xF | second >> 7))?;
-        let channels = match second >> 3 & 0xF {
-            EIGHT_CHANNELS => 8,
-            // told by the sound itself
-            0 => 2,
-            count => count.into(),
-        };
+        let (rate, channels) = aac::rate_and_channels(config)?;
         Some(Self {
             codec: SoundCodec::Aac(config.to_vec()),
             rate,
-            channels,
+            // none are told by the sound itself
+            channels: if channels == 0 { 2 } else { channels },
             framing: match framing {
                 Framing::Packets(_) => Framing::Packets(Samples::Fixed(if is_short { SHORT_SAMPLES } else { SAMPLES })),
                 framing @ Framing::Frames { .. } => framing,

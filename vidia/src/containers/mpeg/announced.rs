@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::RangeInclusive};
 
-use crate::media::AudioCodec;
+use crate::{codecs::aac, media::AudioCodec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Announced {
@@ -57,19 +57,6 @@ impl Bits {
     }
 }
 
-const RATES_OF_AAC: [u32; 13] = [
-    96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8000, 7350,
-];
-
-/// By `channel_configuration`, zero when only the sound itself tells.
-const fn channels_of_aac(configuration: u8) -> u16 {
-    const EIGHT_CHANNELS: u8 = 7;
-    match configuration {
-        EIGHT_CHANNELS => 8,
-        count => count as u16,
-    }
-}
-
 impl Announced {
     fn read(codec: AudioCodec, private: Option<u8>, packet: &[u8]) -> Option<Self> {
         const DTS_OF_DVD: RangeInclusive<u8> = 0x88..=0x8F;
@@ -85,14 +72,19 @@ impl Announced {
                     .or_else(|| Self::of_dts(packet))
                     .or_else(|| Self::of_latm(packet)),
             },
+            AudioCodec::Opus => Self::of_opus(packet),
             AudioCodec::Aac
             | AudioCodec::Ac3
             | AudioCodec::Flac
             | AudioCodec::Mpeg
-            | AudioCodec::Opus
             | AudioCodec::Vorbis
             | AudioCodec::Dts => None,
         }
+    }
+
+    /// Whether the packet begins with a frame of AAC.
+    pub(super) fn is_adts(packet: &[u8]) -> bool {
+        Self::of_adts(packet).is_some()
     }
 
     /// `adts_fixed_header`, ISO/IEC 14496-3 section 1.A.2.2.1.
@@ -104,8 +96,8 @@ impl Announced {
             return None;
         }
         Some(Self {
-            rate: *RATES_OF_AAC.get(usize::from(format >> 2 & 0xF))?,
-            channels: channels_of_aac((format & 1) << 2 | more >> 6),
+            rate: *aac::RATES.get(usize::from(format >> 2 & 0xF))?,
+            channels: aac::channels((format & 1) << 2 | more >> 6),
         })
     }
 
@@ -137,12 +129,34 @@ impl Announced {
         }
         let rate = match bits.take(4) {
             RATE_IN_FULL => bits.take(24),
-            index => *RATES_OF_AAC.get(index as usize)?,
+            index => *aac::RATES.get(index as usize)?,
         };
         let configuration = Some(bits.take(4)).filter(|&channels| channels <= MOST_CHANNELS)?;
         Some(Self {
             rate,
-            channels: channels_of_aac(configuration as u8),
+            channels: aac::channels(configuration as u8),
+        })
+    }
+
+    /// Behind the `opus_control_header` that packets of Opus have in MPEG-TS. Only mono and stereo: more channels are several streams,
+    /// whose number a descriptor tells.
+    fn of_opus(packet: &[u8]) -> Option<Self> {
+        const RATE: u32 = 48_000;
+        const MARK: [u8; 2] = [0x7F, 0xE0];
+        const TRIMS: [u8; 2] = [0x10, 0x08];
+        const HAS_EXTENSION: u8 = 0x04;
+        const TRIM_BYTES: usize = 2;
+        const STEREO: u8 = 0x04;
+        let (&[first, flags], rest) = packet.split_first_chunk()?;
+        if first != MARK[0] || flags & MARK[1] != MARK[1] || flags & HAS_EXTENSION != 0 {
+            return None;
+        }
+        let size = 1 + rest.iter().take_while(|&&byte| byte == u8::MAX).count();
+        let trims = TRIMS.iter().filter(|&&trim| flags & trim != 0).count() * TRIM_BYTES;
+        let kind = rest.get(size + trims)?;
+        Some(Self {
+            rate: RATE,
+            channels: if kind & STEREO == 0 { 1 } else { 2 },
         })
     }
 
@@ -265,6 +279,15 @@ mod tests {
     #[expect(clippy::unnecessary_wraps, reason = "it is compared with what may not be found")]
     const fn announced(rate: u32, channels: u16) -> Option<Announced> {
         Some(Announced { rate, channels })
+    }
+
+    #[test]
+    fn opus_has_a_header_with_its_length_in_front() {
+        let read = |packet: &[u8]| Announced::read(AudioCodec::Opus, None, packet);
+        assert_eq!(read(&[0x7F, 0xF0, 0xD4, 0x01, 0x38, 0xFC, 0x7F]), announced(48_000, 2));
+        assert_eq!(read(&[0x7F, 0xE0, 0xFF, 0x05, 0xF8]), announced(48_000, 1));
+        assert_eq!(read(&[0x7F, 0xE0, 0xFF]), None);
+        assert_eq!(read(&[0xFC, 0x7F, 0xE0]), None);
     }
 
     #[test]

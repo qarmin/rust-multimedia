@@ -55,6 +55,8 @@ fn private_kind(mut descriptors: &[u8]) -> Kind {
             (REGISTRATION, [b'H', b'E', b'V', b'C', ..]) => return Kind::Video(VideoCodec::Hevc),
             (REGISTRATION, [b'A', b'C', b'-', b'3', ..]) => return Kind::Audio(AudioCodec::Ac3Stream),
             (REGISTRATION, [b'O', b'p', b'u', b's', ..]) => return Kind::Audio(AudioCodec::Opus),
+            // the last one tells the size of the frames
+            (REGISTRATION, [b'D', b'T', b'S', b'1'..=b'3', ..]) => return Kind::Audio(AudioCodec::Other),
             (tag, _) if AC3_DESCRIPTORS.contains(&tag) => return Kind::Audio(AudioCodec::Ac3Stream),
             (tag, _) if SOUND_DESCRIPTORS.contains(&tag) => return Kind::Audio(AudioCodec::Other),
             _ => {}

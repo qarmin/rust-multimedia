@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, ops::RangeInclusive};
 
 use super::{
     Layer, Piece,
+    announced::Announced,
     pes::{self, PREFIX, PRIVATE},
     stream::Kind,
 };
@@ -71,6 +72,14 @@ impl<'a> ProgramLayer<'a> {
             kind()
         });
     }
+}
+
+fn sound_kind(payload: &[u8]) -> Kind {
+    Kind::Audio(if Announced::is_adts(payload) {
+        AudioCodec::AacStream
+    } else {
+        AudioCodec::MpegStream
+    })
 }
 
 fn video_kind(payload: &[u8]) -> Kind {
@@ -153,7 +162,7 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
                     u32::from(code)
                 }
                 FIRST_AUDIO..=LAST_AUDIO => {
-                    self.register(u32::from(code), || Kind::Audio(AudioCodec::MpegStream));
+                    self.register(u32::from(code), || sound_kind(payload()));
                     u32::from(code)
                 }
                 PRIVATE => {

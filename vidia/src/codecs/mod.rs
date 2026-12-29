@@ -1,5 +1,7 @@
 //! Video decoders behind one push and pull interface.
 
+#[cfg(any(feature = "flv", feature = "mpegts", feature = "mpegps", feature = "convert"))]
+pub(crate) mod aac;
 #[cfg(feature = "av1")]
 #[cfg_attr(
     not(feature = "convert"),

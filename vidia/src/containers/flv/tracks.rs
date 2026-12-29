@@ -9,7 +9,7 @@ use super::{
     tag::{Body, Content, SCRIPT, TAIL, Tag},
 };
 use crate::{
-    codecs::{order::units_of_record, parameters},
+    codecs::{aac, order::units_of_record, parameters},
     media::{AudioCodec, Orientation, TimeBase, Track, TrackKind, VideoCodec, VideoTrack},
     video_reader::USUAL_DELAY,
 };
@@ -28,37 +28,63 @@ pub(super) fn metadata(data: &[u8], name: &str) -> Option<f64> {
     Some(f64::from_be_bytes(*value)).filter(|value| value.is_finite() && *value > 0.0)
 }
 
-/// A track of sound, by the first byte of a tag or by the name of the codec in newer headers.
-fn sound(first: u8, id: Option<[u8; 4]>) -> TrackKind {
+/// A track of sound, by the first byte of a tag or by the name of the codec in newer headers. The settings of the codec know better
+/// where it has some.
+fn sound(first: u8, id: Option<[u8; 4]>, config: &[u8]) -> TrackKind {
     const LOWEST_RATE: u32 = 5512;
+    const TELEPHONE_RATE: u32 = 8000;
+    const A_LAW: u8 = 7;
+    const MU_LAW: u8 = 8;
     const MP3: u8 = 2;
     const AAC: u8 = 10;
     const MP3_OF_8_KHZ: u8 = 14;
     if let Some(id) = id {
+        let codec = match &id {
+            b"mp4a" => AudioCodec::Aac,
+            b"ac-3" | b"ec-3" => AudioCodec::Ac3,
+            b"fLaC" => AudioCodec::Flac,
+            b".mp3" => AudioCodec::Mpeg,
+            b"Opus" => AudioCodec::Opus,
+            _ => AudioCodec::Other,
+        };
+        let (sample_rate, channels) = settings(codec, config).unwrap_or_default();
         return TrackKind::Audio {
-            codec: match &id {
-                b"mp4a" => AudioCodec::Aac,
-                b"ac-3" | b"ec-3" => AudioCodec::Ac3,
-                b"fLaC" => AudioCodec::Flac,
-                b".mp3" => AudioCodec::Mpeg,
-                b"Opus" => AudioCodec::Opus,
-                _ => AudioCodec::Other,
-            },
-            sample_rate: 0,
-            channels: 0,
+            codec,
+            sample_rate,
+            channels,
         };
     }
+    let codec = match first >> 4 {
+        AAC => AudioCodec::Aac,
+        MP3 | MP3_OF_8_KHZ => AudioCodec::Mpeg,
+        _ => AudioCodec::Other,
+    };
+    let told = || {
+        let rate = match (first >> 4, first >> 2 & 3) {
+            (A_LAW | MU_LAW | MP3_OF_8_KHZ, _) => TELEPHONE_RATE,
+            (_, 0) => LOWEST_RATE,
+            (_, step) => 11_025 << (step - 1),
+        };
+        (rate, u16::from(first & 1) + 1)
+    };
+    let (sample_rate, channels) = settings(codec, config).unwrap_or_else(told);
     TrackKind::Audio {
-        codec: match first >> 4 {
-            AAC => AudioCodec::Aac,
-            MP3 | MP3_OF_8_KHZ => AudioCodec::Mpeg,
-            _ => AudioCodec::Other,
-        },
-        sample_rate: match first >> 2 & 3 {
-            0 => LOWEST_RATE,
-            step => 11_025 << (step - 1),
-        },
-        channels: u16::from(first & 1) + 1,
+        codec,
+        sample_rate,
+        channels,
+    }
+}
+
+/// Rate and channels in the settings of a codec.
+fn settings(codec: AudioCodec, config: &[u8]) -> Option<(u32, u16)> {
+    const RATE_OF_OPUS: u32 = 48_000;
+    const CHANNELS_OF_OPUS: usize = 9;
+    match codec {
+        AudioCodec::Aac => aac::rate_and_channels(config).filter(|&(_, channels)| channels > 0),
+        AudioCodec::Opus if config.starts_with(b"OpusHead") => {
+            Some((RATE_OF_OPUS, config.get(CHANNELS_OF_OPUS).copied()?.into()))
+        }
+        _ => None,
     }
 }
 
@@ -131,6 +157,7 @@ impl FlvDemuxer<'_> {
         if body.content == Content::Nothing {
             return;
         }
+        let config = if body.content == Content::Config { payload } else { &[] };
         let kind = if let Some(codec) = body.codec {
             if size.is_none() {
                 without_size.insert(id);
@@ -149,7 +176,7 @@ impl FlvDemuxer<'_> {
                 scanning: None,
             })
         } else {
-            sound(data.first().copied().unwrap_or(0), body.id())
+            sound(data.first().copied().unwrap_or(0), body.id(), config)
         };
         self.info.tracks.push(Track {
             id,
@@ -159,11 +186,7 @@ impl FlvDemuxer<'_> {
             packet_count: None,
             byte_count: None,
             nominal_frame_rate: body.codec.and_then(|_| metadata(script, "framerate")),
-            codec_config: if body.content == Content::Config {
-                payload.to_vec()
-            } else {
-                Vec::new()
-            },
+            codec_config: config.to_vec(),
         });
     }
 
@@ -204,5 +227,22 @@ mod tests {
         assert_eq!(coded_size(VideoCodec::Vp9, frame, &key), Some((352, 288)));
         assert_eq!(coded_size(VideoCodec::Vp9, Content::Config, &key), None);
         assert_eq!(coded_size(VideoCodec::Vp9, frame, &key[..6]), None);
+    }
+
+    #[test]
+    fn settings_tell_more_about_sound_than_tags() {
+        let read = |first, id: Option<&[u8; 4]>, config| match sound(first, id.copied(), config) {
+            TrackKind::Audio {
+                sample_rate, channels, ..
+            } => (sample_rate, channels),
+            _ => unreachable!(),
+        };
+        // every tag with AAC says 44.1 kHz and stereo
+        assert_eq!(read(0xAF, None, &[0x11, 0x88]), (48_000, 1));
+        assert_eq!(read(0xAF, None, &[]), (44_100, 2));
+        assert_eq!(read(0x90, Some(b"mp4a"), &[0x12, 0x10]), (44_100, 2));
+        assert_eq!(read(0x90, Some(b"Opus"), b"OpusHead\x01\x06\0\0"), (48_000, 6));
+        assert_eq!(read(0x72, None, &[]), (8000, 1));
+        assert_eq!(read(0x2E, None, &[]), (44_100, 1));
     }
 }
