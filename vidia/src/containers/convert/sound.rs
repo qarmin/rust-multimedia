@@ -7,7 +7,7 @@ use super::{
 use crate::{
     codecs::{
         aac,
-        sound::{ac3, dts, headers::adts_frame},
+        sound::{ac3, dts, headers::adts_frame, vorbis},
     },
     containers::{
         Demuxer,
@@ -86,7 +86,7 @@ impl SoundFormat {
             Some(SoundSettings::Vorbis(headers, blocks)) => {
                 let found = Self::of_codec(SoundCodec::Vorbis(headers), track)?;
                 return Some(Self {
-                    framing: Framing::Packets(Samples::Vorbis(blocks, None)),
+                    framing: Framing::Packets(Samples::Vorbis(vorbis::Count::new(blocks))),
                     ..found
                 });
             }

@@ -368,8 +368,6 @@ fn sound_times(data: &[u8]) -> Vec<Vec<(Vec<u8>, Option<f64>)>> {
 /// Only the first packet of a page has a time there.
 #[test]
 fn sound_of_ogg_gets_its_times() {
-    /// The times between those of pages are guessed where a part begins, and blocks of Vorbis differ in length.
-    const TOLERANCES: [f64; 2] = [0.04, TOLERANCE];
     /// Opus counts what comes before the beginning of its sound.
     const LEADS: [f64; 2] = [0.0, 0.0065];
     let data = sample("remux/vorbis_opus.ogv");
@@ -382,7 +380,7 @@ fn sound_of_ogg_gets_its_times() {
         assert!(is_intact(&file));
         let new = sound_times(&file);
         assert_eq!(new.len(), old.len());
-        for (((old, new), tolerance), lead) in old.iter().zip(&new).zip(TOLERANCES).zip(LEADS) {
+        for ((old, new), lead) in old.iter().zip(&new).zip(LEADS) {
             assert!(new.len() >= least, "{start}: {}", new.len());
             let skipped = old.len() - new.len();
             let mut told = 0;
@@ -393,7 +391,7 @@ fn sound_of_ogg_gets_its_times() {
                 };
                 told += 1;
                 let distance = (old - lead - shown - new).abs();
-                assert!(distance <= tolerance, "{start}: {old} became {new}");
+                assert!(distance <= TOLERANCE, "{start}: {old} became {new}");
             }
             assert!(told > 0);
         }

@@ -15,8 +15,7 @@ pub(super) enum Samples {
     Unknown,
     Fixed(u32),
     Opus,
-    /// With the size of the block before.
-    Vorbis(vorbis::Blocks, Option<u32>),
+    Vorbis(vorbis::Count),
     /// So many bytes are one.
     Blocks(usize),
 }
@@ -28,17 +27,7 @@ impl Samples {
             Self::Unknown => None,
             Self::Fixed(count) => Some(*count),
             Self::Opus => opus_samples(packet),
-            Self::Vorbis(blocks, before) => {
-                let Some(size) = blocks.size(packet) else {
-                    return Some(0);
-                };
-                match before.replace(size) {
-                    Some(before) => Some((before + size) / 4),
-                    // the first block of a stream has none before it to overlap with
-                    None if time == Some(0) => Some(0),
-                    None => Some(size / 2),
-                }
-            }
+            Self::Vorbis(count) => Some(count.of(packet, time == Some(0))),
             Self::Blocks(size) => u32::try_from(packet.len() / (*size).max(1)).ok(),
         }
     }

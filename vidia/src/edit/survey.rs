@@ -7,7 +7,7 @@ use super::{
     times::interpolate,
 };
 #[cfg(feature = "convert")]
-use crate::format::ContainerFormat;
+use crate::{codecs::sound::vorbis, containers::convert::SoundSettings, format::ContainerFormat};
 use crate::{
     containers::rewrite::{Abilities, Begin, BoxedRewrite},
     control::{Control, Meter, Stage, Unit},
@@ -34,6 +34,8 @@ pub(crate) struct Times {
     ends: Vec<Option<i64>>,
     /// Packets whose time the file tells.
     pub(crate) told: BTreeSet<usize>,
+    /// Where the next packet begins when it does not tell it, as far as the length of the last one is known.
+    expected: Option<i64>,
 }
 
 pub(crate) enum Content {
@@ -71,10 +73,17 @@ struct Source {
     collected: Collected,
     sizes: Vec<u32>,
     is_behind: bool,
+    /// Tells where the packets of Vorbis begin between those with a time.
+    #[cfg(feature = "convert")]
+    vorbis: Option<vorbis::Count>,
 }
 
 impl Source {
-    fn new(track: &Track) -> Self {
+    #[cfg_attr(
+        not(feature = "convert"),
+        expect(unused_variables, reason = "only conversion counts samples")
+    )]
+    fn new(track: &Track, demuxer: &BoxedRewrite<'_>) -> Self {
         Self {
             track: track.clone(),
             collected: match track.kind {
@@ -83,13 +92,24 @@ impl Source {
             },
             sizes: Vec::new(),
             is_behind: false,
+            #[cfg(feature = "convert")]
+            vorbis: match demuxer.sound_settings(track.id) {
+                Some(SoundSettings::Vorbis(_, blocks)) => Some(vorbis::Count::new(blocks)),
+                _ => None,
+            },
         }
     }
 
     fn add(&mut self, packet: &Packet<'_>, end: Option<i64>, last_wanted: f64) {
         match &mut self.collected {
             Collected::Video(collector) => collector.add(packet),
-            Collected::Other(times) => times.add(packet.pts, end),
+            Collected::Other(times) => {
+                times.add(packet.pts, end);
+                #[cfg(feature = "convert")]
+                if let Some(count) = &mut self.vorbis {
+                    times.expect_next(count.of(&packet.data, times.count() == 1));
+                }
+            }
         }
         self.sizes.push(packet.data.len() as u32);
         let time = packet.dts.or(packet.pts);
@@ -124,7 +144,7 @@ fn new_sources(demuxer: &BoxedRewrite<'_>, dropped: &[u32]) -> Vec<Source> {
     let tracks = demuxer.info().tracks.iter();
     tracks
         .filter(|track| !dropped.contains(&track.id))
-        .map(Source::new)
+        .map(|track| Source::new(track, demuxer))
         .collect()
 }
 
@@ -372,8 +392,14 @@ impl Times {
         if start.is_some() {
             self.told.insert(self.starts.len());
         }
-        self.starts.push(start);
+        self.starts.push(start.or(self.expected.take()));
         self.ends.push(end);
+    }
+
+    #[cfg(feature = "convert")]
+    fn expect_next(&mut self, samples: u32) {
+        let last = self.starts.last().copied().flatten();
+        self.expected = last.map(|start| start.saturating_add(samples.into()));
     }
 
     fn finish(&mut self, base: TimeBase) {

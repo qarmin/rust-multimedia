@@ -56,6 +56,8 @@ pub(crate) struct Kept {
     pub(crate) is_spliced: bool,
     /// Its likely time in the old file, for a packet at the start of a part that does not tell it.
     pub(crate) guessed: Option<i64>,
+    /// Where it is likely over in the old file, for such a packet of sound.
+    pub(crate) guessed_end: Option<i64>,
     /// Settings that the packets left out in front of it announced.
     pub(crate) config: Option<Vec<u8>>,
     /// The packet with such settings added, when they belong into it.
@@ -234,18 +236,19 @@ impl<'a> NewPacket<'a> {
             let time = moved(time);
             kept.within.map_or(time, |(start, end)| time.max(start).min(end))
         };
+        let end = details.end.or(kept.guessed_end);
         let distance = |time: Option<i64>| time.map_or(0, |time| moved(time).abs_diff(within(time)).cast_signed());
         Self {
             track: packet.track,
             key: kept.key,
             is_spliced: kept.is_spliced,
-            unwanted: (distance(packet.pts.or(kept.guessed)), distance(details.end)),
+            unwanted: (distance(packet.pts.or(kept.guessed)), distance(end)),
             pts: packet.pts.or(kept.guessed).map(within),
             dts: packet.dts.or(kept.guessed).map(within),
             config: packet.new_config.or(kept.config),
             data: kept.data.map_or(packet.data, Cow::Owned),
             details: Details {
-                end: details.end.map(within),
+                end: end.map(within),
                 ..details
             },
         }

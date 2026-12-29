@@ -456,10 +456,15 @@ impl<'a> Converter<'a> {
             return self.add_uncompressed(packet, grain, index);
         }
         let time = channel.clock.as_mut().map_or(time, |(clock, samples)| {
+            let mut count = samples.of(&packet.data, time);
             if packet.is_spliced {
                 clock.forget();
+                if let (Samples::Vorbis(_), Some(start), Some(end)) = (samples, time, packet.details.end) {
+                    let end = to_samples(end.saturating_add(packet.unwanted.1));
+                    count = u32::try_from(end.saturating_sub(start)).ok().or(count);
+                }
             }
-            Some(clock.tick(time, samples.of(&packet.data, time)))
+            Some(clock.tick(time, count))
         });
         self.inner
             .add(plain_packet(channel.number, of_samples(time.unwrap_or(0)), packet.data))

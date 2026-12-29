@@ -39,6 +39,8 @@ struct TrackPlan {
     pictures: Option<Arc<Pictures>>,
     /// Likely times of packets at the start of a run that the old file does not tell.
     guessed: BTreeMap<usize, i64>,
+    /// Likely ends of the packets of sound that begin a run. A block of Vorbis does not tell its share of what overlaps with the one before.
+    guessed_ends: BTreeMap<usize, i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +107,7 @@ impl TrackPlan {
             within: run.within,
             is_spliced: number == run.packets.start && number > 0,
             guessed: self.guessed.get(&number).copied(),
+            guessed_end: self.guessed_ends.get(&number).copied(),
             ..Kept::default()
         };
         if number == run.packets.start
@@ -481,6 +484,12 @@ impl Plan {
         }
         if abilities.takes_guesses {
             let starts = plan.runs.iter().map(|run| run.packets.start);
+            if is_sound {
+                plan.guessed_ends = starts
+                    .clone()
+                    .filter_map(|start| Some((start, times.span(start)?.1)))
+                    .collect();
+            }
             let untold = starts.filter(|start| !times.told.contains(start));
             plan.guessed = untold.filter_map(|start| Some((start, times.span(start)?.0))).collect();
         }

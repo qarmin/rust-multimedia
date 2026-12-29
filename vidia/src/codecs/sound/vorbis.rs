@@ -109,6 +109,32 @@ impl Blocks {
     }
 }
 
+/// Counts the samples of packets that follow one another.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Count {
+    blocks: Blocks,
+    /// Size of the block before.
+    before: Option<u32>,
+}
+
+impl Count {
+    pub(crate) const fn new(blocks: Blocks) -> Self {
+        Self { blocks, before: None }
+    }
+
+    /// `is_first` tells that the stream begins with this packet, whose block has none before it to overlap with.
+    pub(crate) fn of(&mut self, packet: &[u8], is_first: bool) -> u32 {
+        let Some(size) = self.blocks.size(packet) else {
+            return 0;
+        };
+        match self.before.replace(size) {
+            Some(before) => (before + size) / 4,
+            None if is_first => 0,
+            None => size / 2,
+        }
+    }
+}
+
 /// Section 3.2.1.
 fn skip_codebook(bits: &mut Bits<'_>) -> Option<()> {
     const SYNC: u32 = 0x56_43_42;
