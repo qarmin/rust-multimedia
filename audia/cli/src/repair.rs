@@ -1,6 +1,7 @@
 use std::{
     error::Error,
     ffi::OsString,
+    fs,
     io::{self, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -73,6 +74,9 @@ pub(crate) fn run(args: &Args) -> Result<Status, Box<dyn Error>> {
         reference: args.reference.as_deref().map(read_reference).transpose()?,
         control: stop::control(),
     };
+    if let Some(directory) = &args.output {
+        fs::create_dir_all(directory).map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    }
     files::for_each(&args.files, args.threads, args.json, |path| {
         let target = target_of(path, args.output.as_deref());
         let repair = if args.force {
