@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::{
     FIRST_DESCRIPTION,
     boxes::{Mp4Box, kind},
+    doubt::correct_count,
     edits::{LastShown, Shifts, apply_edits, length_of_samples, parse_edits},
     runs::Runs,
     sample_entry::{Handler, SampleEntry},
@@ -374,7 +375,7 @@ fn parse_table<'a>(stbl: &Mp4Box<'a>, entry: &SampleEntry) -> Result<Option<Samp
         }),
         _ => None,
     };
-    Ok(Some(SampleTable {
+    let mut table = SampleTable {
         time_to_sample: Records::parse(&mut time_to_sample)?.into(),
         composition: full_box(stbl, kind::CTTS, "ctts box")?
             .map(|mut reader| Records::parse(&mut reader))
@@ -393,5 +394,7 @@ fn parse_table<'a>(stbl: &Mp4Box<'a>, entry: &SampleEntry) -> Result<Option<Samp
         has_steps_back: false,
         #[cfg(feature = "repair")]
         keeps_homeless: false,
-    }))
+    };
+    correct_count(&mut table);
+    Ok(Some(table))
 }

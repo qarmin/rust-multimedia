@@ -35,18 +35,34 @@ pub(super) struct Tag {
 
 impl Tag {
     pub(super) fn parse(data: &[u8], start: usize) -> Option<Self> {
+        Self::parse_kind(data, start, |kind| matches!(kind, AUDIO | VIDEO | SCRIPT))
+    }
+
+    fn parse_kind(data: &[u8], start: usize, is_known: impl Fn(u8) -> bool) -> Option<Self> {
         let header = data.get(start..)?.first_chunk::<TAG_HEADER>()?;
         let &[kind, s2, s1, s0, t2, t1, t0, t3, 0, 0, 0] = header else {
             return None;
         };
-        let is_known = matches!(kind & !ENCRYPTED, AUDIO | VIDEO | SCRIPT);
-        is_known.then(|| Self {
+        is_known(kind & !ENCRYPTED).then(|| Self {
             kind: kind & !ENCRYPTED,
             is_encrypted: kind & ENCRYPTED != 0,
             start,
             size: u32::from_be_bytes([0, s2, s1, s0]) as usize,
             time: i64::from(i32::from_be_bytes([t3, t2, t1, t0])),
         })
+    }
+
+    /// Whether a tag of a kind that no program knows ends the file, as servers of Real leave their own notes there. In all other places, and
+    /// when the kind is a single bit away from a known one, it is taken for a damaged tag.
+    pub(super) fn is_foreign_end(data: &[u8], start: usize) -> bool {
+        const LEAST_WRONG_BITS: u32 = 2;
+        let Some(&kind) = data.get(start) else { return false };
+        let is_far = |known: u8| (kind ^ known).count_ones() >= LEAST_WRONG_BITS;
+        let has_own_kind = [AUDIO, VIDEO, SCRIPT]
+            .iter()
+            .all(|&known| is_far(known) && is_far(known | ENCRYPTED));
+        let tag = Self::parse_kind(data, start, |_| true);
+        has_own_kind && tag.is_some_and(|tag| tag.end() + TAIL == data.len() && tag.is_confirmed(data))
     }
 
     pub(super) const fn body(self) -> usize {
