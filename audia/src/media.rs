@@ -287,7 +287,7 @@ impl TimeBase {
     }
 
     /// Ticks in a second, for units that are a whole part of one.
-    #[cfg(all(any(feature = "mp4", feature = "matroska"), feature = "repair"))]
+    #[cfg(any(feature = "mp4", all(feature = "matroska", feature = "repair")))]
     pub(crate) const fn denominator(self) -> u32 {
         self.denominator
     }
