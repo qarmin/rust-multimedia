@@ -185,6 +185,19 @@ fn streams_without_their_start_are_read_on() {
     }
 }
 
+/// Its pictures alone would make a file of another container, without the sound and under the wrong name.
+#[test]
+fn a_cut_off_mxf_is_not_turned_into_another_file() {
+    let data = read("mxf/clip.mxf");
+    let cut = &data[..data.len() / 10 * 7];
+    assert_eq!(check(cut, &CheckOptions::default()).unwrap().verdict, Verdict::Damaged);
+    let result = fix(cut);
+    assert!(
+        matches!(&result, Outcome::Unrecoverable(reason) if reason.contains("trimming")),
+        "{result:?}"
+    );
+}
+
 /// Pictures of zeros pass some decoders, and a check that gives up says nothing about what follows.
 #[test]
 fn a_result_called_verified_is_intact() {

@@ -145,6 +145,11 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
     }
     let mut reason = "nothing in the file describes its content".to_owned();
     let opened = rewrite::open(data, options.limits, options.control.flag()).ok();
+    if opened.is_some() && rewrite::check_is_written(data).is_err() {
+        options.control.finish();
+        let reason = "files of this container are only read; trimming into MP4 or Matroska keeps what is left of it";
+        return Ok(Outcome::Unrecoverable(reason.to_owned()));
+    }
     let attempts = opened.map(|demuxer| (Method::Rewritten, demuxer)).into_iter();
     let search = || {
         let control = &options.control;

@@ -331,7 +331,7 @@ pub(crate) trait Writer<'a> {
 pub(crate) type BoxedWriter<'a> = Box<dyn Writer<'a> + 'a>;
 
 /// An error when files like this one cannot be written.
-#[cfg(feature = "edit")]
+#[cfg(any(feature = "edit", feature = "repair"))]
 pub(crate) fn check_is_written(data: &[u8]) -> Result<()> {
     if ContainerFormat::detect(data) == Some(ContainerFormat::Mxf) {
         return Err(Error::Unsupported("writing into a file of this container".to_owned()));
