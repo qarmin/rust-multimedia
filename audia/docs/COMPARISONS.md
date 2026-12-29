@@ -30,8 +30,8 @@ Only what the library has now is counted for audia; what is planned is in [TODO.
 | | audia | lofty |
 |---|---|---|
 | license | MIT, tables of Opus, Speex, Musepack and Monkey's Audio BSD-3-Clause | MIT OR Apache-2.0 |
-| tags | reading and writing of ID3v1, ID3v2, APEv2, Vorbis Comment, MP4, RIFF INFO, AIFF, WMA, CAF, FLV, Matroska | reading and writing of ID3v1, ID3v2, APEv2, Vorbis Comment, MP4, RIFF INFO, AIFF |
-| chapters | reading and writing in ID3v2, Vorbis Comment, MP4 (box of Nero and track of text), Matroska and WMA (marks), reading of cue sheets in tags, writing in APE tags and changing those in Vorbis Comment, reading and writing of the text of `.cue` files | not compared |
+| tags | reading and writing of ID3v1, ID3v2, APEv2, Vorbis Comment, MP4, RIFF INFO, AIFF, WMA, CAF, FLV, Matroska | reading and writing of ID3v1, ID3v2, APEv2, Vorbis Comment, MP4, RIFF INFO, AIFF, Lyrics3, text of DSDIFF |
+| chapters | reading and writing in ID3v2, Vorbis Comment, MP4 (box of Nero and track of text), Matroska and WMA (marks), reading of cue sheets in tags, writing in APE tags and changing those in Vorbis Comment, reading and writing of the text of `.cue` files | frames of ID3v2 (`CHAP`, `CTOC`) |
 | decoding | yes | no |
 
 ### rusty-chromaprint 0.3.0 (fingerprints)
