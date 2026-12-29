@@ -580,3 +580,46 @@ fn a_repaired_file_with_pictures_tells_its_length() {
     let (file, _) = repaired(&beside_pictures(false));
     assert_whole(&file, "without");
 }
+
+#[test]
+fn a_first_frame_that_describes_the_sound_tells_its_new_length() {
+    const SAMPLES: u32 = 1152;
+    const RATE: u32 = 44_100;
+    const FRAME_BYTES: usize = 417;
+    const NAME: usize = 36;
+    const HEADER: [u8; 4] = [0xFF, 0xFB, 0x90, 0x40];
+    const COUNT: usize = 100;
+    let chunk = |id: &[u8], body: &[u8]| {
+        let mut chunk = [id, &(body.len() as u32).to_le_bytes(), body].concat();
+        chunk.resize(chunk.len().next_multiple_of(2), 0);
+        chunk
+    };
+    let list = |name: &[u8], body: &[u8]| chunk(b"LIST", &[name, body].concat());
+    let mut header = [b"auds".to_vec(), vec![0; 52]].concat();
+    for (place, value) in [(20, SAMPLES), (24, RATE), (32, COUNT as u32 + 2)] {
+        header[place..place + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut format = [0x55, 0, 2, 0].to_vec();
+    format.extend(RATE.to_le_bytes());
+    format.extend([0x80, 0x3E, 0, 0, (SAMPLES & 0xFF) as u8, (SAMPLES >> 8) as u8, 0, 0]);
+    let stream = [chunk(b"strh", &header), chunk(b"strf", &format)].concat();
+    let descriptions = [chunk(b"avih", &[0; 56]), list(b"strl", &stream)].concat();
+    let silent = [&HEADER[..], &[0; FRAME_BYTES - 4]].concat();
+    let mut description = silent.clone();
+    description[NAME..NAME + 4].copy_from_slice(b"Xing");
+    description[NAME + 7] = 1;
+    description[NAME + 8..NAME + 12].copy_from_slice(&(COUNT as u32).to_be_bytes());
+    let movie = [
+        chunk(b"00wb", &[0; 1152]),
+        chunk(b"00wb", &description),
+        chunk(b"00wb", &silent).repeat(COUNT),
+    ]
+    .concat();
+    let parts = [b"AVI ".to_vec(), list(b"hdrl", &descriptions), list(b"movi", &movie)];
+    let mut file = chunk(b"RIFF", &parts.concat());
+    file.truncate(file.len() / 2);
+    let (file, _) = repaired(&file);
+    let place = find(&file, *b"Xing")[0];
+    let told = u32::from_be_bytes(file[place + 8..place + 12].try_into().unwrap());
+    assert_eq!(told as usize, sound_chunks(&file).len() - 2);
+}

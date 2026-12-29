@@ -146,6 +146,31 @@ impl<'w> MpegWriter<'w> {
     }
 }
 
+/// The description of a file that lost its end, when it told more than the frames behind it, which have these sizes. `None` for one that is right, and for a frame that describes nothing.
+#[cfg(feature = "avi")]
+pub(crate) fn shortened(description: &[u8], sizes: impl Iterator<Item = u64>) -> Option<Vec<u8>> {
+    let told = StreamInfo::parse(description)?.frames?;
+    let (mut frame, layout) = as_xing(description)?;
+    let mut places = Places::default();
+    let (mut frames, mut bytes) = (0, frame.len() as u64);
+    for size in sizes {
+        places.add(frames, bytes);
+        frames += 1;
+        bytes += size;
+    }
+    if frames >= u64::from(told) {
+        return None;
+    }
+    set(&mut frame, layout.frames, &(frames as u32).to_be_bytes());
+    set(
+        &mut frame,
+        layout.bytes,
+        &u32::try_from(bytes).unwrap_or(u32::MAX).to_be_bytes(),
+    );
+    set(&mut frame, layout.table, &places.table(frames, bytes));
+    Some(frame)
+}
+
 fn set(frame: &mut [u8], place: Option<usize>, data: &[u8]) {
     if let Some(field) = place.and_then(|place| frame.get_mut(place..place + data.len())) {
         field.copy_from_slice(data);

@@ -44,7 +44,7 @@ pub(crate) struct MovieChunk {
 }
 
 impl MovieChunk {
-    pub(super) fn stream(self) -> usize {
+    pub(crate) fn stream(self) -> usize {
         let [tens, ones, ..] = self.id;
         usize::from(tens.wrapping_sub(b'0')) * 10 + usize::from(ones.wrapping_sub(b'0'))
     }

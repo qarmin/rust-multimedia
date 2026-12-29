@@ -8,6 +8,8 @@ use alloc::{boxed::Box, format, vec::Vec};
 use core::ops::Range;
 
 use self::info::StreamInfo;
+#[cfg(all(feature = "repair", feature = "avi"))]
+pub(crate) use self::writer::shortened;
 #[cfg(feature = "repair")]
 pub(crate) use self::{
     info::{Gapless, told_music},
