@@ -162,6 +162,9 @@ pub struct Report {
     pub frames: u64,
 }
 
+/// Reading the packets of such a file tells next to nothing about it.
+const NOTHING_KNOWN: &str = "no track is known to hold pictures or sound";
+
 /// Collects problems up to the limit.
 #[derive(Debug, Default)]
 struct Findings {
@@ -314,6 +317,9 @@ fn check_streams<'a>(
     let meter = options.control.stage(Stage::Reading, Unit::Bytes, length as u64, share);
     let counts = read_all_packets(demuxer, &tracks, options, &meter, (report, findings, &mut sounds))?;
     drop(meter);
+    if report.packets > 0 && tracks.iter().all(|track| matches!(track.kind, TrackKind::Other)) {
+        findings.unsupported.insert(NOTHING_KNOWN.to_owned());
+    }
     let share = (1.0 - share) / videos.max(1) as f64;
     demuxer.verify_checksums(false);
     for error in demuxer.structure_errors() {

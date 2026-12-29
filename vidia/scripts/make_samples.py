@@ -635,6 +635,8 @@ REMUX = [
 WMV2_SPATIAL = "unsupported/wmv2_spatial.avi"
 UNSUPPORTED = [
     Sample(WMV2_SPATIAL, pattern("64x48", frames=4), ["-c:v", "wmv2", "-g", "1"]),
+    # ffmpeg stores codecs that Blu-ray discs do not have as private data
+    Sample("unsupported/private.m2ts", pattern("64x48", frames=8), mpeg4()),
 ]
 
 SAMPLES = [
