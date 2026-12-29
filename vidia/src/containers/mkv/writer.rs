@@ -130,6 +130,8 @@ struct MkvWriter<'a> {
     cue_track: Option<u32>,
     /// Ticks until the last packet begins.
     last_time: i64,
+    /// Ticks until the last one is over, as far as something tells its length.
+    last_end: i64,
     /// Those of the packet written last in each track.
     times: BTreeMap<u32, i64>,
     video: Option<NewVideo>,
@@ -165,6 +167,14 @@ impl<'a> Writer<'a> for MkvWriter<'a> {
         let delay = self.delay_of(&packet);
         let time = packet.pts.unwrap_or(0).saturating_add(delay).max(0);
         self.last_time = self.last_time.max(time);
+        let length = packet
+            .pts
+            .zip(packet.details.end)
+            .map(|(start, end)| end.saturating_sub(start));
+        let length = length
+            .or_else(|| self.source.length_of_packet(packet.track))
+            .unwrap_or(0);
+        self.last_end = self.last_end.max(time.saturating_add(length));
         let last_cue = self.cues.last().map(|cue| cue.time.cast_signed());
         let is_due = last_cue.is_none_or(|last| self.base.seconds(time.saturating_sub(last)) >= CUE_SPACING);
         let is_cue = is_leading && packet.key && is_due;
@@ -222,14 +232,16 @@ impl<'a> Writer<'a> for MkvWriter<'a> {
 
     fn finish(mut self: Box<Self>) -> Result<Output<'a>> {
         self.clusters.finish_cluster();
-        let measured = self.last_time as f64;
+        // a length of nothing is none
+        let measured = self.last_time.max(1) as f64;
         let ticks = |seconds: f64| seconds * f64::from(self.base.denominator) / f64::from(self.base.numerator.max(1));
         let stated = self.source.info.duration.map(|duration| duration.as_secs_f64());
         let longest = measured + ticks(LONGEST_LAST_FRAME);
         // a longer one is what the program of an unfinished recording expected
         let stated = stated.map(ticks).filter(|&stated| stated <= longest);
         let wanted = self.changes.duration().map(ticks).or(stated);
-        let duration = wanted.map_or(measured, |wanted| wanted.clamp(measured, longest));
+        let wanted = wanted.filter(|&wanted| wanted >= measured);
+        let duration = wanted.unwrap_or(self.last_end as f64).clamp(measured, longest);
         let mut head = Vec::new();
         self.source.write_info(&mut head, duration);
         self.source
@@ -362,10 +374,18 @@ impl<'a> MkvDemuxer<'a> {
             cues: Vec::new(),
             cue_track: cue_track.map(|track| track.info.id),
             last_time: 0,
+            last_end: 0,
             times: BTreeMap::new(),
             video: None,
             delays: BTreeMap::new(),
         })
+    }
+
+    /// Ticks for which a track says that every picture or frame of sound is shown.
+    fn length_of_packet(&self, track: u32) -> Option<i64> {
+        let info = &self.track(track)?.info;
+        let seconds = info.nominal_frame_rate?.recip();
+        Some((seconds / info.time_base.seconds(1)).round() as i64)
     }
 
     /// The description of the segment with a new duration in ticks.

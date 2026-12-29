@@ -13,6 +13,7 @@ use vidia::{
 
 use crate::support::{UNFINISHED, corpus};
 
+const MKV: &str = "mkv/audio.mkv";
 const MKV_DURATION: &[u8] = &[0x44, 0x89, 0x88];
 /// The name of the description, its size and the start of its checksum.
 const MKV_INFO: &[u8] = &[0x15, 0x49, 0xa9, 0x66, 0xa6, CHECKSUM];
@@ -38,8 +39,8 @@ fn put(file: &mut [u8], at: usize, bytes: &[u8]) {
 }
 
 /// A finished file with another length in its header.
-fn mkv_with_length(milliseconds: f64) -> Vec<u8> {
-    let mut file = read("mkv/audio.mkv");
+fn mkv_with_length(name: &str, milliseconds: f64) -> Vec<u8> {
+    let mut file = read(name);
     let info = behind(&file, MKV_INFO);
     file[info - 1] = VOID;
     let at = behind(&file, MKV_DURATION);
@@ -48,8 +49,8 @@ fn mkv_with_length(milliseconds: f64) -> Vec<u8> {
 }
 
 /// As a program leaves it that is killed while it writes.
-fn killed_mkv(milliseconds: f64) -> Vec<u8> {
-    let mut file = mkv_with_length(milliseconds);
+fn killed_mkv(name: &str, milliseconds: f64) -> Vec<u8> {
+    let mut file = mkv_with_length(name, milliseconds);
     let cues = file.windows(4).rposition(|window| window == MKV_CUES).unwrap();
     file.truncate(cues);
     let at = behind(&file, MKV_SEGMENT);
@@ -85,10 +86,10 @@ fn killed_avi() -> Vec<u8> {
 fn unfinished_files() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("live", read(UNFINISHED)),
-        ("zero", mkv_with_length(0.0)),
-        ("no number", mkv_with_length(f64::NAN)),
-        ("killed at zero", killed_mkv(0.0)),
-        ("killed", killed_mkv(33_300.0)),
+        ("zero", mkv_with_length(MKV, 0.0)),
+        ("no number", mkv_with_length(MKV, f64::NAN)),
+        ("killed at zero", killed_mkv(MKV, 0.0)),
+        ("killed", killed_mkv(MKV, 33_300.0)),
         ("flv", flv_with_length(33.3)),
         ("avi", killed_avi()),
     ]
@@ -132,9 +133,9 @@ fn a_recording_without_the_right_length_is_damaged() {
 #[test]
 fn a_length_that_is_nearly_right_is_no_damage() {
     let files = [
-        mkv_with_length(900.0),
-        mkv_with_length(33_300.0),
-        killed_mkv(1000.0),
+        mkv_with_length(MKV, 900.0),
+        mkv_with_length(MKV, 33_300.0),
+        killed_mkv(MKV, 1000.0),
         flv_with_length(0.0),
         flv_with_length(1.5),
     ];
@@ -173,4 +174,33 @@ fn an_avi_file_gets_back_the_speed_of_its_sound() {
     assert_eq!(new.1, old.1);
     let base = |info: &MediaInfo| info.tracks[1].time_base.seconds(1);
     assert!((base(&new.0) - base(&old.0)).abs() < 1e-9);
+}
+
+/// The sound begins earlier than the only picture, at whose time the file ends.
+#[test]
+fn a_recording_of_one_picture_gets_a_length() {
+    /// Kind, size and track, time and flags.
+    const BLOCK_HEADER: usize = 1 + 2 + 4;
+    const BLOCK: u8 = 0xa3;
+    let mut file = killed_mkv("mkv/audio_opus.mkv", 0.0);
+    let places = {
+        let mut demuxer = containers::open(&file, Limits::default(), &Cancel::default()).unwrap();
+        [(); 3].map(|()| {
+            let packet = demuxer.next_packet().unwrap().unwrap();
+            packet.offset as usize..packet.offset as usize + packet.data.len()
+        })
+    };
+    let [_, second_picture, sound] = places;
+    let block = &mut file[second_picture.start - BLOCK_HEADER];
+    assert_eq!(std::mem::replace(block, VOID), BLOCK);
+    file.truncate(sound.end);
+    let Outcome::Repaired(result) = repair(&file, &RepairOptions::default()).unwrap() else {
+        panic!("not repaired");
+    };
+    let new = result.output.to_bytes();
+    let report = check(&new, &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Intact, "{report:?}");
+    let (info, packets) = content(&new);
+    assert_eq!(packets.len(), 2);
+    assert_eq!(info.duration, Some(Duration::from_millis(40)));
 }
