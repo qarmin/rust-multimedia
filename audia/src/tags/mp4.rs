@@ -147,6 +147,11 @@ impl ItemList {
         self.items.extend(missing);
     }
 
+    pub(super) fn push_texts(&mut self, kind: [u8; 4], texts: Vec<String>) {
+        let values: Vec<_> = texts.into_iter().map(|text| (UTF8, text.into_bytes().into())).collect();
+        self.push(kind, &values);
+    }
+
     pub(super) fn render(&self) -> Parts {
         let mut data = Parts::default();
         for item in &self.items {

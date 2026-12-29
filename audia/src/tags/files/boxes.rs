@@ -10,6 +10,7 @@ use super::{
     read_tag,
     song_track::{forget_song_items, read_song_items},
     text_track::{FULL_BOX_BYTES, HANDLER, LONG_OFFSETS, OFFSETS, TRACK, read_chapters},
+    user_data::{forget_old_items, read_old_items},
 };
 use crate::{
     control::Cancel,
@@ -257,6 +258,9 @@ fn items_of(movie: &[Atom], offset: u64, cancel: &Cancel) -> Result<Option<ItemL
             items = Some(ItemList::parse(&list.body.joined(cancel)?).ok_or_else(damaged)?);
         }
     }
+    if let Some(old) = read_old_items(&user_data, cancel)? {
+        items.get_or_insert_default().add_missing(old);
+    }
     if let Some(chapters) = child(&user_data, CHAPTERS) {
         items.get_or_insert_default().chapters = Some(chapters.body.joined(cancel)?);
     }
@@ -275,6 +279,7 @@ fn replace_items(movie: &mut Vec<Atom>, items: &ItemList, cancel: &Cancel) -> Re
     let Some(mut user_data) = user_data else {
         return Ok(None);
     };
+    forget_old_items(&mut user_data, cancel)?;
     let old = match child(&user_data, META) {
         Some(atom) => parse_meta(&atom.body.joined(cancel)?),
         None => Some((vec![0; FULL_BOX_BYTES].into(), Vec::new())),

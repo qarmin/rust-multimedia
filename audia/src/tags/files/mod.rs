@@ -24,6 +24,7 @@ mod outer;
 mod segment;
 mod song_track;
 mod text_track;
+mod user_data;
 mod wave64;
 
 use self::{

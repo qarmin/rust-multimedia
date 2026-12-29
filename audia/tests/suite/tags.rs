@@ -392,6 +392,61 @@ fn tags_of_the_only_track_of_mp4_are_those_of_the_file() {
     assert_eq!(title(&removed), None);
 }
 
+/// `3gppmux` of GStreamer and phones write the first ones, cameras and old programs of Apple the others.
+#[test]
+fn tags_of_mp4_without_the_list_of_itunes() {
+    const LANGUAGE: &[u8] = &[0x55, 0xc4];
+    let item = |kind: &[u8; 4], body: &[u8]| {
+        let size = (body.len() + 8) as u32;
+        [&size.to_be_bytes()[..], kind, body].concat()
+    };
+    let mobile = |kind: &[u8; 4], text: &[u8]| item(kind, &[&[0; 4], LANGUAGE, text, &[0]].concat());
+    let camera = |kind: &[u8; 4], text: &str| {
+        let len = (text.len() as u16).to_be_bytes();
+        item(kind, &[&len[..], LANGUAGE, text.as_bytes()].concat())
+    };
+    let wide: Vec<_> = "\u{feff}Ł".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let all_mobile = [
+        mobile(b"titl", "Zażółć".as_bytes()),
+        mobile(b"perf", &[&wide[..], &[0]].concat()),
+        item(b"yrrc", &[0, 0, 0, 0, 0x07, 0xd1]),
+        item(b"loci", &[7; 9]),
+    ];
+    let all_camera = [
+        camera(b"\xa9nam", "Zażółć"),
+        camera(b"\xa9ART", "Ł"),
+        camera(b"\xa9day", "2001"),
+        item(b"loci", &[7; 9]),
+    ];
+    let sample = samples("mp4")
+        .into_iter()
+        .find(|sample| sample.name == "aac_stereo.m4a");
+    let whole = sample.unwrap().data;
+    let place = |data: &[u8], kind: &[u8; 4]| data.windows(4).rposition(|bytes| bytes == kind).unwrap() - 4;
+    let size = |data: &[u8], at: usize| u32::from_be_bytes(*data[at..].first_chunk().unwrap()) as usize;
+    for items in [all_mobile, all_camera] {
+        let mut data = whole.clone();
+        let old = place(&data, b"udta");
+        let old_len = size(&data, old);
+        let new = item(b"udta", &items.concat());
+        let movie = place(&data, b"moov");
+        let len = (size(&data, movie) + new.len() - old_len) as u32;
+        data[movie..movie + 4].copy_from_slice(&len.to_be_bytes());
+        data.splice(old..old + old_len, new);
+        let found = tags::read(&data[..], &TagOptions::default()).unwrap();
+        assert_eq!(found.get(&TagKey::Title), Some("Zażółć"));
+        assert_eq!(found.get(&TagKey::Artist), Some("Ł"));
+        assert_eq!(found.get(&TagKey::Date), Some("2001"));
+
+        let (changed, _) = write(&data, &TagEdit::default().set(TagKey::Title, "new"), "m4a");
+        let found = tags::read(&changed[..], &TagOptions::default()).unwrap();
+        assert_eq!(found.get(&TagKey::Title), Some("new"));
+        assert_eq!(found.get(&TagKey::Artist), Some("Ł"));
+        assert!(!changed.windows(8).any(|bytes| bytes == "Zażó".as_bytes()));
+        assert!(changed.windows(9).any(|bytes| bytes == [7; 9]));
+    }
+}
+
 /// The clusters stay where they are, so the tables of places in the file stay right.
 #[test]
 fn tags_of_matroska_go_to_the_end_and_are_found_again() {

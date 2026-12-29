@@ -3,6 +3,7 @@
 use super::{
     boxes::{LIST, META, USER_DATA, child, parse_meta, push_all, put},
     text_track::{HANDLER, TRACK},
+    user_data::{forget_old_items, read_old_items},
 };
 use crate::{
     control::Cancel,
@@ -34,14 +35,22 @@ pub(super) fn read_song_items(movie: &[Atom], cancel: &Cancel) -> Result<Option<
     };
     let track = parse_atoms(&track.body.joined(cancel)?).unwrap_or_default();
     let user_data = boxes_in(&track, USER_DATA, cancel)?.unwrap_or_default();
+    let old = read_old_items(&user_data, cancel)?;
     let Some(meta) = child(&user_data, META) else {
-        return Ok(None);
+        return Ok(old);
     };
     let meta = parse_meta(&meta.body.joined(cancel)?).map_or_else(Vec::new, |(_, meta)| meta);
-    match child(&meta, LIST) {
-        Some(list) => Ok(ItemList::parse(&list.body.joined(cancel)?)),
-        None => Ok(None),
-    }
+    let list = match child(&meta, LIST) {
+        Some(list) => ItemList::parse(&list.body.joined(cancel)?),
+        None => None,
+    };
+    Ok(match (list, old) {
+        (Some(mut list), Some(old)) => {
+            list.add_missing(old);
+            Some(list)
+        }
+        (list, old) => list.or(old),
+    })
 }
 
 /// Once they are in the list of the whole file, a change of that must not leave the old ones behind.
@@ -54,6 +63,7 @@ pub(super) fn forget_song_items(movie: &mut [Atom], cancel: &Cancel) -> Result<(
     };
     let mut track = parse_atoms(&atom.body.joined(cancel)?).unwrap_or_default();
     let mut user_data = boxes_in(&track, USER_DATA, cancel)?.unwrap_or_default();
+    forget_old_items(&mut user_data, cancel)?;
     if let Some(old) = child(&user_data, META)
         && let Some((version, mut meta)) = parse_meta(&old.body.joined(cancel)?)
     {
