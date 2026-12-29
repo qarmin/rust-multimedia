@@ -13,7 +13,6 @@ use crate::{
     control::{Control, Meter, Stage, Unit},
     error::{Error, Result},
     media::{Packet, TimeBase, Track, TrackKind},
-    video_reader::USUAL_DELAY,
 };
 
 /// Reading goes on until all tracks are this many seconds behind the last wanted time, as they do not lie side by side.
@@ -342,8 +341,10 @@ impl Survey {
         })
     }
 
-    /// Seconds in front of the first packet of all tracks when the video starts late, as recordings of streams do, else nothing.
+    /// Seconds in front of the first packet of all tracks when they are more than a usual delay, as in recordings of
+    /// streams and in pieces of one that go on counting, else nothing.
     pub(crate) fn late_start(&self) -> f64 {
+        const LONGEST_DELAY: f64 = 0.1;
         let first_shown = |known: &Known| {
             let first = match &known.content {
                 Content::Video(pictures) => pictures.whole().start,
@@ -351,13 +352,9 @@ impl Survey {
             };
             Some(known.track.time_base.seconds(first))
         };
-        let is_late = |known: &Known| first_shown(known).is_some_and(|start| start > USUAL_DELAY);
-        if self.main().is_some_and(|(known, _)| is_late(known)) {
-            let starts = self.tracks.iter().filter_map(first_shown);
-            starts.fold(f64::MAX, f64::min).max(0.0)
-        } else {
-            0.0
-        }
+        let starts = self.tracks.iter().filter_map(first_shown);
+        let start = starts.reduce(f64::min).unwrap_or(0.0);
+        if start > LONGEST_DELAY { start } else { 0.0 }
     }
 
     /// Seconds up to the end of the last track that is no video.

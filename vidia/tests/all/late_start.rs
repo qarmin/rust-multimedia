@@ -16,20 +16,30 @@ fn sample() -> Vec<u8> {
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/flv/audio_aac.flv")).unwrap()
 }
 
-/// The same film more than four hours later.
-fn late() -> Vec<u8> {
+/// The same film so many milliseconds later.
+fn later(by: u32) -> Vec<u8> {
     const FILE_HEADER: usize = 13;
-    const HIGHEST_BYTE_OF_TIME: usize = 7;
+    /// Its highest byte stands behind the others.
+    const TIME: std::ops::Range<usize> = 4..8;
     /// The header of a tag and the size behind it.
     const AROUND_BODY: usize = 15;
     let mut data = sample();
     let mut tag = FILE_HEADER;
     while tag < data.len() {
-        data[tag + HIGHEST_BYTE_OF_TIME] = 1;
+        let time = &mut data[tag..][TIME];
+        time.rotate_right(1);
+        let moved = u32::from_be_bytes(time.try_into().unwrap()) + by;
+        time.copy_from_slice(&moved.to_be_bytes());
+        time.rotate_left(1);
         let size = u32::from_be_bytes([0, data[tag + 1], data[tag + 2], data[tag + 3]]);
         tag += size as usize + AROUND_BODY;
     }
     data
+}
+
+/// More than four hours.
+fn late() -> Vec<u8> {
+    later(1 << 24)
 }
 
 fn reader(data: &[u8]) -> VideoReader<'_> {
@@ -73,6 +83,19 @@ fn a_joined_file_has_no_pause_before_a_late_one() {
             "{times:?}"
         );
     }
+}
+
+/// `splitmuxsink` of GStreamer goes on counting in the next file.
+#[test]
+fn a_joined_file_has_no_pause_before_a_piece_that_goes_on_counting() {
+    const LONGEST_STEP: f64 = 0.1;
+    let files = [0, 900, 1800].map(later);
+    let joined = join(&files.each_ref().map(Vec::as_slice), &JoinOptions::default()).unwrap();
+    let mut file = Vec::new();
+    joined.write_to(&mut file, &Control::default()).unwrap();
+    let times = times(&file);
+    let is_short = |pair: &[f64]| (0.0..LONGEST_STEP).contains(&(pair[1] - pair[0]));
+    assert!(times.windows(2).all(is_short), "{times:?}");
 }
 
 #[test]
