@@ -76,8 +76,8 @@ const SHORT_VIDEO: u64 = 500;
 #[derive(Debug, Clone)]
 pub struct TranscodeOptions {
     pub codec: VideoCodec,
-    /// Of the new file, MP4 or Matroska; the same as before when it is `None`, which must be one of them too. With another
-    /// one than before attachments are lost, tags but the title, and tracks that are neither sound nor the main video nor
+    /// Of the new file, MP4 or Matroska. `None` keeps that of the old one, so AVI, FLV, WMV, MPEG-TS, MPEG-PS and all others
+    /// are refused without a container here. With another one than before attachments are lost, tags but the title, and tracks that are neither sound nor the main video nor
     /// text, see [`Transcoding::lost_tracks`].
     pub container: Option<ContainerFormat>,
     /// How good or how large the new file shall be; a [`Quality`](crate::encode::Quality) or a [`Rate`] turn into it.
