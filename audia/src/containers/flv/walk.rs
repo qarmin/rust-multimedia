@@ -271,7 +271,10 @@ impl Walk {
         let is_note = |&(sound, body): &(Sound, Body)| {
             body.role == Role::Other && self.sound.is_none_or(|known| known.codec() == sound.codec())
         };
-        if !tag.is_encrypted && read.as_ref().is_some_and(is_note) {
+        if let Some((_, body)) = read.filter(is_note)
+            && !tag.is_encrypted
+        {
+            self.track = Some(body.track);
             return Ok(OTHER);
         }
         let is_stranger = self
