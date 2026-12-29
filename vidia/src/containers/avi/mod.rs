@@ -67,6 +67,8 @@ const UNSIGNED_SILENCE: u8 = 0x80;
 const FORMAT_EXTENSIBLE: [u8; 2] = 0xFFFE_u16.to_le_bytes();
 /// Bytes of a `WAVEFORMATEX` in front of what a codec adds.
 const WAVE_FORMAT: usize = 18;
+/// The same with the longer structure.
+const LONG_WAVE_FORMAT: usize = 40;
 const SUBFORMAT_AT: usize = 24;
 const HAS_INDEX: u32 = 0x10;
 const FLAGS_AT: usize = 12;
@@ -554,11 +556,12 @@ fn parse_stream(data: &[u8], list: &Chunk, number: u32) -> Result<Stream> {
                 }
             }
             let long = format.get(4..).and_then(|rest| rest.first_chunk::<4>());
-            let tag = short(0)
-                .filter(|&tag| *tag != FORMAT_EXTENSIBLE)
-                .or_else(|| short(SUBFORMAT_AT));
+            let (tag, settings_at) = match short(0) {
+                Some(&FORMAT_EXTENSIBLE) => (short(SUBFORMAT_AT), LONG_WAVE_FORMAT),
+                tag => (tag, WAVE_FORMAT),
+            };
             if tag == Some(&FORMAT_AAC) {
-                codec_config = format.get(WAVE_FORMAT..).unwrap_or_default().to_vec();
+                codec_config = format.get(settings_at..).unwrap_or_default().to_vec();
             }
             TrackKind::Audio {
                 codec: match tag {

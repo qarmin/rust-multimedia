@@ -91,16 +91,18 @@ impl<'w> Wave<'w> {
         const EXTENSIBLE: u16 = 0xFFFE;
         const SUBFORMAT_AT: usize = 24;
         const BLOCK_AT: usize = 12;
+        /// Bytes of the longer form in front of what a codec adds.
+        const EXTENSIBLE_SIZE: usize = 40;
         let short = |at: usize| Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
-        let tag = match short(0)? {
-            EXTENSIBLE => short(SUBFORMAT_AT)?,
-            tag => tag,
+        let (tag, extra_at) = match short(0)? {
+            EXTENSIBLE => (short(SUBFORMAT_AT)?, EXTENSIBLE_SIZE),
+            tag => (tag, Self::SIZE + 2),
         };
         Some(Self {
             tag,
             channels: short(2)?,
             rate: u32::from_le_bytes(*bytes.get(4..)?.first_chunk()?),
-            extra: bytes.get(Self::SIZE + 2..).unwrap_or_default(),
+            extra: bytes.get(extra_at..).unwrap_or_default(),
             block: short(BLOCK_AT)?,
         })
     }
@@ -141,5 +143,23 @@ mod tests {
         assert_eq!(codec(&format(3, 2, 8)), pcm(32, PcmValue::Float));
         assert_eq!(codec(&format(1, 2, 5)), None);
         assert_eq!(codec(&format(1, 0, 4)), None);
+    }
+
+    #[test]
+    fn a_codec_adds_its_settings_behind_either_form() {
+        const TAG_AAC: u8 = 0xFF;
+        const SETTINGS: [u8; 2] = [0x12, 0x30];
+        let mut plain = [0; 18].to_vec();
+        plain[0] = TAG_AAC;
+        plain.extend(SETTINGS);
+        let mut extensible = [0; 40].to_vec();
+        extensible[..2].fill(0xFF);
+        extensible[0] = 0xFE;
+        extensible[24] = TAG_AAC;
+        extensible.extend(SETTINGS);
+        for bytes in [plain, extensible] {
+            let wave = Wave::parse(&bytes).unwrap();
+            assert_eq!((wave.tag, wave.extra), (TAG_AAC.into(), &SETTINGS[..]));
+        }
     }
 }
