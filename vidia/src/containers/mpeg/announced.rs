@@ -83,6 +83,7 @@ impl Announced {
     }
 
     /// Whether the packet begins with a frame of AAC.
+    #[cfg(feature = "mpegps")]
     pub(super) fn is_adts(packet: &[u8]) -> bool {
         Self::of_adts(packet).is_some()
     }
