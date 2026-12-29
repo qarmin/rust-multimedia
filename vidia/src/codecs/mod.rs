@@ -51,11 +51,7 @@ pub(crate) mod samples;
 pub(crate) mod scanning;
 mod segments;
 pub(crate) mod sets;
-#[cfg(any(
-    feature = "check",
-    feature = "convert",
-    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
-))]
+#[cfg(any(feature = "check", feature = "convert", feature = "mpegts", feature = "mpegps"))]
 pub(crate) mod sound;
 
 use std::{

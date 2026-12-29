@@ -359,6 +359,7 @@ impl<'a> Packing<'a> {
 }
 
 #[cfg(test)]
+#[cfg(feature = "rewrite")]
 mod tests {
     use super::*;
     use crate::containers::mkv::writer::{write_element, write_unsigned};
