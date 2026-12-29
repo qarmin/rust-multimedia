@@ -1,10 +1,11 @@
 """Cut files at random places and compare the results with the old files through ffmpeg.
 
-Usage: uv run scripts/check_cuts.py [--cuts N] [--parts N] [--start before] [--seed N] <file ...>
+Usage: uv run scripts/check_cuts.py [--cuts N] [--parts N] [--start before] [--into .mkv] [--seed N] <file ...>
        uv run scripts/check_cuts.py --join <file ...>
 
 Without --join `vidia trim` keeps some random parts of each file; every picture and every packet of sound of the new file
-has to be in the old one, `vidia check` has to like it and ffmpeg must not complain about anything new. With --join
+has to be in the old one and, when only one part is kept, moved by the same time as all others, `vidia check` has to like
+it and ffmpeg must not complain about anything new. With --join
 `vidia split` cuts each file at two places and `vidia join` puts it together again, which has to give all of the old
 pictures. Needs `cargo build --release --workspace` first; VIDIA_BINARY names another build.
 
@@ -30,13 +31,26 @@ SCRATCH = ROOT / "tmp" / "test_out"
 JOBS = 4
 LONGEST_SECONDS = 300.0
 SHORTEST_PART = 0.001
+TIME_FIELD = 2
 DIGEST_FIELD = 5
+TIME_BASE = re.compile(r"#tb \d+: (\d+)/(\d+)")
+# Matroska rounds to milliseconds, and frames of sound may begin inside of the packets of other containers
+MOST_APART = 0.03
 
 
 @dataclass
 class Content:
     pictures: list[str]
     sound: list[str]
+    warnings: list[str]
+    # seconds of the pictures and of the packets of sound
+    times: tuple[list[float], list[float]]
+
+
+@dataclass
+class Digests:
+    values: list[str]
+    times: list[float]
     warnings: list[str]
 
 
@@ -54,11 +68,17 @@ def run(*command: str | Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(list(map(str, command)), capture_output=True, text=True, errors="replace", check=False)
 
 
-def digests(path: Path, stream: str, *options: str) -> tuple[list[str], list[str]]:
+def digests(path: Path, stream: str, *options: str) -> Digests:
     command = ["ffmpeg", "-v", "warning", "-i", str(path), "-map", f"0:{stream}?", *options]
     result = run(*command, "-f", "framehash", "-hash", "md5", "-")
-    lines = [line for line in result.stdout.splitlines() if line and not line.startswith("#")]
-    return [line.split(",")[DIGEST_FIELD].strip() for line in lines], result.stderr.splitlines()
+    lines = [line.split(",") for line in result.stdout.splitlines() if line and not line.startswith("#")]
+    base = TIME_BASE.search(result.stdout)
+    tick = int(base[1]) / int(base[2]) if base else 1.0
+    return Digests(
+        [fields[DIGEST_FIELD].strip() for fields in lines],
+        [int(fields[TIME_FIELD]) * tick for fields in lines],
+        result.stderr.splitlines(),
+    )
 
 
 def has_sound(path: Path) -> bool:
@@ -67,9 +87,9 @@ def has_sound(path: Path) -> bool:
 
 
 def content(path: Path) -> Content:
-    pictures, warnings = digests(path, "v:0", "-fps_mode", "passthrough")
-    sound = digests(path, "a:0", "-c", "copy")[0] if has_sound(path) else []
-    return Content(pictures, sound, warnings)
+    pictures = digests(path, "v:0", "-fps_mode", "passthrough")
+    sound = digests(path, "a:0", "-c", "copy") if has_sound(path) else Digests([], [], [])
+    return Content(pictures.values, sound.values, pictures.warnings, (pictures.times, sound.times))
 
 
 def duration(path: Path) -> float:
@@ -85,6 +105,20 @@ def new_warnings(old: Content, new: Content) -> list[str]:
 
     known = {shape(line) for line in old.warnings}
     return [f"ffmpeg: {line}" for line in new.warnings if shape(line) not in known][:1]
+
+
+def out_of_step(old: Content, new: Content) -> list[str]:
+    """By how much some pictures and packets of sound that are only once in each file were moved further than others."""
+    shifts: list[float] = []
+    for before, after, old_times, new_times in zip(
+        (old.pictures, old.sound), (new.pictures, new.sound), old.times, new.times, strict=True
+    ):
+        known, found = Counter(before), Counter(after)
+        places = {value: time for value, time in zip(before, old_times, strict=True) if known[value] == 1}
+        pairs = zip(after, new_times, strict=True)
+        shifts += [time - places[value] for value, time in pairs if value in places and found[value] == 1]
+    apart = max(shifts, default=0.0) - min(shifts, default=0.0)
+    return [f"up to {apart:.3f} s out of step"] if apart > MOST_APART else []
 
 
 def judge(old_path: Path, new_path: Path) -> list[str]:
@@ -104,7 +138,7 @@ def cut(path: Path, old: Content, seconds: float, dice: random.Random, args: arg
     keep = ",".join(f"{start:.3f}-{end:.3f}" for start, end in pairs if end - start > SHORTEST_PART)
     result = Result(path, notes=keep)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
-        target = Path(directory) / f"cut{path.suffix}"
+        target = Path(directory) / f"cut{args.into or path.suffix}"
         process = run(VIDIA, "trim", path, "--output", target, "--keep", keep, "--start", args.start)
         if process.returncode:
             if not is_refused(process):
@@ -120,6 +154,8 @@ def cut(path: Path, old: Content, seconds: float, dice: random.Random, args: arg
         result.problems.append("no pictures")
     if foreign := Counter(new.sound) - Counter(old.sound):
         result.problems.append(f"{foreign.total()} packets of sound differ")
+    if args.parts == 1:
+        result.problems += out_of_step(old, new)
     result.problems += new_warnings(old, new)
     return result
 
@@ -168,6 +204,7 @@ def main() -> None:
     parser.add_argument("--cuts", type=int, default=2, help="for each file")
     parser.add_argument("--parts", type=int, default=1, help="kept by each cut")
     parser.add_argument("--start", default="before", help="as for vidia trim")
+    parser.add_argument("--into", default="", help="suffix of another container")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--join", action="store_true")
     parser.add_argument("files", nargs="+", type=Path)
