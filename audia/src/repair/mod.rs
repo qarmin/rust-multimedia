@@ -131,6 +131,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     input::Input,
     output::Output,
+    problem::ProblemKind,
     slow_file::create_file,
     source::{FileSource, SeekSource, Source},
 };
@@ -308,7 +309,7 @@ fn repair_into<W: Read + Write + Seek + Send>(
     };
 
     let mut out = create()?;
-    let written = write(plan, input, &mut out, &options, &mut repair.changes);
+    let written = write((plan, &left), input, &mut out, &options, &mut repair.changes);
     if let Err(error) = written {
         repair.outcome = match error.kind() {
             ErrorKind::Damaged | ErrorKind::Truncated => Outcome::Unrecoverable(error.to_string()),
@@ -343,8 +344,12 @@ fn repair_into<W: Read + Write + Seek + Send>(
     Ok(repair)
 }
 
+#[cfg_attr(
+    not(feature = "matroska"),
+    expect(unused_variables, reason = "only Matroska looks at the report")
+)]
 fn write(
-    plan: Plan,
+    (plan, left): (Plan, &Report),
     mut input: Input<'_>,
     out: &mut (impl Write + Seek),
     options: &RepairOptions,
@@ -420,11 +425,14 @@ fn write(
                 return matroska::write_headless(input, plan.start, output, options, changes);
             }
             let first = options.pass(&mut input, 0, 2);
-            if in_place::write_if_enough(plan.format, &mut input, plan.start, &mut output, &first, changes)? {
+            let is_length_wrong = left.problems.lists(ProblemKind::Length);
+            if !is_length_wrong
+                && in_place::write_if_enough(plan.format, &mut input, plan.start, &mut output, &first, changes)?
+            {
                 return Ok(());
             }
             let second = options.pass(&mut input, 1, 2);
-            matroska::write(input, plan.start, output, &second, changes)
+            matroska::write(input, (plan.start, is_length_wrong), output, &second, changes)
         }
         #[cfg(feature = "wav")]
         ContainerFormat::Wav | ContainerFormat::Wave64 => {

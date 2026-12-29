@@ -3,7 +3,7 @@
 use alloc::{format, vec::Vec};
 
 use super::{
-    ContainerFormat, foreign_tags,
+    ContainerFormat, StatedLength, foreign_tags,
     listed::{Entry, ListedDemuxer},
 };
 use crate::{
@@ -182,5 +182,6 @@ pub(crate) fn open(mut input: Input<'_>, start: u64) -> Result<ListedDemuxer<'_>
         verify,
         next: 0,
         problems,
+        stated: StatedLength::Unneeded,
     })
 }

@@ -2,7 +2,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use super::{ContainerFormat, Demuxer};
+use super::{ContainerFormat, Demuxer, StatedLength};
 #[cfg(feature = "mpegts")]
 use crate::input::ToldTime;
 use crate::{
@@ -169,6 +169,10 @@ impl Demuxer for Described<'_> {
 
     fn seek(&mut self, track: u32, time: i64) -> Result<()> {
         self.begin.seek(track, time.saturating_sub(self.delay))
+    }
+
+    fn stated_length(&self) -> StatedLength {
+        self.begin.stated_length()
     }
 
     fn take_problems(&mut self) -> Problems {

@@ -11,7 +11,7 @@ use audia::{
 
 use crate::{
     flac_damage::{FRAME_VALUES, decoded, intact},
-    samples::{LOSSLESS, LOSSY, samples},
+    samples::{LOSSLESS, LOSSY, UNFINISHED, samples},
 };
 
 fn repaired(file: &[u8], options: &RepairOptions) -> (Vec<u8>, Repair) {
@@ -43,7 +43,7 @@ fn damaged() -> (Vec<u8>, Vec<i32>) {
 #[test]
 fn intact_files_are_left_alone() {
     for sample in LOSSLESS.into_iter().chain(LOSSY).flat_map(samples) {
-        if sample.number("problems") == 0 {
+        if sample.number("problems") == 0 && sample.name != UNFINISHED {
             let (file, report) = repaired(&sample.data, &RepairOptions::default());
             assert_eq!(report.outcome, Outcome::Intact, "{}", sample.name);
             assert!(file.is_empty());

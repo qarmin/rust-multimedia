@@ -54,6 +54,9 @@ pub(crate) const LOSSY: [&str; 23] = [
     SPEEX,
 ];
 
+/// The file in `matroska` whose program never wrote the length, although all sound is there.
+pub(crate) const UNFINISHED: &str = "flac_live.mka";
+
 /// Its sound can only be compared in the low tones.
 pub(crate) const OPUS: &str = "opus";
 
@@ -148,4 +151,9 @@ pub(crate) fn samples(directory: &str) -> Vec<Sample> {
             }
         })
         .collect()
+}
+
+pub(crate) fn sample(directory: &str, name: &str) -> Sample {
+    let found = samples(directory).into_iter().find(|sample| sample.name == name);
+    found.unwrap_or_else(|| panic!("no sample {name}"))
 }

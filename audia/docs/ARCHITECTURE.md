@@ -64,7 +64,7 @@ The trait `Sample` converts to `f32`, `i16` and `i32`, interleaved. `mix.rs` mak
 
 ## Check
 
-`check.rs` (feature `check`) reads all packets of the file once and decodes those of every track, without the timeline of `AudioReader`: a demuxer has to report missing sound itself. `Findings::add` is the one place that sorts errors into damage and lack of support. When nothing else is wrong, the MD5 that some lossless codecs carry (`codecs::stored_md5`) is compared as well, and `Demuxer::verify_whole` reads the file again for a checksum of all of it (`ape/whole.rs`). Damaged tags are found by reading them (`tags::damage_of`) and are listed as problems of their own kind. The command line checks several files at the same time, one thread for each.
+`check.rs` (feature `check`) reads all packets of the file once and decodes those of every track, without the timeline of `AudioReader`: a demuxer has to report missing sound itself. `Findings::add` is the one place that sorts errors into damage and lack of support. When nothing else is wrong, the MD5 that some lossless codecs carry (`codecs::stored_md5`) is compared as well, and `Demuxer::verify_whole` reads the file again for a checksum of all of it (`ape/whole.rs`). Damaged tags are found by reading them (`tags::damage_of`) and are listed as problems of their own kind. The command line checks several files at the same time, one thread for each. `check/length.rs` compares the times of the packets with the length in the header (`Demuxer::stated_length`).
 
 ## Repair
 

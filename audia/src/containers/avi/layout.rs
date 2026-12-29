@@ -6,6 +6,7 @@ use core::ops::Range;
 use super::{
     CHUNKS,
     keys::read_keys,
+    speed::add_speed,
     walk::{
         DESCRIPTIONS, FILE, GROUP, INDEX, LIST, MOVIE, NAME_BYTES, SEARCH_BYTES, SOUND, STREAM, STREAM_FORMAT,
         STREAM_HEADER, add_part_index, is_misnamed_movie, is_of_stream, is_part_index, name_of, next_chunk,
@@ -28,7 +29,7 @@ const MOST_WRONG_PLACES: usize = 1000;
 /// Of the number of frames in the main header, and of the length of a stream and the bytes of its units in that of a stream.
 const FRAMES: usize = 16;
 pub(super) const UNITS: usize = 32;
-const UNIT_BYTES: usize = 44;
+pub(super) const UNIT_BYTES: usize = 44;
 
 /// A chunk with sound, pictures or text.
 #[derive(Debug, Clone, Copy)]
@@ -319,6 +320,7 @@ impl Layout {
         let size = input.size();
         let is_told = list.size > NAME_BYTES && list.size != UNKNOWN_SIZE && list.end() <= size;
         let told_end = is_told.then(|| place_behind(list));
+        self.has_right_size &= is_told;
         let mut offset = list.start + NAME_BYTES;
         while offset < told_end.unwrap_or(size) {
             let chunk = CHUNKS.read(input, offset)?.filter(|chunk| is_harmless(chunk.id));
@@ -437,6 +439,7 @@ impl Layout {
                 shorten(&mut data, body.start + FRAMES, pictures);
             } else if id == LIST && data.get(body.clone()).is_some_and(|list| list.starts_with(&STREAM)) {
                 let (count, bytes) = counts.next().unwrap_or_default();
+                add_speed(&mut data, body.clone(), (count, bytes));
                 for (id, body) in parts_of(&data, body.start + NAME_BYTES as usize..body.end) {
                     if id == STREAM_HEADER {
                         let unit_bytes = number_at(&data, body.start + UNIT_BYTES).unwrap_or(0);
@@ -489,7 +492,7 @@ impl Layout {
 }
 
 /// Chunks in memory, with the places of their bodies.
-fn parts_of(data: &[u8], range: Range<usize>) -> Vec<(ChunkId, Range<usize>)> {
+pub(super) fn parts_of(data: &[u8], range: Range<usize>) -> Vec<(ChunkId, Range<usize>)> {
     let mut parts = Vec::new();
     let mut offset = range.start;
     while offset + HEADER_BYTES <= range.end

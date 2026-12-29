@@ -2,7 +2,7 @@
 
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 
-use super::{ContainerFormat, Demuxer};
+use super::{ContainerFormat, Demuxer, StatedLength};
 #[cfg(all(feature = "cut", any(feature = "avi", feature = "mpegts")))]
 use crate::error::Error;
 use crate::{
@@ -184,6 +184,11 @@ impl Demuxer for Several<'_> {
             stream.is_finished = false;
         }
         Ok(())
+    }
+
+    fn stated_length(&self) -> StatedLength {
+        let first = self.streams.first();
+        first.map_or(StatedLength::Unneeded, |stream| stream.demuxer.stated_length())
     }
 
     fn take_problems(&mut self) -> Problems {

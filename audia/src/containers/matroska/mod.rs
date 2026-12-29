@@ -27,7 +27,7 @@ mod wavpack;
 mod writer;
 
 use alloc::{borrow::Cow, collections::VecDeque, vec::Vec};
-use core::ops::Range;
+use core::{ops::Range, time::Duration};
 
 use self::{cues::Cue, ebml::Element, packing::Packing, timing::Timing};
 #[cfg(feature = "repair")]
@@ -35,7 +35,7 @@ pub(crate) use self::{
     timing::Timing as PacketTiming,
     writer::{Content, SegmentWriter},
 };
-use super::{ContainerFormat, Demuxer};
+use super::{ContainerFormat, Demuxer, StatedLength};
 use crate::{
     error::{Error, Result},
     input::Input,
@@ -247,6 +247,12 @@ struct Head {
     videos: Vec<u64>,
     /// In ticks, 0 when it is not known.
     duration: f64,
+    /// Whether the file tells one at all, be it zero.
+    has_duration: bool,
+    /// There is a table of times, or was one behind the sound that was read.
+    has_cues: bool,
+    /// The segment tells its size, as programs write it when they finish a file.
+    has_size: bool,
 }
 
 /// Bytes up to the end that a segment tells, `u64::MAX` when it tells none.
@@ -407,6 +413,26 @@ impl Demuxer for MatroskaDemuxer<'_> {
         self.missing = missing.max(missing_behind(end, self.end));
         self.go_to(if needs_two_packets { one_before } else { last });
         Ok(())
+    }
+
+    fn stated_length(&self) -> StatedLength {
+        let of_ticks = |ticks: f64| Duration::try_from_secs_f64(ticks * self.scale as f64 / NANOSECONDS as f64).ok();
+        let Head {
+            has_duration,
+            has_cues,
+            has_size,
+            ..
+        } = self.head;
+        match of_ticks(self.head.duration).filter(|duration| !duration.is_zero()) {
+            Some(told) if !has_size && !has_cues => StatedLength::Expected {
+                told,
+                reached: of_ticks(self.walk.cluster_time as f64).unwrap_or(told),
+            },
+            Some(told) => StatedLength::Told(told),
+            // Whoever wrote the table at the end has finished the file.
+            None if !has_duration && has_cues => StatedLength::Unneeded,
+            None => StatedLength::Missing,
+        }
     }
 
     fn take_problems(&mut self) -> Problems {

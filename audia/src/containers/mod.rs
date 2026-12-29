@@ -137,6 +137,7 @@ pub mod wav;
 pub(crate) mod wavpack;
 
 use alloc::{borrow::ToOwned, boxed::Box, format, vec, vec::Vec};
+use core::time::Duration;
 
 pub use format::ContainerFormat;
 
@@ -164,6 +165,22 @@ use crate::{
     source::Source,
 };
 
+/// What the header of a file tells about its length, which players show and use for their seek bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedLength {
+    /// Players find it without the header.
+    Unneeded,
+    /// The header leaves it out or says zero, as programs do that write the length only when a recording is finished.
+    Missing,
+    Told(Duration),
+    /// Nothing shows that the file was finished, so this may be what its program expected.
+    Expected {
+        told: Duration,
+        /// Of all tracks, also of those that are no sound.
+        reached: Duration,
+    },
+}
+
 /// Takes packets out of a container.
 ///
 /// After an error other than `Io` and `Cancelled`, [`Self::next_packet`] may be called again and goes on behind the damage; every call makes progress, so reading until `Ok(None)` always ends.
@@ -184,6 +201,11 @@ pub trait Demuxer: Send {
 
     /// Hands over the damage of the structure found so far that did not stop reading.
     fn take_problems(&mut self) -> Problems;
+
+    /// Never a guess from the packets. Asked for behind the last packet.
+    fn stated_length(&self) -> StatedLength {
+        StatedLength::Unneeded
+    }
 
     /// Compares a checksum of the whole file, when the format has one, and may read all of it for that. Makes no sense when other damage was found.
     fn verify_whole(&mut self) -> Result<()> {

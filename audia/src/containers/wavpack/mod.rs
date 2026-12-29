@@ -9,7 +9,7 @@ use core::ops::Range;
 #[cfg(feature = "repair")]
 pub(crate) use self::writer::WavPackWriter;
 use super::{
-    ContainerFormat, foreign_tags,
+    ContainerFormat, StatedLength, foreign_tags,
     listed::{Entry, ListedDemuxer},
     lost_start::SEARCHED_BYTES,
 };
@@ -354,6 +354,7 @@ impl<'a> WavPackFile<'a> {
             verify: |_, _| Ok(()),
             next: 0,
             problems: walk.problems,
+            stated: StatedLength::Unneeded,
         };
         Ok(Self {
             demuxer,

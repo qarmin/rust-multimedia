@@ -3,22 +3,17 @@ use audia::{
     check::{CheckOptions, Depth, Report, Verdict, check},
 };
 
-use crate::samples::{LOSSLESS, LOSSY, Sample, samples};
+use crate::samples::{LOSSLESS, LOSSY, UNFINISHED, sample, samples};
 
 fn checked(file: &[u8]) -> Report {
     check(file, &CheckOptions::default()).unwrap()
-}
-
-fn sample(directory: &str, name: &str) -> Sample {
-    let found = samples(directory).into_iter().find(|sample| sample.name == name);
-    found.unwrap_or_else(|| panic!("no sample {name}"))
 }
 
 #[test]
 fn the_verdict_follows_the_corpus() {
     for sample in LOSSLESS.into_iter().chain(LOSSY).flat_map(samples) {
         let report = checked(&sample.data);
-        let problems = sample.number("problems");
+        let problems = sample.number("problems") + u64::from(sample.name == UNFINISHED);
         let expected = if problems == 0 {
             Verdict::Intact
         } else {

@@ -9,6 +9,8 @@ pub(crate) mod layout;
 pub(crate) mod lost;
 #[cfg(feature = "repair")]
 pub(crate) mod refill;
+#[cfg(feature = "repair")]
+mod speed;
 mod walk;
 #[cfg(feature = "repair")]
 pub(crate) mod writer;
@@ -55,6 +57,7 @@ fn open_packets<'a>(
     problems: Problems,
 ) -> Result<Box<dyn Demuxer + 'a>> {
     use super::{
+        StatedLength,
         correction::correct_tracks,
         listed::{Entry, ListedDemuxer},
     };
@@ -108,6 +111,7 @@ fn open_packets<'a>(
         verify: |_, _| Ok(()),
         next: 0,
         problems,
+        stated: StatedLength::Unneeded,
     };
     correct_tracks(&mut demuxer)?;
     Ok(Box::new(demuxer))

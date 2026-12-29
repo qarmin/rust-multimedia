@@ -3,7 +3,7 @@
 mod headless;
 mod sound;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 
 use md5::Digest;
 
@@ -121,7 +121,8 @@ impl Target<'_, '_> {
     /// Decides what takes the place of damaged and lost packets, up to the sample `end` where the good packet `next` begins. Returns where that is after what was written.
     fn end_run(&mut self, input: &mut Input<'_>, sound: &mut Sound, end: i64, next: Option<&[u8]>) -> Result<i64> {
         let damaged = std::mem::take(&mut sound.damaged);
-        let start = sound.expected.unwrap_or(end).min(end);
+        // Blocks cannot tell a time in front of the file, so silence there would push everything else back.
+        let start = sound.expected.unwrap_or(end).max(sound.removed).min(end);
         let samples = end - start;
         let first = damaged.first().map(|damaged| damaged.frame.offset);
         let is_lost = sound.lost.is_some();
@@ -403,18 +404,24 @@ impl Target<'_, '_> {
     }
 }
 
+/// With `is_length_wrong` the new length is measured even where the old one could be right.
 pub(super) fn write(
     input: Input<'_>,
-    start: u64,
+    (start, is_length_wrong): (u64, bool),
     out: Output<'_>,
     options: &RepairOptions,
     changes: &mut Changes,
 ) -> Result<()> {
-    write_new(MatroskaDemuxer::open(input, start)?, out, options, changes)
+    write_new(
+        (MatroskaDemuxer::open(input, start)?, is_length_wrong),
+        out,
+        options,
+        changes,
+    )
 }
 
 fn write_new(
-    mut demuxer: MatroskaDemuxer<'_>,
+    (mut demuxer, is_length_wrong): (MatroskaDemuxer<'_>, bool),
     mut out: Output<'_>,
     options: &RepairOptions,
     changes: &mut Changes,
@@ -503,8 +510,9 @@ fn write_new(
         return Err(Error::new(ErrorKind::Damaged, "no packet of the file is whole"));
     }
     let end = target.end as f64 / scale as f64;
-    let is_changed = is_end_lost || sounds.iter().any(|sound| sound.removed > 0);
-    let duration = if is_changed || old_duration <= 0.0 || !old_duration.is_finite() || old_duration < end - 1.0 {
+    let is_changed = is_end_lost || is_length_wrong || sounds.iter().any(|sound| sound.removed > 0);
+    let is_sensible = Duration::try_from_secs_f64(old_duration * scale as f64 / NANOSECONDS as f64).is_ok();
+    let duration = if is_changed || !is_sensible || old_duration < end - 1.0 {
         end
     } else {
         old_duration

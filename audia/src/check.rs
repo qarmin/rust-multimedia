@@ -12,11 +12,14 @@
 //! # }
 //! ```
 
+mod length;
+
 use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeSet, string::String, vec::Vec};
 use core::fmt;
 
 use md5::{Digest, Md5};
 
+use self::length::Span;
 use crate::{
     codecs::{self, Decoder},
     containers::{self, ContainerFormat, Demuxer},
@@ -161,6 +164,7 @@ fn read_packets(
         }
     }
     let mut samples = AudioBuffer::default();
+    let mut span = Span::default();
     loop {
         options.control.cancel.check()?;
         findings.problems.append(&mut demuxer.take_problems());
@@ -169,6 +173,7 @@ fn read_packets(
         }
         match demuxer.next_packet() {
             Ok(Some(packet)) => {
+                span.add(&packet, tracks);
                 if let Some(check) = checks.iter_mut().find(|check| check.track.id == packet.track) {
                     check.decode(&packet, &options.control, &mut samples, findings)?;
                 }
@@ -190,6 +195,10 @@ fn read_packets(
         for mut check in checks {
             check.compare_md5(findings);
         }
+    }
+    let is_cut = findings.problems.lists(ProblemKind::MissingData);
+    if let Some(problem) = span.compare(demuxer.stated_length(), is_cut) {
+        findings.problems.push_first(problem);
     }
     Ok(())
 }

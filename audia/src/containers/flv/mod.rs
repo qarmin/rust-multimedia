@@ -7,6 +7,7 @@ mod frames;
 #[cfg(feature = "aac")]
 mod guess;
 mod live;
+mod notes;
 mod tag;
 mod tracks;
 mod walk;
@@ -14,6 +15,7 @@ mod walk;
 mod writer;
 
 use alloc::{boxed::Box, vec::Vec};
+use core::time::Duration;
 
 use self::{
     estimate::{Estimate, estimate},
@@ -30,7 +32,7 @@ pub(crate) use self::{
 #[cfg(feature = "std")]
 use super::several::open_streams;
 use super::{
-    ContainerFormat, Demuxer,
+    ContainerFormat, Demuxer, StatedLength,
     listed::{Entry, ListedDemuxer},
 };
 use crate::{
@@ -46,6 +48,8 @@ const TIME_UNITS: u32 = 1000;
 /// Long packets are cut, so that none takes long to decode. Every kind of sample fits into it a whole number of times.
 const MOST_PCM_BYTES: u32 = 1 << 18;
 const AAC_SAMPLES: u64 = 1024;
+/// Longer notes are copied as they are.
+const MOST_NOTES_BYTES: usize = 1 << 20;
 const NELLY_BLOCK_BYTES: u64 = 64;
 const NELLY_BLOCK_SAMPLES: u64 = 256;
 /// Packets at the start from which the usual length of one is taken.
@@ -183,6 +187,11 @@ impl<'a> FlvFile<'a> {
             problems.push(Problem::of_container(&error));
             config = guess;
         }
+        let stated = if bytes_per_tick.is_none() {
+            stated_length(&mut input, &tags)?
+        } else {
+            StatedLength::Unneeded
+        };
         let mut track = sound.track(config, &packet_start);
         #[cfg(feature = "aac")]
         guess::correct_output(&mut input, &mut track, &entries)?;
@@ -217,12 +226,33 @@ impl<'a> FlvFile<'a> {
                 verify: |_, _| Ok(()),
                 next: 0,
                 problems,
+                stated,
             },
             tags,
             sound,
             is_packed,
         })
     }
+}
+
+/// The length in the notes. Players take one that is missing or zero from the last tag.
+fn stated_length(input: &mut Input<'_>, tags: &[TagPlace]) -> Result<StatedLength> {
+    let mut told = None;
+    for tag in tags.iter().take_while(|tag| tag.role != Role::Packet) {
+        if tag.role == Role::Other && tag.bytes as usize <= MOST_NOTES_BYTES {
+            let body = tag.offset + TAG_HEADER_BYTES as u64;
+            told = told.or(notes::told_seconds(input.up_to(body, tag.bytes as usize)?));
+        }
+    }
+    let told = told.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+    let last = tags.iter().filter_map(|tag| tag.time).max().unwrap_or(0);
+    Ok(match told.filter(|told| !told.is_zero()) {
+        Some(told) => StatedLength::Expected {
+            told,
+            reached: Duration::from_millis(u64::try_from(last).unwrap_or(0)),
+        },
+        None => StatedLength::Unneeded,
+    })
 }
 
 /// Asks packets of the newer form how long they are.

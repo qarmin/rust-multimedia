@@ -30,6 +30,7 @@ impl<'a> MatroskaDemuxer<'a> {
             elements,
             videos,
             duration,
+            ..
         } = &self.head;
         Description {
             is_webm: *is_webm,

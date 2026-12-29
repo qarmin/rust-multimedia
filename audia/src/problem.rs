@@ -17,6 +17,9 @@ pub enum ProblemKind {
     Sound,
     /// A damaged tag; the sound itself is not affected.
     Tag,
+    /// The file does not tell how long it is, or tells a wrong length, because its recording was never finished. No sound is missing for that,
+    /// but players show a wrong length and cannot seek; [`repair`](mod@crate::repair) writes a file with the right one.
+    Length,
 }
 
 impl fmt::Display for ProblemKind {
@@ -26,6 +29,7 @@ impl fmt::Display for ProblemKind {
             Self::MissingData => "missing data",
             Self::Sound => "sound",
             Self::Tag => "tag",
+            Self::Length => "length",
         })
     }
 }
@@ -62,6 +66,12 @@ impl Problem {
             ProblemKind::Structure
         };
         Self::new(kind, error)
+    }
+
+    /// Nothing is missing but what the program would have written at the end of the recording.
+    pub(crate) fn unfinished() -> Self {
+        const MESSAGE: &str = "the recording was never finished: the file does not tell its length, players show a wrong length and cannot seek";
+        Self::new(ProblemKind::Length, &Error::new(ErrorKind::Damaged, MESSAGE))
     }
 
     #[must_use]
@@ -110,6 +120,19 @@ impl Problems {
         if self.list.len() < self.max_listed {
             self.list.push(problem);
         }
+    }
+
+    /// For what must not be missing from the list.
+    #[cfg(feature = "check")]
+    pub(crate) fn push_first(&mut self, problem: Problem) {
+        let mut later = core::mem::replace(self, Self::with_max_listed(self.max_listed));
+        self.push(problem);
+        self.append(&mut later);
+    }
+
+    /// Whether a problem of this kind is listed.
+    pub(crate) fn lists(&self, kind: ProblemKind) -> bool {
+        self.list.iter().any(|problem| problem.kind == kind)
     }
 
     /// Moves the problems of `other` behind the own ones.

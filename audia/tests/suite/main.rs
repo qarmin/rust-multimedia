@@ -54,6 +54,7 @@ mod ts_damage;
 mod ts_rtp;
 mod ts_tables;
 mod undecoded;
+mod unfinished;
 mod verify;
 mod wavpack;
 mod wrong_times;

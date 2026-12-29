@@ -34,7 +34,7 @@ pub(in crate::repair) fn write_headless(
     let input = Input::new(Box::new(file), options.control.clone());
     let mut demuxer = MatroskaDemuxer::open(input, 0)?;
     demuxer.pass_over(others);
-    write_new(demuxer, out, options, &mut of_rest)?;
+    write_new((demuxer, false), out, options, &mut of_rest)?;
     changes.append_moved(of_rest, old_place);
     Ok(())
 }

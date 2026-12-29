@@ -8,7 +8,7 @@ use super::{
     cues::FAR_BYTES,
     ebml::Element,
     ids::{
-        CHECKSUM, CLUSTER, CODEC_PRIVATE, DOC_TYPE, DOC_TYPE_EXTENSION, DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION,
+        CHECKSUM, CLUSTER, CODEC_PRIVATE, CUES, DOC_TYPE, DOC_TYPE_EXTENSION, DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION,
         DURATION, EBML, EBML_MAX_ID_BYTES, EBML_MAX_SIZE_BYTES, EBML_READ_VERSION, EBML_VERSION, INFO, SEEK_HEAD,
         SEGMENT, TIMESTAMP_SCALE, TOP, TRACKS, VOID, is_harmless, is_in_cluster, is_top,
     },
@@ -226,6 +226,7 @@ impl<'a> MatroskaDemuxer<'a> {
         let mut scale = DEFAULT_SCALE;
         let mut head = Head {
             is_webm: header.is_webm,
+            has_size: segment.end().is_some(),
             ..Head::default()
         };
         let mut described = None;
@@ -275,7 +276,7 @@ impl<'a> MatroskaDemuxer<'a> {
                         match field.id {
                             // A wrong one would move all sound, and nearly all files have the usual one.
                             TIMESTAMP_SCALE if is_right => scale = field.uint(&mut input)?.max(1),
-                            DURATION => head.duration = field.float(&mut input)?,
+                            DURATION => (head.duration, head.has_duration) = (field.float(&mut input)?, true),
                             _ => {}
                         }
                     }
@@ -289,6 +290,7 @@ impl<'a> MatroskaDemuxer<'a> {
                         element.size = Some(last - element.body);
                     }
                 }
+                CUES => head.has_cues = true,
                 CLUSTER if first_cluster.is_none() => first_cluster = Some(element.start),
                 _ => {}
             }

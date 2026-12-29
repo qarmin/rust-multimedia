@@ -47,14 +47,14 @@ const TAG_DIALOGIC_ADPCM: u16 = 0x17;
 const TAG_YAMAHA_ADPCM: u16 = 0x20;
 const TAG_GSM: u16 = 0x31;
 const TAG_G726: u16 = 0x45;
-const TAG_MPEG: u16 = 0x50;
-const TAG_MP3: u16 = 0x55;
+pub(super) const TAG_MPEG: u16 = 0x50;
+pub(super) const TAG_MP3: u16 = 0x55;
 const TAG_CREATIVE_ADPCM: u16 = 0x200;
-const TAG_AC3: u16 = 0x2000;
+pub(super) const TAG_AC3: u16 = 0x2000;
 #[cfg(feature = "dts")]
 const TAG_DTS: u16 = 0x2001;
 /// AAC in ADTS, or in packets that only containers with chunks can hold.
-#[cfg(feature = "aac")]
+#[cfg(any(feature = "aac", all(feature = "avi", feature = "repair")))]
 pub(super) const TAG_AAC: u16 = 0xff;
 #[cfg(feature = "aac")]
 const TAG_ADTS: u16 = 0x1600;

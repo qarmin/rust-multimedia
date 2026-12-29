@@ -30,6 +30,7 @@ pub(super) const STREAM_FORMAT: ChunkId = *b"strf";
 const STREAM_NAME: ChunkId = *b"strn";
 pub(super) const INDEX: ChunkId = *b"idx1";
 pub(super) const SOUND: ChunkId = *b"auds";
+const PICTURES: ChunkId = *b"vids";
 /// The kind of a list or of the file, in front of its chunks.
 pub(super) const NAME_BYTES: u64 = 4;
 /// The number of a stream has two digits.
@@ -52,24 +53,29 @@ pub(super) struct Length {
     unit_bytes: u32,
 }
 
+fn field(header: &[u8], place: usize) -> Option<u32> {
+    header
+        .get(place..)?
+        .first_chunk()
+        .map(|field| u32::from_le_bytes(*field))
+}
+
+fn units_of(header: &[u8]) -> Option<u32> {
+    const UNITS: usize = 32;
+    field(header, UNITS)
+}
+
 impl Length {
     /// `None` when the file was not finished, or not by a program that fills in the fields.
     fn parse(header: &[u8]) -> Option<Self> {
         const SCALE: usize = 20;
         const RATE: usize = 24;
-        const UNITS: usize = 32;
         const UNIT_BYTES: usize = 44;
-        let field = |place: usize| {
-            header
-                .get(place..)?
-                .first_chunk()
-                .map(|field| u32::from_le_bytes(*field))
-        };
         let length = Self {
-            scale: field(SCALE)?,
-            rate: field(RATE)?,
-            units: field(UNITS)?,
-            unit_bytes: field(UNIT_BYTES)?,
+            scale: field(header, SCALE)?,
+            rate: field(header, RATE)?,
+            units: units_of(header)?,
+            unit_bytes: field(header, UNIT_BYTES)?,
         };
         (length.scale > 0 && length.rate > 0 && length.units > 0).then_some(length)
     }
@@ -119,6 +125,9 @@ pub(super) struct Found {
     pub(super) others: Vec<Self>,
     /// The list with sound and pictures has begun.
     has_movie: bool,
+    /// Whether one of the streams of pictures or of sound tells how long it is, `None` when none of them has a place for that.
+    counts_pictures: Option<bool>,
+    counts_sound: Option<bool>,
     /// Only the start of the file was looked at.
     pub(super) is_head: bool,
     pub(super) pieces: Pieces,
@@ -168,6 +177,14 @@ impl Found {
                 const LANGUAGE: usize = 14;
                 let header = input.up_to(chunk.start, chunk.size.min(BYTES) as usize)?;
                 self.is_sound = header.starts_with(&SOUND);
+                let counts = if header.starts_with(&PICTURES) {
+                    Some(&mut self.counts_pictures)
+                } else {
+                    self.is_sound.then_some(&mut self.counts_sound)
+                };
+                if let Some((counts, units)) = counts.zip(units_of(header)) {
+                    *counts = Some(units > 0 || counts.unwrap_or(false));
+                }
                 self.told_length = Length::parse(header).filter(|_| self.is_sound);
                 let number = header.get(LANGUAGE..).and_then(<[u8]>::first_chunk);
                 let language = number.and_then(|number| languages::code_of(u16::from_le_bytes(*number)));
@@ -334,6 +351,7 @@ pub(super) fn walk(input: &mut Input<'_>, start: u64, end: u64) -> Result<Found>
     let size = input.size();
     // Of the part of the file that is read; long ones have several.
     let mut part_end = None;
+    let mut has_chunks = false;
     let mut next = CHUNKS.read(input, start)?;
     while let Some(chunk) = next {
         if chunk.start >= end {
@@ -341,6 +359,12 @@ pub(super) fn walk(input: &mut Input<'_>, start: u64, end: u64) -> Result<Found>
             break;
         }
         input.control().report_in(Stage::Opening, chunk.start, size);
+        // `GStreamer` begins with the sizes of a file that holds nothing, and corrects them at the end.
+        let is_first = found.has_movie && !has_chunks && is_of_stream(chunk.id);
+        has_chunks |= is_first;
+        if is_first && part_end.is_some_and(|end| chunk.start > end) {
+            part_end = None;
+        }
         if chunk.id != FILE && part_end.is_some_and(|end| chunk.start > end) {
             // Something else behind the file, such as a tag.
             break;
@@ -398,6 +422,10 @@ pub(super) fn walk(input: &mut Input<'_>, start: u64, end: u64) -> Result<Found>
         if let Some(next) = next {
             found.shorten_last(chunk.start, next.start - CHUNKS.header_bytes() as u64);
         }
+    }
+    let is_counted = found.counts_pictures.or(found.counts_sound).unwrap_or(true);
+    if !is_counted && !found.is_head && found.pieces.len() > 1 {
+        found.problems.push(Problem::unfinished());
     }
     Ok(found)
 }

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     containers::{
-        ContainerFormat, Demuxer,
+        ContainerFormat, Demuxer, StatedLength,
         listed::{Entry, ListedDemuxer},
     },
     error::{Error, Result},
@@ -190,6 +190,7 @@ pub(super) fn open(mut input: Input<'_>, start: u64) -> Result<Box<dyn Demuxer +
             verify: |_, _| Ok(()),
             next: 0,
             problems: core::mem::take(&mut tags.walk.problems),
+            stated: StatedLength::Unneeded,
         },
         tags,
         start: packet_start,

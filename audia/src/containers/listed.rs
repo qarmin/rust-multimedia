@@ -2,7 +2,7 @@
 
 use alloc::{borrow::Cow, vec::Vec};
 
-use super::{ContainerFormat, Demuxer};
+use super::{ContainerFormat, Demuxer, StatedLength};
 use crate::{
     error::Result,
     input::Input,
@@ -34,6 +34,7 @@ pub(crate) struct ListedDemuxer<'a> {
     pub(super) verify: Verify,
     pub(super) next: usize,
     pub(super) problems: Problems,
+    pub(super) stated: StatedLength,
 }
 
 #[cfg(all(feature = "repair", any(feature = "flv", feature = "wavpack")))]
@@ -95,6 +96,10 @@ impl Demuxer for ListedDemuxer<'_> {
             .partition_point(|entry| entry.time <= time)
             .saturating_sub(1);
         Ok(())
+    }
+
+    fn stated_length(&self) -> StatedLength {
+        self.stated
     }
 
     fn take_problems(&mut self) -> Problems {

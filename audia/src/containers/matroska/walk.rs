@@ -120,6 +120,7 @@ impl MatroskaDemuxer<'_> {
                 if is_top(id) {
                     step = Step::Top(element);
                 }
+                self.head.has_cues |= id == CUES;
                 if id == CUES && checksums::is_right(&mut self.input, element, end)? == Some(false) {
                     let error = wrong("wrong checksum of the table of times");
                     self.problems.push(Problem::of_container(&error));
