@@ -243,6 +243,11 @@ impl<'a> Mp4Demuxer<'a> {
         } else {
             movie.duration.max(shown)
         };
+        let silent = demuxer.tracks.iter().filter(|track| track.hides_sound);
+        demuxer.errors.extend(silent.map(|_| Error::Malformed {
+            what: "file: edits leave out the sound",
+            offset: moov.offset,
+        }));
         demuxer.opening_errors = demuxer.errors.len();
         demuxer.rewind();
         Ok(demuxer)
@@ -264,6 +269,7 @@ impl<'a> Mp4Demuxer<'a> {
                     LastShown::Cut(_) => LastShown::Cut(i64::MAX),
                     LastShown::SeveralPieces => LastShown::SeveralPieces,
                 };
+                track.forget_senseless_edits(runs.end);
             }
         }
         self.info.tracks = self.tracks.iter().map(|track| track.info.clone()).collect();

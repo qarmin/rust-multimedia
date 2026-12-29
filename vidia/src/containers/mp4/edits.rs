@@ -51,7 +51,7 @@ enum Change {
 }
 
 /// What is added to the times of samples. Times that follow each other in the media never change their order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Shifts {
     first: i64,
     /// Behind each pause and around what is left out.
@@ -70,6 +70,11 @@ impl Shifts {
         }
     }
 
+    /// Whether nothing of a track that ends at this time of the media is shown.
+    pub(super) fn hide_all_until(&self, end: i64) -> bool {
+        end > 0 && end.saturating_add(self.at(end)) <= 0
+    }
+
     /// The one for the last piece.
     pub(super) fn last(&self) -> i64 {
         let moved = self.others.iter().rev().find_map(|shift| match shift.change {
@@ -82,6 +87,26 @@ impl Shifts {
     fn push(&mut self, from: i64, change: Change) {
         self.others.push(Shift { from, change });
     }
+}
+
+/// `isomp4mux` of GStreamer lists only what is cut off the first and the last packet of a track of sound, as if nothing in between was shown.
+/// Returns whether it was so.
+pub(super) fn join_tiny_ends(edits: &mut Vec<Edit>, movie_scale: u32, media_scale: u32) -> bool {
+    /// Parts of a second. No person keeps two pieces that are shorter.
+    const TINY: u32 = 10;
+    let is_tiny = |edit: &Edit| edit.media_time >= 0 && edit.duration < u64::from(movie_scale / TINY);
+    let [first, last] = edits.as_slice() else {
+        return false;
+    };
+    let left_out = last.media_time.saturating_sub(first.media_time);
+    let are_tiny_ends = is_tiny(first) && is_tiny(last) && left_out > i64::from(media_scale / TINY);
+    if are_tiny_ends {
+        let between = u128::from(left_out.unsigned_abs()) * u128::from(movie_scale) / u128::from(media_scale.max(1));
+        let duration = u64::try_from(between).unwrap_or(u64::MAX).saturating_add(last.duration);
+        let media_time = first.media_time;
+        *edits = vec![Edit { duration, media_time }];
+    }
+    are_tiny_ends
 }
 
 /// Leading empty edits delay the track, the first real edit cuts its beginning.
@@ -112,6 +137,15 @@ pub(super) fn length_of_samples(edits: &[Edit], movie_scale: u32, media_scale: u
         Some(delay) if shown > 0 && delay < hidden => shown,
         _ => announced,
     }
+}
+
+/// Whether the edits last as long as all samples together. Then none is meant to be hidden at the end, although `mp4mux` of GStreamer does so
+/// when pictures are shown in another order than they are coded and do not last equally long.
+#[cfg(feature = "edit")]
+pub(super) fn last_as_long(edits: &[Edit], movie_scale: u32, media_scale: u32, ticks: u64) -> bool {
+    let shown = edits.iter().filter(|edit| edit.media_time != EMPTY_EDIT);
+    let shown = shown.fold(0_u64, |sum, edit| sum.saturating_add(edit.duration));
+    in_media(shown.saturating_add(1), movie_scale, media_scale).unsigned_abs() >= ticks
 }
 
 /// Where the edits end the track.
@@ -222,6 +256,37 @@ mod tests {
         assert_eq!(last_shown(&[edit(500, 0), edit(500, 12800)]), LastShown::Cut(12800));
         assert_eq!(last_shown(&[edit(500, 12800), edit(500, 0)]), LastShown::SeveralPieces);
         assert_eq!(last_shown(&[edit(500, 0), edit(500, 0)]), LastShown::SeveralPieces);
+    }
+
+    #[test]
+    fn only_the_ends_of_a_track_are_listed() {
+        let joined = |edits: &[Edit]| {
+            let mut edits = edits.to_vec();
+            join_tiny_ends(&mut edits, 1000, 48000);
+            apply_edits(&edits, 1000, 48000).1
+        };
+        assert_eq!(
+            joined(&[edit(7, 312), edit(6, 114_888)]),
+            LastShown::Until(115_176 - 312)
+        );
+        assert!(matches!(joined(&[edit(7, 312), edit(500, 114_888)]), LastShown::Cut(_)));
+        assert_eq!(joined(&[edit(7, 312), edit(6, 648)]), LastShown::Until(13 * 48));
+    }
+
+    #[cfg(feature = "edit")]
+    #[test]
+    fn edits_as_long_as_the_samples_hide_nothing_at_the_end() {
+        let last_as_long = |edits: &[Edit]| last_as_long(edits, 1000, 12800, 25600);
+        assert!(last_as_long(&[edit(2000, 1024)]) && last_as_long(&[edit(500, EMPTY_EDIT), edit(1999, 1024)]));
+        assert!(!last_as_long(&[edit(500, EMPTY_EDIT), edit(1500, 1024)]));
+    }
+
+    #[test]
+    fn edits_behind_the_end_hide_everything() {
+        let all_hidden = |edits: &[Edit]| apply(edits).0.hide_all_until(25600);
+        assert!(all_hidden(&[edit(1000, 1_275_069_150)]));
+        assert!(!all_hidden(&[edit(1000, 25599)]) && !all_hidden(&[]));
+        assert!(!all_hidden(&[edit(500, EMPTY_EDIT), edit(1000, 26000)]));
     }
 
     #[test]

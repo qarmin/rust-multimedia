@@ -5,8 +5,8 @@ use core::ops::Range;
 
 use super::{
     boxes::Kind,
+    edits::Edit,
     listing::{place_box, sample_tables},
-    movie::Edit,
 };
 use crate::{
     control::Cancel,

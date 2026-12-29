@@ -269,6 +269,7 @@ impl<'a> Rewrite<'a> for Mp4Demuxer<'a> {
         let known = self.tracks.iter().find(|known| known.info.id == track);
         match known.map(|known| known.last_shown) {
             None | Some(LastShown::Everything) => Ok(None),
+            Some(LastShown::Until(_)) if known.is_some_and(|known| known.shows_end) => Ok(None),
             Some(LastShown::Until(end) | LastShown::Cut(end)) => Ok(Some(end)),
             Some(LastShown::SeveralPieces) => Err(Error::Unsupported(
                 "changing a file whose edit list puts several pieces of a track together".to_owned(),

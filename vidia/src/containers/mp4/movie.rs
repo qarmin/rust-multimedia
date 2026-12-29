@@ -6,7 +6,7 @@ use super::{
     FIRST_DESCRIPTION,
     boxes::{Mp4Box, kind},
     doubt::correct_count,
-    edits::{LastShown, Shifts, apply_edits, length_of_samples, parse_edits},
+    edits::{LastShown, Shifts, apply_edits, join_tiny_ends, length_of_samples, parse_edits},
     runs::Runs,
     sample_entry::{Handler, SampleEntry},
     tables::{ChunkOffsets, Records, SampleSizes, SampleTable, SoundPacking},
@@ -49,6 +49,11 @@ pub(super) struct Mp4Track<'a> {
     /// Added to every time stamp, so that the presentation starts at zero.
     pub(super) shifts: Shifts,
     pub(super) last_shown: LastShown,
+    /// `last_shown` is not meant so.
+    #[cfg(feature = "edit")]
+    pub(super) shows_end: bool,
+    /// The edits leave out nearly all of the sound, so players are silent.
+    pub(super) hides_sound: bool,
     /// Taken from decoding times only, see [`SampleTable::composition_lead`].
     pub(super) lead: i64,
     pub(super) defaults: FragmentDefaults,
@@ -235,7 +240,7 @@ impl<'a> Mp4Track<'a> {
             video.pixel_aspect = stretched.or(video.pixel_aspect);
         }
         let is_video = matches!(entry.kind, TrackKind::Video(_));
-        let edits = trak
+        let mut edits = trak
             .child(kind::EDTS)
             .and_then(|edts| edts.child(kind::ELST))
             .map(|elst| parse_edits(&elst))
@@ -246,6 +251,7 @@ impl<'a> Mp4Track<'a> {
             })
             .unwrap_or_default();
         let is_sound = matches!(entry.kind, TrackKind::Audio { .. });
+        let hides_sound = is_sound && join_tiny_ends(&mut edits, movie_scale, scale);
         let table = match parse_table(&stbl, &entry) {
             Ok(mut table) => {
                 if let Some(table) = &mut table {
@@ -265,7 +271,7 @@ impl<'a> Mp4Track<'a> {
         };
         let (shifts, last_shown) = apply_edits(&edits, movie_scale, scale);
         let ticks = table.as_ref().map_or(ticks, |table| table.time_totals().0);
-        Ok(Self {
+        let mut track = Self {
             #[cfg(feature = "rewrite")]
             trak: *trak,
             info: Track {
@@ -282,9 +288,26 @@ impl<'a> Mp4Track<'a> {
             table,
             shifts,
             last_shown,
+            #[cfg(feature = "edit")]
+            shows_end: super::edits::last_as_long(&edits, movie_scale, scale, ticks),
+            hides_sound,
             defaults: FragmentDefaults::default(),
             other_entries: entries.collect(),
-        })
+        };
+        track.forget_senseless_edits(i64::try_from(ticks).unwrap_or(i64::MAX));
+        Ok(track)
+    }
+
+    /// `isomp4mux` and `isofmp4mux` of GStreamer may let sound begin many hours behind its end, so that nothing of it would be shown. A few
+    /// packets that are nothing but the delay of their encoder are left alone.
+    pub(super) fn forget_senseless_edits(&mut self, end: i64) {
+        let second = i64::from(self.info.time_base.denominator);
+        let is_sound = matches!(self.info.kind, TrackKind::Audio { .. });
+        if is_sound && end > 0 && self.shifts.hide_all_until(end.saturating_add(second)) {
+            self.hides_sound = true;
+            self.shifts = Shifts::default();
+            self.last_shown = LastShown::Everything;
+        }
     }
 
     /// Seconds from the start of the file until nothing of the track is shown any more.

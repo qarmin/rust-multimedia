@@ -5,6 +5,7 @@ use core::ops::Range;
 
 use super::{
     boxes::{self, BoxPlace, Kind},
+    edits::{self, Edit},
     entry::SoundEntry,
     languages::letters_of,
     tables::{SampleTable, Units},
@@ -31,32 +32,12 @@ pub(crate) struct SoundTrack {
     pub(crate) time_base: TimeBase,
     pub(crate) table: SampleTable,
     pub(crate) edit: Edit,
+    /// The list of edits leaves out nearly everything, so players are silent.
+    pub(crate) hides_sound: bool,
     pub(crate) label: TrackLabel,
 }
 
 impl SoundTrack {
-    /// Corrects what `GStreamer` writes into the list of edits. All samples have to be known.
-    pub(super) fn correct_edit(&mut self, has_fragments: bool) {
-        let delay = self
-            .time_base
-            .ticks_of_samples(self.entry.delay.into(), self.entry.sample_rate);
-        let Edit { start, end } = &mut self.edit;
-        let old_end = self.table.end();
-        if self.entry.codec == Codec::Opus && self.table.add_delay(delay) {
-            *end = end.filter(|&end| end < old_end).map(|end| end.saturating_add(delay));
-            if *start != delay {
-                *start = start.saturating_add(delay);
-            }
-        }
-        // It tells the length of the first fragment, and once a start of many hours.
-        if has_fragments && end.is_some_and(|end| self.table.goes_on_behind(end)) {
-            *end = None;
-        }
-        if *start >= self.table.end() && self.table.end() > 0 {
-            self.edit = Edit::default();
-        }
-    }
-
     /// Makes the description of the first sound the one of the track. Fragments only tell it when they are read.
     pub(super) fn begin_with_used(&mut self) {
         let used = usize::from(self.table.begin_with_used());
@@ -78,16 +59,9 @@ pub(crate) struct Described {
     pub(crate) place: Range<u64>,
 }
 
-/// The part of a track that is to be played, in ticks of the track.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Edit {
-    pub(crate) start: i64,
-    pub(crate) end: Option<i64>,
-}
-
 const SOUND: Kind = *b"soun";
 /// Version and flags.
-const FULL_BOX_BYTES: usize = 4;
+pub(super) const FULL_BOX_BYTES: usize = 4;
 /// Longer names of tracks are something else.
 const MOST_NAME_BYTES: u64 = 1 << 12;
 
@@ -341,6 +315,7 @@ fn read_track(
         time_base,
         table,
         edit: Edit::default(),
+        hides_sound: false,
         label: TrackLabel::new(&language, &title, is_enabled),
     };
     sound.begin_with_used();
@@ -349,6 +324,7 @@ fn read_track(
         others,
         table,
         edit: sound_edit,
+        hides_sound,
         ..
     } = &mut sound;
     if table.has_several_descriptions() {
@@ -367,7 +343,11 @@ fn read_track(
         table.find_frames(input, block)?;
     }
     let mut edit = match boxes::find(input, track, &[*b"edts", *b"elst"])? {
-        Some(edits) => read_edit(input, &edits, movie_rate, time_base)?,
+        Some(edits) => {
+            let edits = edits::read(input, &edits, movie_rate, time_base)?;
+            *hides_sound = edits.are_tiny_ends;
+            edits.shown
+        }
         None => Edit {
             start: time_base.ticks_of_samples(entry.delay.into(), entry.sample_rate),
             end: None,
@@ -435,49 +415,6 @@ fn steady_duration(entry: &SoundEntry, unit: TimeBase, table: &SampleTable) -> O
 }
 
 /// Reads the only edit that plays something, or several ones that go on from each other. When others follow, just the start is taken.
-fn read_edit(input: &mut Input<'_>, edits: &BoxPlace, movie_rate: u32, unit: TimeBase) -> Result<Edit> {
-    let mut fields = edits.read(input, "the list of edits")?;
-    let is_long = fields.array::<FULL_BOX_BYTES>()?.first() == Some(&1);
-    let count = fields.u32()? as usize;
-    let bytes = if is_long { 20 } else { 12 };
-    let movie = TimeBase::of_samples(movie_rate);
-    let is_exact = unit.in_unit(1, movie) >= 1 && movie.in_unit(unit.in_unit(1, movie), unit) == 1;
-    // Between two edits, one of which was rounded up.
-    let tolerance = if is_exact {
-        0
-    } else {
-        2 * movie.in_unit(1, unit).unsigned_abs() + 1
-    };
-    let mut edit = None::<Edit>;
-    for _ in 0..count.min(fields.left() / bytes) {
-        let (duration, start) = if is_long {
-            (fields.u64()?, fields.u64()?.cast_signed())
-        } else {
-            (u64::from(fields.u32()?), i64::from(fields.u32()?.cast_signed()))
-        };
-        fields.u32()?;
-        if start < 0 {
-            // Silence in front of the sound, which only lines tracks up.
-            continue;
-        }
-        // The duration is rounded to the ticks of the movie, which often are longer; 0 stands for everything.
-        let ticks = i64::try_from(duration).ok().filter(|&duration| duration > 0);
-        let end = ticks.map(|ticks| {
-            let ticks = movie.in_unit(ticks.saturating_add(i64::from(!is_exact)), unit);
-            start.saturating_add(ticks)
-        });
-        match &mut edit {
-            None => edit = Some(Edit { start, end }),
-            Some(edit) if edit.end.is_some_and(|end| end.abs_diff(start) <= tolerance) => edit.end = end,
-            Some(edit) => {
-                edit.end = None;
-                break;
-            }
-        }
-    }
-    Ok(edit.unwrap_or_default())
-}
-
 /// Delay and length in samples, as iTunes writes them into a comment.
 fn read_gapless(input: &mut Input<'_>, user_data: &Range<u64>) -> Result<Option<(u64, u64)>> {
     const NAME: &[u8] = b"iTunSMPB";
@@ -527,46 +464,4 @@ fn find_metadata(input: &mut Input<'_>, user_data: &Range<u64>) -> Result<Option
         }
     }
     Ok(None)
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::boxed::Box;
-
-    use super::*;
-    use crate::control::Control;
-
-    const MOVIE_RATE: u32 = 1000;
-    const SAMPLE_RATE: u32 = 44_100;
-
-    /// Durations in milliseconds and starts in samples.
-    fn edit_of(edits: &[(u32, i32)]) -> (i64, Option<i64>) {
-        let mut body = vec![0, 0, 0, 0];
-        body.extend((edits.len() as u32).to_be_bytes());
-        for (duration, start) in edits {
-            body.extend(duration.to_be_bytes());
-            body.extend(start.to_be_bytes());
-            body.extend([0, 1, 0, 0]);
-        }
-        let data = [&(body.len() as u32 + 8).to_be_bytes()[..], b"elst", &body].concat();
-        let size = data.len() as u64;
-        let mut input = Input::new(Box::new(data), Control::default());
-        let place = boxes::find(&mut input, &(0..size), &[*b"elst"]).unwrap().unwrap();
-        let edit = read_edit(&mut input, &place, MOVIE_RATE, TimeBase::of_samples(SAMPLE_RATE)).unwrap();
-        (edit.start, edit.end)
-    }
-
-    #[test]
-    fn edits_that_go_on_are_one() {
-        assert_eq!(edit_of(&[]), (0, None));
-        assert_eq!(edit_of(&[(1000, 1024)]), (1024, Some(1024 + 44_144)));
-        assert_eq!(edit_of(&[(50, -1), (1000, 1024)]), (1024, Some(1024 + 44_144)));
-        assert_eq!(
-            edit_of(&[(1000, 1024), (1000, 1024 + 44_100)]),
-            (1024, Some(1024 + 44_100 + 44_144))
-        );
-        assert_eq!(edit_of(&[(1000, 1024), (0, 1024 + 44_100)]), (1024, None));
-        assert_eq!(edit_of(&[(1000, 1024), (1000, 50_000)]), (1024, None));
-        assert_eq!(edit_of(&[(1000, 1024), (1000, 0)]), (1024, None));
-    }
 }

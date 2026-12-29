@@ -1,4 +1,4 @@
-//! Fragments of MP4 as `mp4mux` of GStreamer writes them.
+//! MP4 as the muxers of GStreamer write it.
 
 use std::io::Cursor;
 
@@ -10,6 +10,7 @@ use audia::{
 use crate::{
     mpeg_damage::{decoded, file, frames},
     old_quicktime::{RATE, boxed, entry, numbers},
+    samples::samples,
 };
 
 const FRAME_SAMPLES: u32 = 1152;
@@ -110,4 +111,31 @@ fn an_empty_description_in_front_of_a_box_that_is_cut_off() {
     let cut = [nothing.as_slice(), &66_000_u32.to_be_bytes(), b"free"].concat();
     let report = check(cut.as_slice(), &CheckOptions::default()).unwrap();
     assert_eq!(report.verdict, Verdict::Damaged);
+}
+
+/// `isomp4mux` of GStreamer takes the time of an encoder that starts at many hours for a part of the sound that is not played, and may list only what
+/// is cut off both ends.
+#[test]
+fn edits_that_leave_out_the_sound() {
+    const NAME: &str = "aac_stereo.m4a";
+    let whole = samples("mp4")
+        .into_iter()
+        .find(|sample| sample.name == NAME)
+        .unwrap()
+        .data;
+    let list = whole.windows(4).rposition(|bytes| bytes == b"elst").unwrap();
+    let begin = list + 16;
+    let mut wrong = whole.clone();
+    wrong[begin..begin + 4].copy_from_slice(&i32::MAX.to_be_bytes());
+    let report = check(wrong.as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Damaged);
+    let (sound, _) = decoded(&wrong);
+    assert!(sound.len() >= decoded(&whole).0.len());
+    let mut new = Cursor::new(Vec::new());
+    let report = repair(wrong.as_slice(), &mut new, &RepairOptions::default()).unwrap();
+    assert_eq!(report.outcome, Outcome::Repaired, "{report:?}");
+    let (found, problems) = decoded(new.get_ref());
+    assert!(problems.is_empty() && found == sound);
+    let report = check(new.get_ref().as_slice(), &CheckOptions::default()).unwrap();
+    assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems);
 }

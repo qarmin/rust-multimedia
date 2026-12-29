@@ -1,10 +1,11 @@
-//! Fragments of MP4 as `mp4mux` of GStreamer writes them.
+//! MP4 as the muxers of GStreamer write it.
 #![cfg(all(feature = "repair", feature = "containers", feature = "codecs"))]
 
 use vidia::{
     Cancel, Limits,
     check::{CheckOptions, Verdict, check},
     containers,
+    media::TrackKind,
 };
 
 use crate::repair::{assert_faithful, fixed, read};
@@ -140,4 +141,45 @@ fn an_empty_description_in_front_of_a_box_that_is_cut_off() {
     let cut = [&nothing[..], &66_000_u32.to_be_bytes(), b"free"].concat();
     let report = check(&cut, &CheckOptions::default()).unwrap();
     assert_eq!(report.verdict, Verdict::Damaged);
+}
+
+/// `isomp4mux` of GStreamer takes the time of an encoder that starts at many hours for a part of the sound that is not shown.
+#[test]
+fn sound_that_would_begin_behind_its_end_is_shown() {
+    let whole = read("mp4/audio_faststart.mp4");
+    let times_of_sound = |file: &[u8]| {
+        let mut demuxer = containers::open(file, Limits::default(), &Cancel::default()).unwrap();
+        let is_sound = |kind: &TrackKind| matches!(kind, TrackKind::Audio { .. });
+        let track = demuxer
+            .info()
+            .tracks
+            .iter()
+            .find(|track| is_sound(&track.kind))
+            .unwrap()
+            .id;
+        let mut times = Vec::new();
+        while let Some(packet) = demuxer.next_packet().unwrap() {
+            if packet.track == track {
+                times.push(packet.pts.unwrap());
+            }
+        }
+        times
+    };
+    let mut wrong = whole.clone();
+    let list = wrong.windows(4).rposition(|bytes| bytes == b"elst").unwrap();
+    let begin = list + 16;
+    let hidden = i64::from(u32::from_be_bytes(whole[begin..begin + 4].try_into().unwrap()));
+    wrong[begin..begin + 4].copy_from_slice(&i32::MAX.to_be_bytes());
+    let expected: Vec<_> = times_of_sound(&whole).iter().map(|time| time + hidden).collect();
+    assert_eq!(times_of_sound(&wrong), expected);
+    let report = check(&wrong, &CheckOptions::default()).unwrap();
+    assert_eq!(
+        (report.verdict, report.problems.len()),
+        (Verdict::Damaged, 1),
+        "{:?}",
+        report.problems
+    );
+    let new = fixed(&wrong).output.to_bytes().into_owned();
+    assert_eq!(check(&new, &CheckOptions::default()).unwrap().verdict, Verdict::Intact);
+    assert_eq!(times_of_sound(&new), expected);
 }

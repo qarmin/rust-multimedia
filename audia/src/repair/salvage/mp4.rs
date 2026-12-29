@@ -260,6 +260,7 @@ fn rebuild(
 ) -> Result<Rebuilt> {
     let place = sound.place;
     let edit = sound.edit;
+    let is_edit_right = remains.has_lengths && !sound.hides_sound;
     let table = sound.table.clone();
     if table.has_split_samples() {
         return Err(Error::unsupported("repairing MP3 whose frames go on in other chunks"));
@@ -276,7 +277,7 @@ fn rebuild(
         return Ok(Rebuilt {
             place,
             time_rate,
-            edit: (is_cut || !remains.has_lengths).then_some(Edit {
+            edit: (is_cut || !is_edit_right).then_some(Edit {
                 start: edit.start,
                 end: None,
             }),
@@ -330,7 +331,7 @@ fn rebuild(
     shifts.extend(&found.shifts);
     let sound = settle(input, &track, &found, edit.start, options, changes)?;
     let old_config = track.codec_config.clone();
-    let new_edit = if remains.has_lengths && is_same_length && sound.duration() == table.end().unsigned_abs() {
+    let new_edit = if is_edit_right && is_same_length && sound.duration() == table.end().unsigned_abs() {
         None
     } else {
         let end = sound.duration().cast_signed();

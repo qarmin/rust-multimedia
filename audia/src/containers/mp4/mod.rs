@@ -1,6 +1,7 @@
 //! MP4 (ISO/IEC 14496-12 and 14496-14), M4A and QuickTime, also in fragments.
 
 mod boxes;
+mod edits;
 mod entry;
 mod flow;
 mod fragments;
@@ -16,13 +17,13 @@ pub(crate) mod writer;
 
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 
-use self::{entry::SoundEntry, flow::Flow, movie::Described, tables::Cursor};
 #[cfg(feature = "repair")]
 pub(crate) use self::{
-    movie::Edit,
+    edits::Edit,
     remains::Remains,
     tables::{Piece, Units},
 };
+use self::{entry::SoundEntry, flow::Flow, movie::Described, tables::Cursor};
 pub(crate) use self::{movie::SoundTrack, packed::in_plain_form, remains::has_ending, tables::SampleTable};
 #[cfg(feature = "repair")]
 pub(crate) use super::apple::MPEG_1_AUDIO;
@@ -205,7 +206,7 @@ impl<'a> Mp4Demuxer<'a> {
             && last.kind != *b"moov"
             && sound.iter().all(|track| track.table.samples() == 0)
         {
-            let error = Error::truncated("a recording without any sample is cut off", last.start);
+            let error = Error::truncated("the sound has no samples and the file is cut off", last.start);
             problems.push(Problem::of_container(&error));
         }
         let flow = if is_stream {
@@ -223,6 +224,10 @@ impl<'a> Mp4Demuxer<'a> {
         if is_whole {
             for track in &mut sound {
                 track.correct_edit(!fragments.is_empty());
+                if track.hides_sound {
+                    let error = Error::damaged("the list of edits leaves out the sound", movie.start);
+                    problems.push(Problem::of_container(&error));
+                }
             }
         }
         let sound = (0..).zip(sound);
