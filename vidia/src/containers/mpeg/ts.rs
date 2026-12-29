@@ -137,6 +137,10 @@ pub(super) struct TransportLayer<'a> {
     position: usize,
     sections: BTreeMap<u16, Section>,
     kinds: BTreeMap<u16, Kind>,
+    /// Streams whose video has another codec by the last table than by the first one.
+    replaced: BTreeMap<u16, VideoCodec>,
+    /// A replaced codec that nobody was told about yet.
+    news: Option<VideoCodec>,
     /// Streams in the order of the tables.
     order: Vec<u16>,
     /// Counters of the last packets and what they carried.
@@ -192,6 +196,8 @@ impl<'a> TransportLayer<'a> {
             position: start,
             sections: BTreeMap::from([(PROGRAMS_PID, Section::default())]),
             kinds: BTreeMap::new(),
+            replaced: BTreeMap::new(),
+            news: None,
             order: Vec::new(),
             cancel: cancel.clone(),
             counters: BTreeMap::new(),
@@ -238,16 +244,34 @@ impl<'a> TransportLayer<'a> {
                 while let [stream_type, high, low, length_high, length_low, body @ ..] = rest {
                     let length = usize::from(length_high & 0xF) << 8 | usize::from(*length_low);
                     let (descriptors, next) = body.split_at_checked(length).unwrap_or((body, &[]));
-                    if let Some(pid) = pid_at(&[*high, *low])
-                        && !self.sections.contains_key(&pid)
-                        && self.kinds.insert(pid, kind_of(*stream_type, descriptors)).is_none()
-                    {
-                        self.order.push(pid);
+                    if let Some(pid) = pid_at(&[*high, *low]).filter(|pid| !self.sections.contains_key(pid)) {
+                        self.set_kind(pid, kind_of(*stream_type, descriptors));
                     }
                     rest = next;
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A track has one codec. Of files that were put behind one another without a program for it, all others are left out.
+    fn set_kind(&mut self, pid: u16, kind: Kind) {
+        let Some(known) = self.kinds.get_mut(&pid) else {
+            self.kinds.insert(pid, kind);
+            self.order.push(pid);
+            return;
+        };
+        let is_mpeg = |codec| matches!(codec, VideoCodec::Mpeg1 | VideoCodec::Mpeg2);
+        match (*known, kind) {
+            (Kind::Video(old), Kind::Video(new)) if old != new && !(is_mpeg(old) && is_mpeg(new)) => {
+                if self.replaced.insert(pid, new) != Some(new) {
+                    self.news = Some(new);
+                }
+            }
+            _ => {
+                self.replaced.remove(&pid);
+                *known = kind;
+            }
         }
     }
 
@@ -346,6 +370,12 @@ impl<'a> TransportLayer<'a> {
         }
         if is_table {
             self.read_table(pid, payload, is_start);
+            return self.news.take().map(|codec| {
+                let what = format!("a transport stream whose video goes on with another codec, {codec}");
+                Err(Error::Unsupported(what))
+            });
+        }
+        if self.replaced.contains_key(&pid) {
             return None;
         }
         if control >> 6 != 0 {
@@ -436,6 +466,7 @@ impl<'a> Layer<'a> for TransportLayer<'a> {
     fn go_to(&mut self, position: usize) {
         self.position = self.start + position.saturating_sub(self.start) / self.stride * self.stride;
         self.counters.clear();
+        self.replaced.clear();
         self.is_in_sync = true;
         self.has_to_report_start = self.position == self.start && self.start >= self.stride;
         if self.data.get(self.position).is_some_and(|&byte| byte != TS_SYNC) {

@@ -389,6 +389,16 @@ fn recordings_may_begin_anywhere_but_not_miss_packets() {
     assert_eq!(verdict_of(&data[..middle + PACKET / 2]).verdict, Verdict::Damaged);
 }
 
+/// Both files number their streams the same way, so only the tables tell that the pictures behind the joint are of another kind.
+#[test]
+#[cfg(all(feature = "mpegts", feature = "mpeg4", feature = "hevc"))]
+fn another_codec_behind_a_joint_is_no_damage() {
+    let (first, second) = (read("mpegts/mpeg4.ts"), read("mpegts/hevc.ts"));
+    let report = verdict_of(&[&first[..], &second, &first].concat());
+    assert_eq!(report.verdict, Verdict::Unsupported, "{report:?}");
+    assert_eq!(report.frames, 2 * verdict_of(&first).frames);
+}
+
 /// The counter of a packet has four bits, so that packets around a joint may have the same one by chance.
 #[test]
 #[cfg(feature = "mpegts")]
