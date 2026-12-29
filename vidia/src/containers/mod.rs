@@ -24,7 +24,8 @@ mod flv;
     feature = "ivf",
     feature = "flv",
     feature = "ogg",
-    feature = "asf"
+    feature = "asf",
+    feature = "mp4"
 ))]
 mod fourcc;
 #[cfg(feature = "ivf")]

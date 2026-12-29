@@ -404,6 +404,7 @@ WMV2_TOOLS = "msmpeg4/wmv2_tools.avi"
 MSMPEG4 = [
     Sample("msmpeg4/v2.avi", pattern("150x86"), ["-c:v", "msmpeg4v2", "-q:v", "4", "-g", "8"]),
     Sample("msmpeg4/v3.avi", pattern("150x86"), ["-c:v", "msmpeg4", "-q:v", "3", "-g", "8"]),
+    Sample("msmpeg4/v3.mov", pattern("64x48"), ["-c:v", "msmpeg4", "-q:v", "3", "-g", "8"]),
     Sample("msmpeg4/coarse.mkv", pattern(), ["-c:v", "msmpeg4", "-q:v", "14", "-g", "8"]),
     Sample("msmpeg4/wmv1.wmv", pattern("150x86"), ["-c:v", "wmv1", "-q:v", "4", "-g", "8"]),
     # small pictures below 128 kbit/s predict the DC coefficients from samples
@@ -516,6 +517,7 @@ OGG = [
         with_tone(pattern("150x86", frames=25)),
         [*THEORA, "-q:v", "5", "-g", "10", "-c:a", "libvorbis"],
     ),
+    Sample("ogg/theora.mov", pattern("64x48"), [*THEORA, "-q:v", "6"]),
     Sample("ogg/theora_422.ogv", pattern(), [*THEORA, "-q:v", "2", "-pix_fmt", "yuv422p"]),
     Sample("ogg/theora_444.mkv", pattern(), [*THEORA, "-q:v", "8", "-pix_fmt", "yuv444p"]),
     Sample("ogg/vp8.ogg", with_tone(pattern(frames=25)), [*vp8("-g", "10", *ALT_REF), "-c:a", "libvorbis"]),

@@ -6,6 +6,7 @@ use super::{
     tables::SoundPacking,
 };
 use crate::{
+    containers::fourcc,
     error::Result,
     media::{AudioCodec, ColorInfo, HdrInfo, PixelAspect, Scanning, TrackKind, UNKNOWN_COLOR, VideoCodec, VideoTrack},
     reader::ByteReader,
@@ -399,7 +400,7 @@ fn codec_of_stream(children: &[u8]) -> (AudioCodec, Vec<u8>) {
     }
 }
 
-const fn codec_of_entry(kind: FourCc) -> VideoCodec {
+fn codec_of_entry(kind: FourCc) -> VideoCodec {
     match &kind {
         b"avc1" | b"avc2" | b"avc3" | b"avc4" | b"dva1" | b"dvav" => VideoCodec::H264,
         b"hvc1" | b"hev1" | b"hvc2" | b"hev2" | b"dvh1" | b"dvhe" => VideoCodec::Hevc,
@@ -419,7 +420,8 @@ const fn codec_of_entry(kind: FourCc) -> VideoCodec {
         b"dvc " | b"dvcp" | b"dvpp" | b"dv5p" | b"dv5n" | b"AVdv" | b"AVd1" | b"dvhp" | b"dvhq" | b"dvh2" | b"dvh3"
         | b"dvh4" | b"dvh5" | b"dvh6" => VideoCodec::Dv,
         b"FFV1" => VideoCodec::Ffv1,
-        _ => VideoCodec::Other(kind),
+        // `QuickTime` files of other programs also have the names of AVI
+        _ => fourcc::codec_of(kind),
     }
 }
 
