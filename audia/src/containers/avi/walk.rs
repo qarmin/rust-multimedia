@@ -128,6 +128,7 @@ pub(super) struct Found {
     /// Whether one of the streams of pictures or of sound tells how long it is, `None` when none of them has a place for that.
     counts_pictures: Option<bool>,
     counts_sound: Option<bool>,
+    has_pictures: bool,
     /// Only the start of the file was looked at.
     pub(super) is_head: bool,
     pub(super) pieces: Pieces,
@@ -229,6 +230,7 @@ impl Found {
             INDEX if chunk.end() <= input.size() => self.index = self.index.or(Some(chunk)),
             id if is_part_index(id) && chunk.end() <= input.size() => add_part_index(&mut self.part_indexes, chunk),
             id if self.has(id) => self.add_piece(input.size(), chunk),
+            [_, _, b'd', b'b' | b'c'] => self.has_pictures = true,
             id => {
                 if let Some(other) = self.others.iter_mut().find(|other| other.has(id)) {
                     other.add_piece(input.size(), chunk);
@@ -423,7 +425,11 @@ pub(super) fn walk(input: &mut Input<'_>, start: u64, end: u64) -> Result<Found>
             found.shorten_last(chunk.start, next.start - CHUNKS.header_bytes() as u64);
         }
     }
-    let is_counted = found.counts_pictures.or(found.counts_sound).unwrap_or(true);
+    let is_counted = found
+        .counts_pictures
+        .filter(|_| found.has_pictures)
+        .or(found.counts_sound)
+        .unwrap_or(true);
     if !is_counted && !found.is_head && found.pieces.len() > 1 {
         found.problems.push(Problem::unfinished());
     }

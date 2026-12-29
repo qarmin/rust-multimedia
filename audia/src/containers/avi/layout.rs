@@ -445,9 +445,11 @@ impl Layout {
                         let unit_bytes = number_at(&data, body.start + UNIT_BYTES).unwrap_or(0);
                         let is_sound = data.get(body.clone()).is_some_and(|header| header.starts_with(&SOUND));
                         // A chunk may hold several packets of sound.
-                        let units = bytes
-                            .checked_div(unit_bytes.into())
-                            .or_else(|| (!is_sound).then_some(count));
+                        let units = if is_sound {
+                            bytes.checked_div(unit_bytes.into())
+                        } else {
+                            Some(count)
+                        };
                         if let Some(units) = units {
                             shorten(&mut data, body.start + UNITS, units);
                         }

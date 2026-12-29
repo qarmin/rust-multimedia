@@ -9,7 +9,7 @@ use audia::{
     repair::{ChangeKind, Outcome, RepairOptions, repair},
 };
 
-use crate::samples::{AVI, AVI_LOSSY, samples};
+use crate::samples::{AVI, AVI_LOSSY, sample, samples};
 
 fn sound(data: &[u8]) -> Vec<f32> {
     decode(data, &ReaderOptions::default()).unwrap().samples
@@ -538,4 +538,45 @@ fn cameras_of_samsung_write_another_form() {
     data[FORM_END] = 0x19;
     let report = check(&data[..], &CheckOptions::default()).unwrap();
     assert_eq!(report.verdict, Verdict::Intact, "{:?}", report.problems.listed());
+}
+
+/// A file without its last bytes that lists a stream of pictures next to its sound, whose size of the units is no size, as some programs leave it.
+fn beside_pictures(has_pictures: bool) -> Vec<u8> {
+    const LENGTH: usize = 32;
+    const UNIT_BYTES: usize = 44;
+    const HEADER: usize = 56;
+    let chunk = |id: &[u8], body: &[u8]| [id, &(body.len() as u32).to_le_bytes(), body].concat();
+    let old = sample(AVI, "pcm.avi").data;
+    let format = find(&old, *b"strf")[0];
+    let sound = &old[find(&old, *b"strh")[0]..format + 8 + size_at(&old, format + 4)];
+    let mut header = b"vids".to_vec();
+    header.resize(HEADER, 0);
+    header[LENGTH..][..4].copy_from_slice(&900_u32.to_le_bytes());
+    header[UNIT_BYTES..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let pictures = [chunk(b"strh", &header), chunk(b"strf", &[0; 40])].concat();
+    let list = |name: &[u8], body: &[u8]| chunk(b"LIST", &[name, body].concat());
+    let streams = [list(b"strl", sound), list(b"strl", &pictures)].concat();
+    let descriptions = list(b"hdrl", &[chunk(b"avih", &[0; 56]), streams].concat());
+    let picture = if has_pictures {
+        chunk(b"01dc", &[7; 100])
+    } else {
+        Vec::new()
+    };
+    let movie = [chunk(b"00wb", &[0; 4096]), picture].concat().repeat(20);
+    let mut file = chunk(
+        b"RIFF",
+        &[b"AVI ".to_vec(), descriptions, list(b"movi", &movie)].concat(),
+    );
+    file.truncate(file.len() - 1000);
+    file
+}
+
+#[test]
+fn a_repaired_file_with_pictures_tells_its_length() {
+    let (file, _) = repaired(&beside_pictures(true));
+    assert_whole(&file, "with pictures");
+    let pictures = find(&file, *b"vids")[0];
+    assert_eq!(size_at(&file, pictures + 32), 19);
+    let (file, _) = repaired(&beside_pictures(false));
+    assert_whole(&file, "without");
 }
