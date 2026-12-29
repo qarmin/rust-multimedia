@@ -76,6 +76,8 @@ pub(super) struct Frames {
     /// Bytes in front of them count the frames and tell where the first one begins.
     has_counter: bool,
     pub(super) first: Frame,
+    /// The last one ends where the packet does.
+    is_closed: bool,
     ticks: f64,
 }
 
@@ -107,12 +109,14 @@ impl Frames {
         }
         // what is left has to be the head of another header
         let rest = data.len().saturating_sub(start);
+        let is_closed = start == data.len();
         if rest > 0 {
             starts.push(start);
         }
         (rest < LONGEST_HEADER).then_some(Self {
             starts,
             first,
+            is_closed,
             has_counter: format.has_counter,
             ticks: f64::from(first.samples) * f64::from(TICKS_PER_SECOND) / f64::from(first.rate),
         })
@@ -120,6 +124,12 @@ impl Frames {
 
     pub(super) fn first_start(&self) -> usize {
         self.starts.first().copied().unwrap_or(0)
+    }
+
+    /// Bytes in front of a last frame that goes on behind the packet.
+    pub(super) fn whole(&self, length: usize) -> usize {
+        let open = self.starts.last().filter(|_| !self.is_closed);
+        open.copied().unwrap_or(length)
     }
 
     fn time(&self, frames: usize) -> i64 {

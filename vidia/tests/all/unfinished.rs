@@ -204,3 +204,41 @@ fn a_recording_of_one_picture_gets_a_length() {
     assert_eq!(packets.len(), 2);
     assert_eq!(info.duration, Some(Duration::from_millis(40)));
 }
+
+#[cfg(feature = "mpegts")]
+#[test]
+fn half_a_frame_at_the_end_of_a_transport_stream_is_left_out() {
+    const TS_PACKET: usize = 188;
+    let sound = |file: &[u8]| {
+        let mut demuxer = containers::open(file, Limits::default(), &Cancel::default()).unwrap();
+        let mut tracks = demuxer.info().tracks.iter();
+        let track = tracks.find(|track| track.video().is_none()).unwrap().id;
+        let packets = std::iter::from_fn(|| demuxer.next_packet().transpose());
+        let of_track = packets.flatten().filter(|packet| packet.track == track);
+        of_track
+            .map(|packet| (packet.offset as usize, packet.data.into_owned()))
+            .collect::<Vec<_>>()
+    };
+    let file = read("mpegts/h264_open_gop.ts");
+    let whole = sound(&file);
+    let (offset, data) = &whole[whole.len() / 2];
+    let cut = &file[..(offset / TS_PACKET + 1) * TS_PACKET];
+    let half = sound(cut).pop().unwrap().1;
+    let frame = frame_length(data);
+    assert!(half.len() > frame && half.len() < frame + frame_length(&data[frame..]));
+
+    let Outcome::Repaired(result) = repair(cut, &RepairOptions::default()).unwrap() else {
+        panic!("not repaired");
+    };
+    let mut repaired = Vec::new();
+    result.output.write_to(&mut repaired).unwrap();
+    let kept = sound(&repaired);
+    assert_eq!(kept.len(), whole.len() / 2 + 1);
+    assert_eq!(kept.last().unwrap().1, data[..frame]);
+}
+
+/// Of the header of ADTS.
+#[cfg(feature = "mpegts")]
+fn frame_length(data: &[u8]) -> usize {
+    usize::from(data[3] & 3) << 11 | usize::from(data[4]) << 3 | usize::from(data[5] >> 5)
+}

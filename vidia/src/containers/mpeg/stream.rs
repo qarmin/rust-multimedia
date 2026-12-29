@@ -40,6 +40,8 @@ struct Mark {
 pub(super) struct Item<'a> {
     pub(super) packet: Packet<'a>,
     pub(super) restart: Option<u64>,
+    /// Fewer bytes than its header announced.
+    pub(super) is_cut: bool,
 }
 
 /// Cuts the data of a video stream into access units.
@@ -151,6 +153,7 @@ impl Units {
                 data: Cow::Owned(data),
             },
             restart: unit.has_settings.then_some(restart),
+            is_cut: false,
         })
     }
 
@@ -259,7 +262,8 @@ impl Stream {
 
     /// Ends the PES packet before.
     fn finish_packet(&mut self, offset: u64, out: &mut Output<'_>) {
-        if self.missing.take().is_some_and(|missing| missing > 0) {
+        let is_cut = self.missing.take().is_some_and(|missing| missing > 0);
+        if is_cut {
             out.push_back(Err(Error::Truncated {
                 what: "PES packet",
                 offset,
@@ -281,6 +285,7 @@ impl Stream {
             out.push_back(Ok(Item {
                 packet,
                 restart: Some(self.restart),
+                is_cut,
             }));
         }
     }

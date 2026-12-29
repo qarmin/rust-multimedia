@@ -110,6 +110,9 @@ pub struct MpegDemuxer<'a> {
     /// Where the first frame of the packet read last begins.
     #[cfg(feature = "rewrite")]
     last_start: Option<u32>,
+    /// Bytes of whole frames in the packet read last, when it is sound whose end is missing.
+    #[cfg(feature = "rewrite")]
+    last_whole: Option<u32>,
 }
 
 /// Times of a stream in a stretch of the file.
@@ -219,6 +222,8 @@ impl<'a> MpegDemuxer<'a> {
             framed: BTreeMap::new(),
             #[cfg(feature = "rewrite")]
             last_start: None,
+            #[cfg(feature = "rewrite")]
+            last_whole: None,
         };
         let clocks = demuxer.probe();
         let known = demuxer.layer.streams();
@@ -293,7 +298,7 @@ impl<'a> MpegDemuxer<'a> {
     }
 
     #[cfg(feature = "rewrite")]
-    fn remember(&mut self, packet: &Packet<'_>) {
+    fn remember(&mut self, packet: &Packet<'_>, is_cut: bool) {
         self.last_track = packet.track;
         let mut tracks = self.info.tracks.iter();
         let track = tracks.find(|track| track.id == packet.track);
@@ -302,6 +307,13 @@ impl<'a> MpegDemuxer<'a> {
         if let Some(frames) = &frames {
             self.framed.entry(packet.track).or_insert(frames.first);
         }
+        let is_sound = track.is_some_and(|track| matches!(track.kind, TrackKind::Audio { .. }));
+        let whole = || {
+            frames
+                .as_ref()
+                .map_or(0, |frames| frames.whole(packet.data.len()) as u32)
+        };
+        self.last_whole = (is_cut && is_sound).then(whole);
         self.last_start = frames.as_ref().map(|frames| frames.first_start() as u32);
         self.last_end = frames.and_then(|frames| packet.pts?.checked_add(frames.duration()));
     }
@@ -461,11 +473,11 @@ impl<'a> Demuxer<'a> for MpegDemuxer<'a> {
     fn next_packet(&mut self) -> Result<Option<Packet<'a>>> {
         loop {
             if let Some(item) = self.ready.pop_front() {
-                let mut packet = item?.packet;
+                let Item { mut packet, is_cut, .. } = item?;
                 packet.pts = packet.pts.map(|time| time - self.origin);
                 packet.dts = packet.dts.map(|time| time - self.origin);
                 #[cfg(feature = "rewrite")]
-                self.remember(&packet);
+                self.remember(&packet, is_cut);
                 return Ok(Some(packet));
             }
             if self.is_finished {
@@ -532,14 +544,21 @@ struct PacketWriter {
 impl<'a> super::rewrite::Writer<'a> for PacketWriter {
     fn add(&mut self, mut packet: super::rewrite::NewPacket<'a>) -> Result<()> {
         self.times.correct(&mut packet);
-        let (Some(kind), Some((&pes_stream, start))) =
+        let (Some(kind), Some((&pes_stream, places))) =
             (self.streams.get(&packet.track), packet.details.extras.split_first())
         else {
             return Ok(());
         };
+        let Some((whole, start)) = places.split_first_chunk() else {
+            return Ok(());
+        };
+        let whole = u32::from_be_bytes(*whole) as usize;
         let start = start.first_chunk().map(|start| u32::from_be_bytes(*start) as usize);
         let is_video = matches!(kind, TrackKind::Video(_));
         let mut data = packet.data;
+        if whole < data.len() {
+            data.to_mut().truncate(whole);
+        }
         // sound that cannot be cut keeps its time
         let mut earlier = if is_video { 0 } else { packet.unwanted.0 };
         let is_joint = packet.is_spliced || self.joints.contains(&packet.track);
@@ -638,13 +657,14 @@ impl<'a> super::rewrite::Rewrite<'a> for MpegDemuxer<'a> {
         }
     }
 
-    /// The mark of the stream in its packets, and where the first frame of sound begins.
+    /// The mark of the stream in its packets, how many bytes of it are whole frames, and where the first frame of sound begins.
     fn last_details(&self) -> super::rewrite::Details {
         let mark = self.streams.get(&self.last_track).and_then(|stream| stream.pes_stream);
         super::rewrite::Details {
             end: self.last_end,
             extras: mark
                 .into_iter()
+                .chain(self.last_whole.unwrap_or(u32::MAX).to_be_bytes())
                 .chain(self.last_start.into_iter().flat_map(u32::to_be_bytes))
                 .collect(),
         }
