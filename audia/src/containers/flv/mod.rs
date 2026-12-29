@@ -8,6 +8,7 @@ mod frames;
 mod guess;
 mod live;
 mod notes;
+mod pictures;
 mod tag;
 mod tracks;
 mod walk;
@@ -245,14 +246,16 @@ fn stated_length(input: &mut Input<'_>, tags: &[TagPlace]) -> Result<StatedLengt
         }
     }
     let told = told.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+    let Some(told) = told.filter(|told| !told.is_zero()) else {
+        return Ok(StatedLength::Unneeded);
+    };
+    let millis = |time: i64| Duration::from_millis(u64::try_from(time).unwrap_or(0));
     let last = tags.iter().filter_map(|tag| tag.time).max().unwrap_or(0);
-    Ok(match told.filter(|told| !told.is_zero()) {
-        Some(told) => StatedLength::Expected {
-            told,
-            reached: Duration::from_millis(u64::try_from(last).unwrap_or(0)),
-        },
-        None => StatedLength::Unneeded,
-    })
+    let mut reached = millis(last.into());
+    if reached < told {
+        reached = reached.max(pictures::last_shown(input, tags)?.map_or(Duration::ZERO, millis));
+    }
+    Ok(StatedLength::Expected { told, reached })
 }
 
 /// Asks packets of the newer form how long they are.

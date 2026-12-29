@@ -166,3 +166,14 @@ fn flv_with_the_length_of_its_plan_gets_the_real_one() {
     let told = f64::from_be_bytes(new[place..][..8].try_into().unwrap());
     assert!(told < 1.0, "{told}");
 }
+
+#[test]
+fn flv_whose_last_picture_is_shown_late_is_finished() {
+    const TAG_HEADER: u32 = 11;
+    /// Shown 33 s after its decoding.
+    const PICTURE: [u8; 6] = [0x27, 1, 0, 0x80, 0xE8, 0];
+    let mut file = flv_with_length(33.3);
+    file.extend([&[9, 0, 0, PICTURE.len() as u8, 0, 1, 0xF4, 0, 0, 0, 0][..], &PICTURE].concat());
+    file.extend((TAG_HEADER + PICTURE.len() as u32).to_be_bytes());
+    assert_eq!(kinds_of(&file), []);
+}
