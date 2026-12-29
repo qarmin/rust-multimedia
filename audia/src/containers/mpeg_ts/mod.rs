@@ -55,6 +55,7 @@ use crate::{
     problem::{Problem, Problems},
 };
 
+const NO_KNOWN_SOUND: &str = "MPEG-TS without known sound";
 const TABLE_OF_PROGRAMS: u16 = 0;
 const TABLE_OF_SERVICES: u16 = 0x11;
 /// Below are only tables, above only filler.
@@ -137,6 +138,8 @@ struct Found {
     programs: Vec<u16>,
     program: Option<u16>,
     sound: Option<(u16, Kind)>,
+    /// Only a few bytes of private data told the codec.
+    is_guess: bool,
     language: Option<[u8; 3]>,
     /// The same of the other streams of sound of the program.
     others: Vec<Self>,
@@ -193,6 +196,7 @@ impl Found {
             programs: self.programs.clone(),
             program: self.program,
             sound: self.sound,
+            is_guess: self.is_guess,
             others: self.others.iter().map(Self::same_sound).collect(),
             ..Self::default()
         }
@@ -324,6 +328,7 @@ impl Found {
             && let Some(codec) = private::codec_of(payload.data.get(skipped..).unwrap_or_default())
         {
             self.sound = Some((pid, Kind::Known(codec)));
+            self.is_guess = true;
         }
         self.header_left -= skipped;
         let bytes = payload.data.len() - skipped;
@@ -414,6 +419,15 @@ fn walk(input: &mut Input<'_>, mut found: Found, part: Range<u64>, layout: Layou
     Ok(found)
 }
 
+/// Private data may just begin like the header of a frame, as FLAC does, so sound without frames is no damage there.
+fn doubted(error: Error, is_guess: bool) -> Error {
+    if is_guess && error.is_damage() {
+        Error::unsupported(NO_KNOWN_SOUND)
+    } else {
+        error
+    }
+}
+
 /// Everything about the sound of a file but the sound itself.
 pub(crate) struct TsFile {
     layout: Layout,
@@ -440,7 +454,7 @@ impl TsFile {
             }
             Some((pid, Kind::Known(codec))) => (pid, codec),
             Some((_, Kind::Other(name))) => return Err(Error::unsupported(format!("{name} in MPEG-TS"))),
-            Some((_, Kind::Private)) | None => return Err(Error::unsupported("MPEG-TS without known sound")),
+            Some((_, Kind::Private)) | None => return Err(Error::unsupported(NO_KNOWN_SOUND)),
         };
         let pieces = Arc::new(core::mem::take(&mut found.pieces));
         let units = Arc::new(core::mem::take(&mut found.units));
@@ -494,7 +508,9 @@ impl TsFile {
         let stream = Stream::new(input, self.pieces, self.found.size, self.units);
         // Receivers stop recording wherever a packet ends.
         let stream = stream.ending_anywhere(!self.found.is_cut_off);
-        let demuxer = pieces::open(stream, (ContainerFormat::MpegTs, self.codec), self.found.problems)?;
+        let is_guess = self.found.is_guess;
+        let demuxer = pieces::open(stream, (ContainerFormat::MpegTs, self.codec), self.found.problems)
+            .map_err(|error| doubted(error, is_guess))?;
         let Some(language) = self.found.language else {
             return Ok(demuxer);
         };
