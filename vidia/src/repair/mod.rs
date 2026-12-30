@@ -165,6 +165,11 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
         options.control.finish();
         return Ok(Outcome::Repaired(Box::new(result)));
     }
+    #[cfg(feature = "mkv")]
+    if let Some(result) = with_mended_head(data, options)? {
+        options.control.finish();
+        return Ok(Outcome::Repaired(Box::new(result)));
+    }
     let attempts = opened.map(|demuxer| (Method::Rewritten, demuxer)).into_iter();
     let search = || {
         let control = &options.control;
@@ -213,9 +218,34 @@ fn with_mended_movie<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Opti
     let Ok(demuxer) = Mp4Demuxer::with_mended(data, &movie, options.limits, cancel) else {
         return Ok(None);
     };
+    salvage_mended(Box::new(demuxer), data, options)
+}
+
+/// Repairs a Matroska file with fields in front of the first cluster that can be corrected.
+#[cfg(feature = "mkv")]
+fn with_mended_head<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+    use crate::containers::MkvDemuxer;
+
+    let cancel = options.control.flag();
+    let Some(head) = MkvDemuxer::mend_head(data, cancel) else {
+        return Ok(None);
+    };
+    let Ok(demuxer) = MkvDemuxer::with_mended(data, &head, options.limits, cancel) else {
+        return Ok(None);
+    };
+    salvage_mended(Box::new(demuxer), data, options)
+}
+
+/// Writes a new file from a demuxer that reads corrected copies of parts of `data`.
+#[cfg(any(feature = "mkv", feature = "mp4"))]
+fn salvage_mended<'a: 'b, 'b>(
+    demuxer: rewrite::BoxedRewrite<'b>,
+    data: &'a [u8],
+    options: &RepairOptions,
+) -> Result<Option<Repaired<'a>>> {
     let options = options.for_part(REWRITE_SHARE);
     let method = Method::DescriptionMended;
-    let result = salvage::salvage(Box::new(demuxer), data, method, None, &options);
+    let result = salvage::salvage(demuxer, data, method, None, &options);
     options.control.check()?;
     let Ok(Some(result)) = result else { return Ok(None) };
     Ok(Some(Repaired {

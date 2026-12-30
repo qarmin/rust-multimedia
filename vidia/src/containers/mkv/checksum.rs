@@ -43,6 +43,11 @@ impl Correction {
         None
     }
 
+    /// The place of the wrong byte in the file, and what it should be.
+    pub(super) fn right_byte(self, data: &[u8]) -> Option<(usize, u8)> {
+        Some((self.offset, data.get(self.offset)? ^ self.difference))
+    }
+
     /// The right data when the wrong byte is part of this, which begins at `start` in the file.
     pub(super) fn apply(self, data: &[u8], start: usize) -> Option<Vec<u8>> {
         let at = self.offset.checked_sub(start).filter(|&at| at < data.len())?;

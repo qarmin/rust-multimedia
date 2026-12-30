@@ -394,9 +394,9 @@ impl<'a> MkvDemuxer<'a> {
             return;
         };
         let mut payload = Vec::new();
-        for child in info.children(self.data).flatten() {
+        for child in info.children(self.bytes_at(info.offset)).flatten() {
             if !matches!(child.id, id::DURATION | id::CRC32 | id::VOID) {
-                write_element(&mut payload, child.id, child.payload(self.data));
+                write_element(&mut payload, child.id, child.payload(self.bytes_at(info.offset)));
             }
         }
         write_element(&mut payload, id::DURATION, &duration.to_be_bytes());
@@ -408,9 +408,10 @@ impl<'a> MkvDemuxer<'a> {
     }
 
     fn header(&self) -> &'a [u8] {
-        let header = Element::read(self.data, 0).ok().filter(|header| header.id == id::EBML);
+        let bytes = self.bytes_at(0);
+        let header = Element::read(bytes, 0).ok().filter(|header| header.id == id::EBML);
         header
-            .and_then(|header| self.data.get(..header.end?))
+            .and_then(|header| bytes.get(..header.end?))
             .unwrap_or(DEFAULT_HEADER)
     }
 }

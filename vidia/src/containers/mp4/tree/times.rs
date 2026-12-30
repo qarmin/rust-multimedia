@@ -220,7 +220,9 @@ fn add_track_headers(movie: &mut Node<'_>, damage: &mut Damage) {
         .filter(|node| node.kind == kind::TRAK)
         .enumerate()
     {
-        if track.child(kind::TKHD).is_some() || track.at(&TABLES).is_none() {
+        // QuickTime files have tracks of empty boxes
+        let is_empty = track.at(&TABLES).is_none_or(|tables| tables.children().is_empty());
+        if track.child(kind::TKHD).is_some() || is_empty {
             continue;
         }
         let place_of_track = number as u32 + 1;

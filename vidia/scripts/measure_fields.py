@@ -28,19 +28,22 @@ SAMPLES = (
     "mp4/quicktime_pcm.mov",
     "mkv/audio.mkv",
     "mkv/live.mkv",
+    "vp9/alt_ref.webm",
     "avi/audio_mp3.avi",
     "avi/no_b_frames.avi",
     "flv/audio_aac.flv",
     "asf/mpeg4.asf",
     "ogg/theora.ogv",
-    "mpegts/h264_aac.ts",
-    "mpegps/mpeg2.mpg",
+    "mpegts/h264_open_gop.ts",
+    "mpegps/mpeg2.vob",
 )
 MASKS = (0x01, 0x80, 0xFF)
 WORKERS = 11
 BATCH = 40
 TIMEOUT_SECONDS = 600
 VIDEO, SOUND = 0, 1
+MATROSKA = (".mkv", ".webm")
+BLOCK_HEADER = 4
 INTRODUCTION = (
     "Written by `scripts/measure_fields.py`: every byte of a sample that is not data of a picture or of sound is damaged once, by "
     "flipping the lowest bit, the highest or all of them, and the file is repaired. The shares are means over all these files: "
@@ -73,7 +76,10 @@ class Row:
 def data_ranges(path: Path) -> list[tuple[int, int]]:
     command = ["ffprobe", "-v", "error", "-show_entries", "packet=pos,size", "-of", "json", str(path)]
     found = json.loads(subprocess.run(command, capture_output=True, check=True).stdout)["packets"]
-    return [(int(p["pos"]), int(p["pos"]) + int(p["size"])) for p in found if "pos" in p]
+    # in Matroska it is the place of the block, which begins with track, time and flags
+    header = BLOCK_HEADER if path.suffix in MATROSKA else 0
+    starts = [(int(p["pos"]) + header, int(p["size"])) for p in found if "pos" in p]
+    return [(start, start + size) for start, size in starts]
 
 
 def content(path: Path) -> tuple[Counter[str], Counter[str]]:

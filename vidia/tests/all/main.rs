@@ -7,6 +7,7 @@ mod colors;
 mod control;
 mod corpus;
 mod crop;
+mod damaged_fields;
 mod edit;
 mod encode;
 mod encrypted;

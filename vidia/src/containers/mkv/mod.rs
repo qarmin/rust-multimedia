@@ -7,9 +7,12 @@ mod checksum;
 #[cfg(test)]
 #[cfg(feature = "rewrite")]
 mod checksum_tests;
+mod clusters;
+mod damaged_clusters;
 #[cfg(feature = "rewrite")]
 mod descriptions;
 mod element;
+mod head;
 mod light;
 #[cfg(test)]
 #[cfg(feature = "rewrite")]
@@ -25,9 +28,10 @@ mod writer;
 
 use std::collections::VecDeque;
 
-use block::Block;
 use checksum::Correction;
-use element::{Children, Element, id, is_top_level, unsigned};
+use element::{Element, id, is_top_level};
+#[cfg(feature = "repair")]
+pub(crate) use head::MendedHead;
 #[cfg(feature = "convert")]
 pub(super) use skeleton::empty_file;
 use tracks::{MkvTrack, SegmentInfo};
@@ -75,6 +79,8 @@ struct Cursor {
 #[derive(Debug, Clone)]
 pub struct MkvDemuxer<'a> {
     data: &'a [u8],
+    /// Stands for the bytes in front of the first cluster when those are damaged, else empty.
+    head: &'a [u8],
     limits: Limits,
     cancel: Cancel,
     info: MediaInfo,
@@ -97,20 +103,39 @@ pub struct MkvDemuxer<'a> {
 
 impl<'a> MkvDemuxer<'a> {
     pub fn new(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Result<Self> {
-        let header = Element::read(data, 0)?;
-        let segment = Element::read(data, header.end.unwrap_or(header.start))?;
+        let mended = head::mend(data, cancel);
+        let damage = mended.iter().flat_map(|mended| &mended.damage);
+        let mut damage = damage.map(|&(what, offset)| Error::Malformed {
+            what,
+            offset: offset as u64,
+        });
+        match Self::with_head(data, &[], limits, cancel) {
+            Ok(mut demuxer) => {
+                demuxer.errors.extend(damage);
+                Ok(demuxer)
+            }
+            Err(error) => Err(damage.next().unwrap_or(error)),
+        }
+    }
+
+    /// Opens a file with other bytes in front of the first cluster than its own.
+    fn with_head(data: &'a [u8], head: &'a [u8], limits: Limits, cancel: &Cancel) -> Result<Self> {
+        let start = if head.is_empty() { data } else { head };
+        let header = Element::read(start, 0)?;
+        let segment = Element::read(start, header.end.unwrap_or(header.start))?;
         if segment.id != id::SEGMENT {
             return Err(Error::Malformed {
                 what: "Matroska file: no segment",
                 offset: segment.offset as u64,
             });
         }
-        Self::with_segment(data, segment, limits, cancel)
+        Self::with_segment(data, head, segment, limits, cancel)
     }
 
-    fn with_segment(data: &'a [u8], segment: Element, limits: Limits, cancel: &Cancel) -> Result<Self> {
+    fn with_segment(data: &'a [u8], head: &'a [u8], segment: Element, limits: Limits, cancel: &Cancel) -> Result<Self> {
         let mut demuxer = Self {
             data,
+            head,
             limits,
             cancel: cancel.clone(),
             info: MediaInfo::default(),
@@ -140,14 +165,22 @@ impl<'a> MkvDemuxer<'a> {
         Ok(demuxer)
     }
 
+    /// The bytes that an element at this place is read from.
+    fn bytes_at(&self, offset: usize) -> &'a [u8] {
+        if offset < self.head.len() { self.head } else { self.data }
+    }
+
     fn read_headers(&mut self) -> Result<()> {
         let info = self.find_top_level(id::INFO);
-        let segment = info.map_or_else(SegmentInfo::default, |info| SegmentInfo::parse(self.data, &info));
+        let segment = info.map_or_else(SegmentInfo::default, |info| {
+            SegmentInfo::parse(self.bytes_at(info.offset), &info)
+        });
         let entries = self.find_top_level(id::TRACKS).ok_or(Error::Malformed {
             what: "Matroska file: no tracks",
             offset: self.segment.start as u64,
         })?;
-        for entry in entries.children(self.data) {
+        let bytes = self.bytes_at(entries.offset);
+        for entry in entries.children(bytes) {
             let entry = match entry {
                 Ok(entry) if entry.id == id::TRACK_ENTRY => entry,
                 Ok(_) => continue,
@@ -162,7 +195,7 @@ impl<'a> MkvDemuxer<'a> {
                     limit: MAX_TRACKS as u64,
                 });
             }
-            match MkvTrack::parse(self.data, &entry, segment) {
+            match MkvTrack::parse(bytes, &entry, segment) {
                 Ok(track) => self.tracks.push(track),
                 Err(error) => self.errors.push(error),
             }
@@ -181,16 +214,17 @@ impl<'a> MkvDemuxer<'a> {
     }
 
     fn named_by_seek_head(&self, wanted: u32) -> Option<Element> {
-        let head = Element::read(self.data, self.segment.start).ok()?;
+        let bytes = self.bytes_at(self.segment.start);
+        let head = Element::read(bytes, self.segment.start).ok()?;
         if head.id != id::SEEK_HEAD {
             return None;
         }
-        head.children(self.data)
+        head.children(bytes)
             .flatten()
             .filter(|seek| seek.id == id::SEEK)
             .find_map(|seek| {
-                let target = seek.child(self.data, id::SEEK_ID)?.unsigned(self.data)?;
-                let position = seek.child(self.data, id::SEEK_POSITION)?.unsigned(self.data)?;
+                let target = seek.child(bytes, id::SEEK_ID)?.unsigned(bytes)?;
+                let position = seek.child(bytes, id::SEEK_POSITION)?.unsigned(bytes)?;
                 (target == u64::from(wanted)).then_some(position)
             })
             .and_then(|position| self.element_at_segment_position(position, wanted))
@@ -198,13 +232,15 @@ impl<'a> MkvDemuxer<'a> {
 
     fn element_at_segment_position(&self, position: u64, wanted: u32) -> Option<Element> {
         let offset = self.segment.start.checked_add(usize::try_from(position).ok()?)?;
-        Element::read(self.data, offset).ok().filter(|found| found.id == wanted)
+        Element::read(self.bytes_at(offset), offset)
+            .ok()
+            .filter(|found| found.id == wanted)
     }
 
     fn scan_top_level(&self, wanted: u32) -> Option<Element> {
         let mut position = self.segment.start;
         while position < self.data.len() {
-            let Ok(element) = Element::read(self.data, position) else {
+            let Ok(element) = Element::read(self.bytes_at(position), position) else {
                 position = self.next_cluster(position + 1)?;
                 continue;
             };
@@ -246,10 +282,13 @@ impl<'a> MkvDemuxer<'a> {
 
     /// One step at the top level: enters a cluster or skips something else.
     fn step_top_level(&mut self) -> Result<()> {
-        let element = match Element::read(self.data, self.cursor.position) {
+        let element = match Element::read(self.bytes_at(self.cursor.position), self.cursor.position) {
             Ok(element) if is_top_level(element.id) || matches!(element.id, id::VOID | id::CRC32) => element,
             result => {
                 let offset = self.cursor.position;
+                if let Some(error) = self.enter_damaged_cluster(offset) {
+                    return Err(error);
+                }
                 self.resynchronize(offset + 1);
                 // zeros behind the last element are padding
                 let rest = self.data.get(offset..self.cursor.position).unwrap_or_default();
@@ -265,6 +304,10 @@ impl<'a> MkvDemuxer<'a> {
         match element.id {
             id::SEGMENT => self.cursor.position = element.start,
             id::CLUSTER => {
+                let is_plain = self.begins_content(element.start);
+                if !is_plain && let Some(error) = self.enter_damaged_cluster(element.offset) {
+                    return Err(error);
+                }
                 self.cursor.position = element.start;
                 self.cursor.cluster = Some(Cluster {
                     end: element.end,
@@ -298,12 +341,13 @@ impl<'a> MkvDemuxer<'a> {
         let (true, Some(end)) = (self.verifies_checksums, complete) else {
             return Ok(());
         };
-        let stored = Element::read(self.data, element.start)
+        let bytes = self.bytes_at(element.offset);
+        let stored = Element::read(bytes, element.start)
             .ok()
             .filter(|crc| crc.id == id::CRC32);
         let Some(crc) = stored else { return Ok(()) };
-        let expected = crc.payload(self.data).first_chunk::<CRC_BYTES>();
-        let covered = self.data.get(crc.end.unwrap_or(end)..end).unwrap_or_default();
+        let expected = crc.payload(bytes).first_chunk::<CRC_BYTES>();
+        let covered = bytes.get(crc.end.unwrap_or(end)..end).unwrap_or_default();
         let expected = expected.map(|expected| u32::from_le_bytes(*expected));
         if expected == Some(crc32fast::hash(covered)) {
             return Ok(());
@@ -316,141 +360,6 @@ impl<'a> MkvDemuxer<'a> {
             what: "Matroska element: its checksum does not match",
             offset: element.offset as u64,
         })
-    }
-
-    /// One step inside a cluster.
-    fn step_cluster(&mut self, cluster: Cluster) -> Result<()> {
-        let offset = self.cursor.position;
-        if cluster.end.is_some_and(|end| offset >= end) {
-            self.cursor.cluster = None;
-            return Ok(());
-        }
-        let element = match self.element_in_cluster(offset) {
-            Ok(element) => element,
-            Err(error) => {
-                self.resynchronize(offset + 1);
-                return Err(error);
-            }
-        };
-        if cluster.end.is_none() && is_top_level(element.id) {
-            self.cursor.cluster = None;
-            return Ok(());
-        }
-        if let Some(error) = self.truncated(&element) {
-            self.resynchronize(offset + 1);
-            return Err(error);
-        }
-        let end = element
-            .end
-            .filter(|&end| cluster.end.is_none_or(|limit| end <= limit) && self.belongs_to_cluster(&element, end));
-        let Some(end) = end else {
-            self.resynchronize(offset + 1);
-            return Err(Error::Malformed {
-                what: "Matroska cluster: not an element that belongs here",
-                offset: offset as u64,
-            });
-        };
-        self.cursor.position = end;
-        match element.id {
-            id::TIMESTAMP => {
-                let time = unsigned(&self.payload_in_cluster(&element)).and_then(|time| i64::try_from(time).ok());
-                self.cursor.cluster = Some(Cluster {
-                    time: time.unwrap_or(0),
-                    ..cluster
-                });
-                Ok(())
-            }
-            id::SIMPLE_BLOCK => self.queue_block(&element, cluster.time, None, None),
-            id::BLOCK_GROUP => {
-                let payload = self.payload_in_cluster(&element);
-                let child = |id| Children::of(&payload).flatten().find(|child| child.id == id);
-                let key = child(id::REFERENCE_BLOCK).is_none();
-                let block = child(id::BLOCK).ok_or(Error::Malformed {
-                    what: "Matroska block group without a block",
-                    offset: offset as u64,
-                })?;
-                self.queue_block(&block.moved(element.start), cluster.time, Some(key), Some(element))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Unknown elements have to be skipped, but in a damaged cluster nothing sensible follows them.
-    fn belongs_to_cluster(&self, element: &Element, end: usize) -> bool {
-        const SILENT_TRACKS: u32 = 0x5854;
-        let is_known = |id| {
-            matches!(
-                id,
-                id::TIMESTAMP
-                    | id::SIMPLE_BLOCK
-                    | id::BLOCK_GROUP
-                    | id::POSITION
-                    | id::PREVIOUS_SIZE
-                    | id::VOID
-                    | id::CRC32
-                    | SILENT_TRACKS
-            )
-        };
-        is_known(element.id)
-            || end == self.data.len()
-            || self
-                .element_in_cluster(end)
-                .is_ok_and(|next| is_known(next.id) || is_top_level(next.id))
-    }
-
-    fn queue_block(
-        &mut self,
-        element: &Element,
-        cluster_time: i64,
-        key: Option<bool>,
-        #[cfg_attr(
-            not(feature = "rewrite"),
-            expect(unused_variables, reason = "only a new file copies it")
-        )]
-        group: Option<Element>,
-    ) -> Result<()> {
-        let malformed = |what| Error::Malformed {
-            what,
-            offset: element.offset as u64,
-        };
-        let block = Block::parse(&self.payload_in_cluster(element)).ok_or_else(|| malformed("Matroska block"))?;
-        let index = self
-            .tracks
-            .iter()
-            .position(|track| u64::from(track.info.id) == block.track);
-        let Some((index, track)) = index.and_then(|index| Some((index, self.tracks.get(index)?))) else {
-            // a track whose description was refused has been reported already
-            return if self.errors.is_empty() {
-                Err(malformed("Matroska block of an unknown track"))
-            } else {
-                Ok(())
-            };
-        };
-        if self.selected.is_some_and(|selected| selected != index) {
-            return Ok(());
-        }
-        let ticks_per_frame = track
-            .info
-            .nominal_frame_rate
-            .map_or(0.0, |rate| 1.0 / (rate * track.info.time_base.seconds(1)));
-        let first = cluster_time
-            .saturating_add(i64::from(block.time))
-            .saturating_sub(track.delay)
-            .saturating_add(self.moved_by);
-        #[cfg(feature = "rewrite")]
-        let group = group.filter(|_| block.frames.len() == 1);
-        for (number, (start, end)) in block.frames.into_iter().enumerate() {
-            self.cursor.frames.push_back(FrameAt {
-                track: index,
-                start: element.start + start,
-                end: element.start + end,
-                pts: first.saturating_add((number as f64 * ticks_per_frame) as i64),
-                key: key.unwrap_or(block.key),
-                #[cfg(feature = "rewrite")]
-                group,
-            });
-        }
-        Ok(())
     }
 
     fn packet(&self, frame: FrameAt) -> Result<Option<Packet<'a>>> {
@@ -480,18 +389,15 @@ impl<'a> MkvDemuxer<'a> {
         let Some(cues) = self.find_top_level(id::CUES) else {
             return Vec::new();
         };
-        let number = |element: &Element, id| element.child(self.data, id)?.unsigned(self.data);
+        let bytes = self.bytes_at(cues.offset);
+        let number = |element: &Element, id| element.child(bytes, id)?.unsigned(bytes);
         let mut positions = Vec::new();
-        for point in cues
-            .children(self.data)
-            .flatten()
-            .filter(|point| point.id == id::CUE_POINT)
-        {
+        for point in cues.children(bytes).flatten().filter(|point| point.id == id::CUE_POINT) {
             let time = number(&point, id::CUE_TIME).and_then(|time| i64::try_from(time).ok());
             if time.is_none_or(|time| time > pts) {
                 break;
             }
-            let places = point.children(self.data).flatten();
+            let places = point.children(bytes).flatten();
             let of_track = places
                 .filter(|place| place.id == id::CUE_TRACK_POSITIONS)
                 .filter(|place| number(place, id::CUE_TRACK) == Some(u64::from(track)));

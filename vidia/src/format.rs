@@ -148,7 +148,7 @@ impl ContainerFormat {
             .is_some_and(|kind| LEADING_BOXES.iter().any(|known| *known == kind))
         {
             Some(Self::Mp4)
-        } else if at(0, EBML_MAGIC) {
+        } else if at(0, EBML_MAGIC) || is_damaged_ebml(data) {
             Some(Self::Matroska)
         } else if at(0, b"RIFF") && (at(8, b"AVI ") || at(8, b"AVIX")) {
             Some(Self::Avi)
@@ -185,6 +185,19 @@ impl ContainerFormat {
                 .or_else(|| dv_start(data).map(|_| Self::Dv))
         }
     }
+}
+
+/// Whether a wrong byte in the name of the first element is all that hides a Matroska file.
+fn is_damaged_ebml(data: &[u8]) -> bool {
+    /// The type of the file stands in the first element, which is short.
+    const REACH: usize = 64;
+    let Some((magic, rest)) = data.split_first_chunk::<4>() else {
+        return false;
+    };
+    let right = magic.iter().zip(EBML_MAGIC).filter(|(a, b)| a == b).count();
+    let start = rest.get(..REACH).unwrap_or(rest);
+    let has = |name: &[u8]| memchr::memmem::find(start, name).is_some();
+    right + 1 == EBML_MAGIC.len() && (has(b"\x42\x82\x88matroska") || has(b"\x42\x82\x84webm"))
 }
 
 /// Place of the first frame of DV near the beginning of a file.
