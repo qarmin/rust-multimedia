@@ -156,6 +156,7 @@ pub(super) fn salvage<'a>(
         frames_lost: wiped + judged.iter().map(|(_, track)| track.lost).sum::<u64>(),
         other_packets,
         sound_lost: is_sound_known.then_some(sound_lost),
+        has_guessed_settings: false,
         verified: !has_unknown && judged.iter().all(|(_, track)| track.verified),
     }))
 }

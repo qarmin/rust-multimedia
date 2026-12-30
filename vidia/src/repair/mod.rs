@@ -107,6 +107,10 @@ pub struct Repaired<'a> {
     pub sound_lost: Option<u64>,
     /// Every picture of the new file decodes without an error.
     pub verified: bool,
+    /// Nothing in the file nor a [`Reference`] described the video, so its settings are those with which it decodes. Settings that
+    /// make no difference to the decoding are only the usual ones: the cropping, and rarely colours or the depth of samples,
+    /// may differ from the original.
+    pub has_guessed_settings: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -222,10 +226,13 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
         return Ok(Some(result));
     }
     #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
-    if let Some(demuxer) = bare::open(data, &options.for_part(SEARCH_SHARE))?
-        && let Some(result) = rebuilt(demuxer)?
+    if let Some(found) = bare::open(data, &options.for_part(SEARCH_SHARE))?
+        && let Some(result) = rebuilt(found.demuxer)?
     {
-        return Ok(Some(result));
+        return Ok(Some(Repaired {
+            has_guessed_settings: found.has_guessed_settings,
+            ..result
+        }));
     }
     let _ = (data, options);
     Ok(None)

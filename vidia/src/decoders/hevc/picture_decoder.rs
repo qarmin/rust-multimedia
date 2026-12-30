@@ -19,6 +19,9 @@ use crate::decoders::{
     },
 };
 
+/// The one fault of a picture whose slices are right but too few.
+pub const LACKS_BLOCKS: &str = "HEVC picture without all of its blocks";
+
 /// A slice, for all of its segments.
 pub struct Slice<F: Format> {
     pub header: SliceHeader,
@@ -169,7 +172,7 @@ impl<F: Format> PictureJob<F> {
         let has_lost = filter.finish(work, (sequence, set, layout), self.substitute.as_deref());
         if has_lost {
             let offset = self.segments.last().map_or(0, |segment| segment.offset);
-            fault.get_or_insert((Fault::Invalid("HEVC picture without all of its blocks"), offset));
+            fault.get_or_insert((Fault::Invalid(LACKS_BLOCKS), offset));
         }
         fault
     }

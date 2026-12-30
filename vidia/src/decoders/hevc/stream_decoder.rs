@@ -346,7 +346,7 @@ impl StreamDecoder {
 }
 
 /// The picture order count with these lower bits that is closest to the one before, clause 8.3.1.
-const fn next_order(previous: i32, lsb: u32, log2_modulus: u32) -> i32 {
+pub const fn next_order(previous: i32, lsb: u32, log2_modulus: u32) -> i32 {
     let modulus = 1 << log2_modulus;
     let previous_lsb = previous & (modulus - 1);
     let lsb = lsb as i32;

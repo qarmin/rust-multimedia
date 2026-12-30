@@ -10,8 +10,7 @@
     reason = "kernels are only fast as part of the function for a set of instructions"
 )]
 
-mod bit_writer;
-mod bits;
+pub(crate) mod bits;
 #[cfg(all(test, feature = "containers"))]
 mod corpus_tests;
 mod decoder;

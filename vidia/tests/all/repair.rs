@@ -361,8 +361,34 @@ fn a_lost_index_is_rebuilt() {
         };
         assert_eq!(result.method, Method::IndexRebuilt, "{name}");
         assert_eq!(result.sound_lost, None, "{name}");
+        assert!(reference.is_none() || !result.has_guessed_settings, "{name}");
         assert!(
             result.verified && result.frames_kept >= 7,
+            "{name}: {}",
+            result.frames_kept
+        );
+        assert_faithful(name, &original, &result);
+    }
+}
+
+#[test]
+fn settings_of_hevc_are_found_by_decoding() {
+    for name in [
+        "hevc/main.mp4",
+        "hevc/main10.mp4",
+        "hevc/open_gop.mp4",
+        "hevc/slices.mp4",
+    ] {
+        let original = read(name);
+        let options = RepairOptions {
+            threads: Threads::new(4),
+            ..RepairOptions::default()
+        };
+        let Outcome::Repaired(result) = repair(&original[..original.len() * 3 / 4], &options).unwrap() else {
+            panic!("{name} is not repaired");
+        };
+        assert!(
+            result.has_guessed_settings && result.verified && result.frames_kept >= 7,
             "{name}: {}",
             result.frames_kept
         );

@@ -2,7 +2,7 @@
 
 use memchr::memmem;
 
-use crate::decoders::h264::bit_writer::BitWriter;
+use crate::decoders::common::bit_writer::{BitWriter, escape};
 
 const OPTIONS_MARKER: &[u8] = b"options: ";
 pub(super) const MACROBLOCK: u32 = 16;
@@ -282,18 +282,5 @@ impl Settings {
 
     pub(super) fn sets(&self, attempt: &Attempt, frame_num_bits: u32) -> [Vec<u8>; 2] {
         [self.sequence_set(attempt, frame_num_bits), self.picture_set(attempt)]
-    }
-}
-
-/// Adds the bytes that keep start codes out of a unit.
-fn escape(payload: &[u8], unit: &mut Vec<u8>) {
-    let mut zeros = 0;
-    for &byte in payload {
-        if zeros >= 2 && byte <= 3 {
-            unit.push(3);
-            zeros = 0;
-        }
-        zeros = if byte == 0 { zeros + 1 } else { 0 };
-        unit.push(byte);
     }
 }

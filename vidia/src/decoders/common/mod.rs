@@ -8,6 +8,7 @@
 
 pub mod accelerated;
 pub mod bit_reader;
+pub(crate) mod bit_writer;
 pub mod blocks;
 pub mod bool_decoder;
 pub mod bytes;
@@ -17,6 +18,7 @@ mod decoder;
 pub mod dv;
 pub mod error;
 pub mod float_transform;
+pub mod guessing;
 mod hdr;
 pub mod interrupt;
 pub mod limits;

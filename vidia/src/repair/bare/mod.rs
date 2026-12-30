@@ -36,10 +36,16 @@ const PLAUSIBLE_RATES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 struct Source {
     sets: ParameterSets,
     frame_time: TimeBase,
+    is_guessed: bool,
+}
+
+pub(super) struct Rebuilt<'a> {
+    pub(super) demuxer: BareDemuxer<'a>,
+    pub(super) has_guessed_settings: bool,
 }
 
 /// Finds the pictures of the video in a file without a usable index.
-pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<BareDemuxer<'a>>> {
+pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Rebuilt<'a>>> {
     let Some(source) = find_source(data, options)? else {
         return Ok(None);
     };
@@ -51,7 +57,10 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
         return Ok(None);
     }
     find_order(&mut demuxer, options)?;
-    Ok(Some(demuxer.demuxer))
+    Ok(Some(Rebuilt {
+        demuxer: demuxer.demuxer,
+        has_guessed_settings: source.is_guessed,
+    }))
 }
 
 /// The stream of a track whose parameter sets are known.
@@ -86,6 +95,7 @@ fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
             .filter(|&frame_time| is_plausible(frame_time))
             .unwrap_or(DEFAULT_FRAME_TIME),
         sets,
+        is_guessed: false,
     });
     let mut best = None;
     for source in found.chain(given) {
@@ -94,25 +104,34 @@ fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
             best = Some((score, source));
         }
     }
-    #[cfg(feature = "h264")]
     if best.is_none() {
         best = guessed(data, options)?.map(|source| (0, source));
     }
     Ok(best.map(|(_, source)| source))
 }
 
-#[cfg(feature = "h264")]
+/// Parameter sets found by trying them out.
 fn guessed(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
     let helpers = options.threads.borrow_all();
-    let sets = crate::decoders::h264::guess(data, helpers.with_own(), options.control.flag())?
-        .and_then(|units| ParameterSets::new(VideoCodec::H264, units.into()));
-    Ok(sets.map(|sets| Source {
-        sets,
-        frame_time: options
-            .reference
-            .as_ref()
-            .map_or(DEFAULT_FRAME_TIME, |reference| reference.frame_time),
-    }))
+    let (threads, cancel) = (helpers.with_own(), options.control.flag());
+    #[cfg(feature = "h264")]
+    if let Some(units) = crate::decoders::h264::guess(data, threads, cancel)? {
+        return Ok(source_of(VideoCodec::H264, units.into(), options));
+    }
+    #[cfg(feature = "hevc")]
+    if let Some(units) = crate::decoders::hevc::guess(data, threads, cancel)? {
+        return Ok(source_of(VideoCodec::Hevc, units.into(), options));
+    }
+    Ok(None)
+}
+
+fn source_of(codec: VideoCodec, units: Vec<Vec<u8>>, options: &RepairOptions) -> Option<Source> {
+    let reference = options.reference.as_ref();
+    Some(Source {
+        sets: ParameterSets::new(codec, units)?,
+        frame_time: reference.map_or(DEFAULT_FRAME_TIME, |reference| reference.frame_time),
+        is_guessed: true,
+    })
 }
 
 fn is_plausible(frame_time: TimeBase) -> bool {
@@ -261,6 +280,7 @@ impl Reference {
         Some(Source {
             sets: ParameterSets::from_config(self.codec, &self.config)?,
             frame_time: self.frame_time,
+            is_guessed: false,
         })
     }
 }

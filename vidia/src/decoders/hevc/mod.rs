@@ -22,6 +22,7 @@ mod deblock;
 mod edges;
 mod fault;
 mod format;
+mod guess;
 mod interpolation;
 mod intra;
 mod layout;
@@ -59,6 +60,7 @@ mod unit;
 mod vui;
 mod weights;
 
+pub use guess::guess;
 pub use links::HevcFollower;
 pub use planner::{HevcPlanner, PictureJob, ScalingFacts, SegmentJob, SliceWeights, WeightedReference};
 #[cfg(test)]

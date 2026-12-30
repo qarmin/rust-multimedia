@@ -1,0 +1,134 @@
+//! Trying out parameter sets for streams that lost theirs.
+
+use std::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+};
+
+use super::{error::Result, limits::Cancel};
+
+/// Sizes that need cropping or are so common that they are tried first; portrait ones follow from them.
+pub const COMMON_SIZES: [(u32, u32); 52] = [
+    (1920, 1080),
+    (1280, 720),
+    (3840, 2160),
+    (854, 480),
+    (852, 480),
+    (640, 360),
+    (640, 480),
+    (720, 576),
+    (720, 480),
+    (1920, 800),
+    (1920, 804),
+    (1280, 534),
+    (2560, 1440),
+    (1440, 1080),
+    (1024, 576),
+    (960, 540),
+    (480, 360),
+    (480, 270),
+    (426, 240),
+    (320, 240),
+    (320, 180),
+    (4096, 2160),
+    (2704, 1520),
+    (1366, 768),
+    (1920, 1440),
+    (2304, 1296),
+    (2688, 1512),
+    (2720, 1530),
+    (2880, 1620),
+    (3200, 1800),
+    (3840, 1600),
+    (2560, 1080),
+    (3440, 1440),
+    (2592, 1944),
+    (2704, 2028),
+    (4000, 3000),
+    (5120, 2880),
+    (5312, 2988),
+    (7680, 4320),
+    (1280, 960),
+    (1600, 1200),
+    (1600, 720),
+    (2400, 1080),
+    (960, 720),
+    (800, 600),
+    (800, 480),
+    (704, 576),
+    (720, 720),
+    (1080, 1080),
+    (352, 288),
+    (176, 144),
+    (640, 352),
+];
+
+/// Runs the attempts on several threads and returns the first one in their order that passes.
+pub fn first_passing<T: Copy + Sync>(
+    attempts: &[T],
+    threads: usize,
+    cancel: &Cancel,
+    passes: impl Fn(&T) -> bool + Sync,
+) -> Result<Option<T>> {
+    let next = AtomicUsize::new(0);
+    let best = AtomicUsize::new(usize::MAX);
+    let work = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(attempt) = attempts.get(index) else { break };
+            if index > best.load(Ordering::Relaxed) || cancel.is_cancelled() {
+                break;
+            }
+            if passes(attempt) {
+                best.fetch_min(index, Ordering::Relaxed);
+            }
+        }
+    };
+    let available = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    thread::scope(|scope| {
+        for _ in 1..threads.min(available) {
+            scope.spawn(work);
+        }
+        work();
+    });
+    cancel.check()?;
+    Ok(attempts.get(best.into_inner()).copied())
+}
+
+/// All attempts that pass, in their order.
+pub fn passing<T: Copy + Sync>(
+    attempts: &[T],
+    threads: usize,
+    cancel: &Cancel,
+    passes: impl Fn(&T) -> bool + Sync,
+) -> Result<Vec<T>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut found = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(attempt) = attempts.get(index).filter(|_| !cancel.is_cancelled()) else {
+                return found;
+            };
+            if passes(attempt) {
+                found.push(index);
+            }
+        }
+    };
+    let available = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let mut found = thread::scope(|scope| {
+        let workers: Vec<_> = (1..threads.min(available)).map(|_| scope.spawn(work)).collect();
+        let mut found = work();
+        for worker in workers {
+            found.extend(worker.join().unwrap_or_default());
+        }
+        found
+    });
+    cancel.check()?;
+    found.sort_unstable();
+    Ok(found
+        .into_iter()
+        .filter_map(|index| attempts.get(index).copied())
+        .collect())
+}

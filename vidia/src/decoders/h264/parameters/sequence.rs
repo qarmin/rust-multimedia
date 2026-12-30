@@ -371,7 +371,7 @@ pub(crate) mod tests {
 
     /// One macroblock of 4:2:0 without anything special.
     pub(crate) fn sequence() -> Sequence {
-        let bytes = crate::decoders::h264::bit_writer::BitWriter::default()
+        let bytes = crate::decoders::common::bit_writer::BitWriter::default()
             .u(8, 66)
             .u(8, 0)
             .u(8, 10)

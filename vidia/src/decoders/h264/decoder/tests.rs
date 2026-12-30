@@ -1,7 +1,7 @@
 use super::*;
 use crate::decoders::{
-    common::{limits::Limits, links::Follower},
-    h264::{H264Follower, bit_writer::BitWriter},
+    common::{bit_writer::BitWriter, limits::Limits, links::Follower},
+    h264::H264Follower,
 };
 
 const SEQUENCE_SET: u8 = 0x67;

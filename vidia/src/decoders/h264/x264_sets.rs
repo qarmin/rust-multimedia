@@ -5,11 +5,8 @@ mod settings;
 
 use std::{
     iter,
-    num::NonZeroUsize,
     ops::RangeInclusive,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::atomic::{AtomicUsize, Ordering},
-    thread,
 };
 
 use memchr::memmem;
@@ -18,6 +15,7 @@ use settings::{Attempt, MACROBLOCK, MIN_LOG2_BITS, QP_BASE, Settings};
 use crate::decoders::{
     common::{
         error::Result,
+        guessing::{COMMON_SIZES, first_passing},
         limits::Cancel,
         stream_units::{LENGTH_BYTES, unit_at},
     },
@@ -41,34 +39,6 @@ const MAX_COLUMNS: u32 = 540;
 const MAX_ROWS: u32 = 288;
 const MAX_LOG2_BITS: u32 = 16;
 const QP_RANGE: RangeInclusive<i32> = 0..=51;
-
-/// Sizes that need cropping or are so common that they are tried first; portrait ones follow from them.
-const COMMON_SIZES: [(u32, u32); 24] = [
-    (1920, 1080),
-    (1280, 720),
-    (3840, 2160),
-    (854, 480),
-    (852, 480),
-    (640, 360),
-    (640, 480),
-    (720, 576),
-    (720, 480),
-    (1920, 800),
-    (1920, 804),
-    (1280, 534),
-    (2560, 1440),
-    (1440, 1080),
-    (1024, 576),
-    (960, 540),
-    (480, 360),
-    (480, 270),
-    (426, 240),
-    (320, 240),
-    (320, 180),
-    (4096, 2160),
-    (2704, 1520),
-    (1366, 768),
-];
 
 /// The first picture of the encoder and what it says about the stream.
 struct FirstPicture<'a> {
@@ -195,38 +165,6 @@ fn frame_num_bits(slice: &[u8], settings: &Settings) -> Option<u32> {
     // of interlaced video the flag of a field is between them, and x264 codes whole frames
     let zeros = zeros - u32::from(settings.interlaced && zeros > 0);
     (MIN_LOG2_BITS..=MAX_LOG2_BITS).contains(&zeros).then_some(zeros)
-}
-
-/// Runs the attempts on several threads and returns the first one in their order that passes.
-fn first_passing(
-    attempts: &[Attempt],
-    threads: usize,
-    cancel: &Cancel,
-    passes: impl Fn(&Attempt) -> bool + Sync,
-) -> Result<Option<Attempt>> {
-    let next = AtomicUsize::new(0);
-    let best = AtomicUsize::new(usize::MAX);
-    let work = || {
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(attempt) = attempts.get(index) else { break };
-            if index > best.load(Ordering::Relaxed) || cancel.is_cancelled() {
-                break;
-            }
-            if passes(attempt) {
-                best.fetch_min(index, Ordering::Relaxed);
-            }
-        }
-    };
-    let available = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    thread::scope(|scope| {
-        for _ in 1..threads.min(available) {
-            scope.spawn(work);
-        }
-        work();
-    });
-    cancel.check()?;
-    Ok(attempts.get(best.into_inner()).copied())
 }
 
 /// Finds the sequence and the picture parameter set of the first stream of x264 in the file whose first picture is whole.

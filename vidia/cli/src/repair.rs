@@ -139,6 +139,7 @@ fn repair_file(path: &Path, args: &Args, options: &RepairOptions) -> Result<Done
                 "other_packets": repaired.other_packets,
                 "sound_lost": repaired.sound_lost,
                 "decodes_cleanly": repaired.verified,
+                "settings_guessed": repaired.has_guessed_settings,
             });
             if args.verify {
                 let options = CheckOptions {

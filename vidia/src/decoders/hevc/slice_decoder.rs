@@ -21,6 +21,9 @@ use crate::decoders::{
     },
 };
 
+/// The fault of a slice that goes on where the picture is over.
+pub const HAS_MORE: &str = "HEVC slice behind the end of its picture";
+
 /// Everything around a slice that does not change while it is decoded.
 pub struct SliceContext<'a, F: Format> {
     pub sequence: &'a Sequence,
@@ -225,7 +228,7 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
                 break;
             }
             let Some(&next) = layout.raster.get(index) else {
-                return Err(Fault::Invalid("HEVC slice behind the end of its picture"));
+                return Err(Fault::Invalid(HAS_MORE));
             };
             let next = next as usize;
             let changes_tile = layout.tile[next] != layout.tile[raster];
