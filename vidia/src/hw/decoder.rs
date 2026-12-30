@@ -216,6 +216,7 @@ mod tests {
                 pixel_aspect: None,
                 pts: shown.pts,
                 damaged: false,
+                lost_blocks: None,
                 planes: [Plane::U8(vec![0]), Plane::U8(Vec::new()), Plane::U8(Vec::new())],
                 alpha: None,
             })

@@ -17,6 +17,7 @@ mod decoder;
 mod decoding;
 mod entropy;
 mod fault;
+mod guess;
 mod links;
 mod order;
 mod output;
@@ -42,14 +43,13 @@ pub use planner::{H264Planner, ListEntry, PictureJob, SliceJob, SliceType, Slice
 #[cfg(test)]
 pub use planner::{PictureFacts, SequenceFacts};
 pub use recognizer::Recognizer;
-pub use x264_sets::guess;
 
 use crate::decoders::{
     common::{
         VideoDecoder,
         bit_reader::BitReader,
         error::{Error, Result},
-        limits::Limits,
+        limits::{Cancel, Limits},
         links::Need,
         media::{Chroma, Frame, Packet},
         nal::{Framing, NalUnits, PictureSearch, UnitRole},
@@ -88,6 +88,14 @@ pub fn picture_size(unit: &[u8]) -> Option<(u32, u32)> {
 pub fn frame_rate(unit: &[u8]) -> Option<(u32, u32)> {
     let payload = payload_of(unit, UnitType::SequenceSet)?;
     Sequence::parse(&unescape(payload)).ok()?.frame_rate()
+}
+
+/// Finds parameter sets with which the pictures of the first stream in the data can be decoded.
+pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<Vec<Vec<u8>>>> {
+    match x264_sets::guess(data, threads, cancel)? {
+        Some(sets) => Ok(Some(sets.into())),
+        None => guess::guess(data, threads, cancel),
+    }
 }
 
 /// The unit behind its header when it has this type.

@@ -275,6 +275,7 @@ mod tests {
                 pixel_aspect: None,
                 pts: None,
                 damaged: false,
+                lost_blocks: None,
                 planes: planes(from),
                 alpha: None,
             };

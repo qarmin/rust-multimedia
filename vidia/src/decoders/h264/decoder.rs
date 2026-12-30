@@ -86,6 +86,8 @@ pub(crate) struct Decoder {
     rules: Rules,
     /// Nobody needs the samples of the pictures that come now.
     leaves_out: bool,
+    /// Macroblocks that the last picture has, where only the first fault is of interest.
+    last_decoded: u32,
     /// References of the pictures since these were asked for the last time.
     links: Vec<PictureLinks>,
     /// Pictures that wait for hardware, `None` when they are decoded here.
@@ -99,13 +101,23 @@ impl Decoder {
     pub(crate) fn with_rules(rules: Rules) -> Self {
         Self {
             rules,
-            start: if rules.stops_at_fault {
+            start: if rules.needs_references {
                 Start::Proper
             } else {
                 Start::Unknown
             },
             ..Self::default()
         }
+    }
+
+    /// How many macroblocks of the last picture could be read.
+    pub(crate) const fn macroblocks_before_fault(&self) -> u32 {
+        self.last_decoded
+    }
+
+    /// Whether the stream keeps other pictures than its parameters allow.
+    pub(crate) const fn has_contradiction(&self) -> bool {
+        self.references.contradictions() > 0
     }
 
     pub(crate) fn follow_x264(&mut self, is_old: bool) {
@@ -315,7 +327,8 @@ impl Decoder {
                 orders,
                 slices: Vec::new(),
                 rules: Rules {
-                    needs_references: self.start == Start::Proper,
+                    needs_references: self.start == Start::Proper
+                        && (self.rules.needs_references || !self.rules.stops_at_fault),
                     ..self.rules
                 },
                 offset,
@@ -333,7 +346,7 @@ impl Decoder {
         self.references.set_capacity(sequence.reference_frames);
         self.previous = None;
         self.first_order = None;
-        self.start = if self.rules.stops_at_fault {
+        self.start = if self.rules.needs_references {
             Start::Proper
         } else {
             Start::Unknown
@@ -432,6 +445,12 @@ impl Decoder {
         let buffer = Arc::clone(&coded.buffer);
         let mut orders = coded.orders;
         self.decode_picture(coded, is_second_field);
+        if self.rules.stops_at_fault {
+            let sequence = header.sequence();
+            let count = sequence.width * sequence.height / if header.field.is_some() { 2 } else { 1 };
+            let lost = buffer.lost_blocks().map_or(0, |lost| lost.count);
+            self.last_decoded = count.saturating_sub(lost);
+        }
         let forgets_all = header.markings.forgets_all();
         if header.is_reference {
             self.count_reference(&header, is_second_field);

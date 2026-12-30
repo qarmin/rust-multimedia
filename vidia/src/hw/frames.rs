@@ -76,6 +76,7 @@ impl MappedPicture<'_> {
             pixel_aspect: shape.pixel_aspect,
             pts: shown.pts,
             damaged: shown.damaged,
+            lost_blocks: None,
             planes,
             alpha: None,
         })

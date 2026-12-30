@@ -222,6 +222,18 @@ impl<S: Sample> Canvas<S> {
             .all(|&done| done == self.shape.width * self.shape.band_height)
     }
 
+    /// In macroblocks.
+    pub(crate) const fn width(&self) -> usize {
+        self.shape.width
+    }
+
+    /// The first macroblock that is not decoded, and how many there are.
+    pub(crate) fn missing(&self) -> Option<(usize, usize)> {
+        let mut missing = (0..self.shape.macroblocks()).filter(|&macroblock| !self.is_decoded(macroblock));
+        let first = missing.next()?;
+        Some((first, 1 + missing.count()))
+    }
+
     /// Hands rows out that nothing changes any more.
     pub(super) fn publish(&mut self, target: &Picture<S>, index: usize) {
         if let Some(band) = self.bands[index].take() {

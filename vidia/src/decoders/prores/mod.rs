@@ -87,6 +87,7 @@ impl VideoDecoder for ProresDecoder {
             pixel_aspect: None,
             pts: packet.pts,
             damaged: result.is_err(),
+            lost_blocks: None,
             planes: planes.samples.map(Plane::U16),
             alpha: planes.alpha.map(Plane::U16),
         });

@@ -267,6 +267,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [
                 plane((WIDTH, HEIGHT), 100, 60),
                 plane(chroma_size, 90, 40),

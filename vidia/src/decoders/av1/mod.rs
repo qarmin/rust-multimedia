@@ -277,6 +277,7 @@ fn convert_picture(picture: &Picture) -> Option<Frame> {
         pixel_aspect: aspect_of(picture.render_size(), (width, height)),
         pts: picture.timestamp(),
         damaged: false,
+        lost_blocks: None,
         planes: [
             plane(PlanarImageComponent::Y, (width, height))?,
             plane(PlanarImageComponent::U, chroma_size)?,

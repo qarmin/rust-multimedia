@@ -16,8 +16,9 @@ mod switching;
 
 use std::sync::Arc;
 
+pub(crate) use self::canvas::Canvas;
 use self::{
-    canvas::{Canvas, Info, Kind, SliceFilter},
+    canvas::{Info, Kind, SliceFilter},
     references::{BufferList, ReferenceTables, View},
     slice::{SliceContext, SliceDecoder},
 };
@@ -35,7 +36,7 @@ use crate::decoders::{
         parameters::picture_set::PictureSet,
         picture::{FrameBuffer, Layout, Motion, Picture, Sample, Samples},
         references::lists::{Listed, Presence},
-        slice_header::{Filter, FilterEdges, Parity, SliceHeader},
+        slice_header::{Filter, Parity, SliceHeader},
     },
 };
 
@@ -94,6 +95,8 @@ pub(crate) struct Rules {
     pub(crate) stops_at_fault: bool,
     /// Only faults are of interest: everything is read, but no samples are made.
     pub(crate) has_no_samples: bool,
+    /// Nothing smooths the edges of blocks, so that they show wrong parameters.
+    pub(crate) leaves_out_filter: bool,
 }
 
 /// A frame or a field with all its slices.
@@ -182,6 +185,23 @@ impl CodedPicture {
         canvas: &mut Canvas<S>,
     ) -> Result<(), LocatedFault> {
         canvas.begin(target.shape, self.field.is_some(), !self.rules.has_no_samples);
+        let first = self.decode_slices(component, target, canvas);
+        if !canvas.is_whole() {
+            self.buffer.lose(canvas, self.field);
+            if !self.rules.stops_at_fault {
+                self.replace_missing(component, canvas);
+                deblock::advance(canvas, target);
+            }
+        }
+        first
+    }
+
+    fn decode_slices<S: Sample>(
+        &self,
+        component: usize,
+        target: &Picture<S>,
+        canvas: &mut Canvas<S>,
+    ) -> Result<(), LocatedFault> {
         let mut first = None;
         for slice in self
             .slices
@@ -197,10 +217,6 @@ impl CodedPicture {
         }
         if !canvas.is_whole() {
             first.get_or_insert((Fault::IncompletePicture, self.offset));
-            if !self.rules.stops_at_fault {
-                self.replace_missing(component, canvas);
-                deblock::advance(canvas, target);
-            }
         }
         first.map_or(Ok(()), Err)
     }
@@ -237,7 +253,11 @@ impl CodedPicture {
             hides_inter_counts: slice.partitions.is_some() && set.constrained_intra,
         };
         let number = canvas.add_slice(SliceFilter {
-            filter: header.filter,
+            filter: if self.rules.leaves_out_filter {
+                Filter::NONE
+            } else {
+                header.filter
+            },
             is_switching: header.kind.is_switching(),
         });
         let end = payload_bits(&slice.payload).unwrap_or(0);
@@ -298,11 +318,7 @@ impl CodedPicture {
             .map(|layout| View::new(layout, self.field))
             .filter(|view| view.shape_matches(&shape));
         let number = canvas.add_slice(SliceFilter {
-            filter: Filter {
-                edges: FilterEdges::None,
-                alpha_offset: 0,
-                beta_offset: 0,
-            },
+            filter: Filter::NONE,
             is_switching: false,
         });
         let grey = S::new(1 << (shape.bit_depth - 1));

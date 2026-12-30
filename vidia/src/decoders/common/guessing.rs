@@ -97,12 +97,23 @@ pub fn first_passing<T: Copy + Sync>(
 }
 
 /// All attempts that pass, in their order.
-pub fn passing<T: Copy + Sync>(
+pub fn passing<T: Copy + Send + Sync>(
     attempts: &[T],
     threads: usize,
     cancel: &Cancel,
     passes: impl Fn(&T) -> bool + Sync,
 ) -> Result<Vec<T>> {
+    let found = kept(attempts, threads, cancel, |attempt| passes(attempt).then_some(()))?;
+    Ok(found.into_iter().map(|(attempt, ())| attempt).collect())
+}
+
+/// All attempts that give a result, in their order.
+pub fn kept<T: Copy + Send + Sync, R: Send>(
+    attempts: &[T],
+    threads: usize,
+    cancel: &Cancel,
+    result: impl Fn(&T) -> Option<R> + Sync,
+) -> Result<Vec<(T, R)>> {
     let next = AtomicUsize::new(0);
     let work = || {
         let mut found = Vec::new();
@@ -111,8 +122,8 @@ pub fn passing<T: Copy + Sync>(
             let Some(attempt) = attempts.get(index).filter(|_| !cancel.is_cancelled()) else {
                 return found;
             };
-            if passes(attempt) {
-                found.push(index);
+            if let Some(result) = result(attempt) {
+                found.push((index, *attempt, result));
             }
         }
     };
@@ -126,9 +137,9 @@ pub fn passing<T: Copy + Sync>(
         found
     });
     cancel.check()?;
-    found.sort_unstable();
+    found.sort_unstable_by_key(|&(index, ..)| index);
     Ok(found
         .into_iter()
-        .filter_map(|index| attempts.get(index).copied())
+        .map(|(_, attempt, result)| (attempt, result))
         .collect())
 }

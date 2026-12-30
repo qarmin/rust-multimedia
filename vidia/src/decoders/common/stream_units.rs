@@ -1,5 +1,7 @@
 //! What the search for lost streams needs to know of their NAL units, in terms that H.264 and HEVC share.
 
+use memchr::memmem;
+
 /// Length fields of this size are the only ones that are searched for.
 pub const LENGTH_BYTES: usize = 4;
 /// Slice headers fit, even those with a table of weights.
@@ -55,6 +57,19 @@ pub fn unit_at(data: &[u8], start: usize) -> Option<&[u8]> {
     let rest = data.get(start..)?;
     let length = u32::from_be_bytes(*rest.first_chunk::<LENGTH_BYTES>()?) as usize;
     rest.get(LENGTH_BYTES..LENGTH_BYTES.checked_add(length)?)
+}
+
+/// A unit without the zeros that some cameras fill it up with, although only the padding of a byte stream may have them. `None`
+/// when there are more of them.
+pub fn without_filling(unit: &[u8]) -> Option<&[u8]> {
+    const MOST: usize = 16;
+    let filling = unit.iter().rev().take_while(|&&byte| byte == 0).count();
+    unit.get(..unit.len() - filling).filter(|_| filling <= MOST)
+}
+
+/// Two zero bytes are followed by at least a 3 everywhere inside a unit.
+pub fn has_start_code(unit: &[u8]) -> bool {
+    memmem::find_iter(unit, &[0, 0]).any(|zeros| unit.get(zeros + 2).is_none_or(|&next| next < 3))
 }
 
 /// Size of the messages of supplemental information has to match the unit.

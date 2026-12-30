@@ -76,6 +76,7 @@ impl<F: Format> Shown for ShownPicture<F> {
             pixel_aspect: PixelAspect::from_vui(sequence.vui.aspect),
             pts: self.pts,
             damaged: self.report.wait().is_some(),
+            lost_blocks: None,
             planes: [plane(0), plane(1), plane(2)],
             alpha: None,
         }

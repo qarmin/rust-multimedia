@@ -81,6 +81,7 @@ impl<'a> FirstPicture<'a> {
         let sets = self.settings.sets(attempt, self.frame_num_bits);
         let mut decoder = Decoder::with_rules(Rules {
             stops_at_fault: true,
+            needs_references: true,
             has_no_samples: true,
             ..Rules::default()
         });

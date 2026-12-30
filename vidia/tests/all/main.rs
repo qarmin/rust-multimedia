@@ -13,6 +13,7 @@ mod encode;
 mod encrypted;
 mod index_times;
 mod late_start;
+mod lost_index;
 mod mp4_of_gstreamer;
 mod mux_sound;
 mod ogg;

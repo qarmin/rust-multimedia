@@ -194,6 +194,7 @@ fn in_full_range(frame: &Frame, like: u8) -> Frame {
         pixel_aspect: frame.pixel_aspect,
         pts: frame.pts,
         damaged: frame.damaged,
+        lost_blocks: frame.lost_blocks,
         planes: [
             converted(first, false),
             converted(second, has_chroma),
@@ -295,6 +296,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [
                 plane(luma, width * height),
                 plane(gray, chroma_width * chroma_height),

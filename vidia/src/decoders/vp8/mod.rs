@@ -294,6 +294,7 @@ impl Shown {
             pixel_aspect: None,
             pts: self.pts,
             damaged: self.damaged,
+            lost_blocks: None,
             planes: [cut(luma, self.size), cut(u, chroma), cut(v, chroma)],
             alpha: None,
         }

@@ -86,6 +86,7 @@ impl Shown {
             pixel_aspect: sequence.display.pixel_aspect,
             pts: self.pts,
             damaged: self.buffer.is_damaged(),
+            lost_blocks: self.buffer.lost_blocks(),
             planes,
             alpha: None,
         }

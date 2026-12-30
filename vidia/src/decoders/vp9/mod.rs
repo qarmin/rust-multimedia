@@ -325,6 +325,7 @@ impl Shown {
             pixel_aspect: None,
             pts: self.pts,
             damaged: self.damaged,
+            lost_blocks: None,
             planes: self.picture.crop(),
             alpha: None,
         }

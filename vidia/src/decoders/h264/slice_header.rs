@@ -146,6 +146,14 @@ pub(crate) struct Filter {
     pub(crate) beta_offset: i32,
 }
 
+impl Filter {
+    pub(crate) const NONE: Self = Self {
+        edges: FilterEdges::None,
+        alpha_offset: 0,
+        beta_offset: 0,
+    };
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SliceHeader {
     pub(crate) set: Arc<PictureSet>,

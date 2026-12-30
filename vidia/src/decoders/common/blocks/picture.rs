@@ -335,6 +335,7 @@ fn frame_of<P>(
         pixel_aspect: None,
         pts: None,
         damaged: false,
+        lost_blocks: None,
         planes: [crop(luma, (width, height)), crop(u, chroma_size), crop(v, chroma_size)],
         alpha: None,
     }

@@ -116,7 +116,7 @@ fn guessed(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
     let (threads, cancel) = (helpers.with_own(), options.control.flag());
     #[cfg(feature = "h264")]
     if let Some(units) = crate::decoders::h264::guess(data, threads, cancel)? {
-        return Ok(source_of(VideoCodec::H264, units.into(), options));
+        return Ok(source_of(VideoCodec::H264, units, options));
     }
     #[cfg(feature = "hevc")]
     if let Some(units) = crate::decoders::hevc::guess(data, threads, cancel)? {

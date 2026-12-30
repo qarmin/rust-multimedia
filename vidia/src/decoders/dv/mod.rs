@@ -256,6 +256,7 @@ impl VideoDecoder for DvDecoder {
             pixel_aspect: description.pixel_aspect,
             pts: packet.pts,
             damaged: result.is_err(),
+            lost_blocks: None,
             planes: picture.planes.map(Plane::U8),
             alpha: None,
         });
