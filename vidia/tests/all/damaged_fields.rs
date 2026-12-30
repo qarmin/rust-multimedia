@@ -106,6 +106,7 @@ fn gaps_are_no_wrong_times() {
     let data = read("hevc/lossless.mp4");
     let options = RepairOptions {
         reference: Some(Reference::new(&data, Limits::default()).unwrap()),
+        only_known_settings: true,
         ..RepairOptions::default()
     };
     let block = data.len() / 10;
