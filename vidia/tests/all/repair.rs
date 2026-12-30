@@ -264,6 +264,19 @@ fn cut_files_keep_what_is_there() {
     }
 }
 
+#[test]
+fn the_index_of_a_cut_file_tells_how_much_is_missing() {
+    let original = read("mp4/audio_faststart.mp4");
+    let demuxer = containers::open(&original, Limits::default(), &Cancel::default()).unwrap();
+    let mut tracks = demuxer.info().tracks.iter();
+    let pictures = tracks.find(|track| track.video().is_some()).unwrap().packet_count;
+    let result = fixed(&original[..original.len() * 3 / 4]);
+    assert_eq!(result.frames_described, pictures);
+    assert!(result.frames_kept < pictures.unwrap());
+    let half = read("mkv/audio.mkv");
+    assert_eq!(fixed(&half[..half.len() / 2]).frames_described, None);
+}
+
 /// The settings are only in the first packet, whose picture is lost.
 #[test]
 fn settings_outlive_the_packet_that_had_them() {

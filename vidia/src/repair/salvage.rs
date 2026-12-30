@@ -149,11 +149,19 @@ pub(super) fn salvage<'a>(
     if judged.is_empty() && other_packets == 0 {
         return Ok(None);
     }
+    let lost = wiped + judged.iter().map(|(_, track)| track.lost).sum::<u64>();
+    let is_description_lost = matches!(method, Method::IndexRebuilt | Method::DescriptionRebuilt);
+    let described: Option<u64> = tracks
+        .iter()
+        .filter(|track| track.video().is_some())
+        .map(|track| track.packet_count)
+        .sum();
     Ok(Some(Repaired {
         output,
         method,
         frames_kept: kept,
-        frames_lost: wiped + judged.iter().map(|(_, track)| track.lost).sum::<u64>(),
+        frames_lost: lost,
+        frames_described: described.filter(|&count| !is_description_lost && count > 0 && count >= kept + lost),
         other_packets,
         sound_lost: is_sound_known.then_some(sound_lost),
         has_guessed_settings: false,

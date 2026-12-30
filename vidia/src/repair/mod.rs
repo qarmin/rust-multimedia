@@ -135,6 +135,9 @@ pub struct Repaired<'a> {
     pub frames_kept: u64,
     /// Coded pictures that were readable but left out. What a cut file lacks is not known and not counted.
     pub frames_lost: u64,
+    /// Coded pictures that the description of the damaged file tells of, those that a cut file lacks included. `None` where the
+    /// container keeps no such number (only MP4 and AVI do), where it makes no sense or is lost with the description.
+    pub frames_described: Option<u64>,
     /// Packets of sound and other tracks in the new file.
     pub other_packets: u64,
     /// Packets of sound that were readable but broken, and left out. `None` when nothing tells how much there was: without an
