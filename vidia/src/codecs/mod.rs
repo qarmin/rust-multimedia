@@ -23,7 +23,7 @@
 pub(crate) mod aac;
 #[cfg(feature = "av1")]
 #[cfg_attr(
-    not(any(feature = "convert", all(feature = "repair", feature = "mp4"))),
+    not(feature = "convert"),
     expect(dead_code, reason = "cutting into other containers needs more of it")
 )]
 pub(crate) mod av1_sequence;
