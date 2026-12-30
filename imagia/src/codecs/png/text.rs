@@ -88,6 +88,25 @@ pub fn write(png: &[u8], entries: &[(&str, &str)]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Whether a text chunk of this kind has a keyword and a value that can be read.
+pub(super) fn is_sound(kind: [u8; 4], body: &[u8]) -> bool {
+    let entry = match &kind {
+        b"tEXt" => text(body),
+        b"zTXt" => compressed_text(body),
+        _ => international_text(body),
+    };
+    entry.is_some() && has_keyword(body)
+}
+
+/// Whether this is a colour profile with a name, compressed like a text.
+pub(super) fn is_profile(body: &[u8]) -> bool {
+    has_keyword(body) && compressed_text(body).is_some()
+}
+
+fn has_keyword(body: &[u8]) -> bool {
+    body.split(|&byte| byte == 0).next().is_some_and(valid_keyword)
+}
+
 fn latin1(s: &str) -> Option<Vec<u8>> {
     s.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect()
 }

@@ -29,6 +29,7 @@ fn two_bit_palette_picture(width: u32, height: u32) -> imagia::png_raw::RawPng {
         color: RawColor::Indexed,
         interlaced: false,
         chunks: palette_chunks(),
+        chunks_behind: Vec::new(),
         rows,
         rows_recovered: height,
         stopped_by: None,
