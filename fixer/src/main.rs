@@ -4,12 +4,15 @@
     reason = "a command line program: the table goes to standard output, progress and logs to standard error"
 )]
 
+mod all;
 mod damage;
 mod health;
 mod kind;
+mod logging;
 mod manifest;
 mod repair;
 mod runner;
+mod samples;
 mod stress;
 mod table;
 mod verdict;
@@ -81,6 +84,30 @@ enum Command {
         #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECONDS)]
         timeout: u64,
     },
+    /// The whole flow in one command: make healthy samples of many formats (needs ffmpeg), damage each in every way, repair the copies,
+    /// print a table for each sample and a summary of all. Everything lands in tmp/mmfix/all with a log of every copy
+    All {
+        #[arg(short, long, default_value = "tmp/mmfix/all")]
+        output_dir: PathBuf,
+        /// Only these kinds of files
+        #[arg(long, value_delimiter = ',')]
+        kinds: Vec<Kind>,
+        /// Only these samples, by name as in `list`
+        #[arg(long, value_delimiter = ',')]
+        samples: Vec<String>,
+        /// Damage the media files of this directory instead of making samples
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Only these damages, by name as in `list`
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        #[arg(short, long)]
+        jobs: Option<usize>,
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECONDS)]
+        timeout: u64,
+    },
     /// Repair single files, whatever their kind, and print what came back; the original stays as it is
     Repair {
         #[arg(required = true)]
@@ -110,7 +137,14 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    let command = Cli::parse().command;
+    // `all` and `check` start theirs once they know where their log file goes
+    if let Command::Worker { .. } = command {
+        logging::init(None, handsome_logger::LevelFilter::Debug);
+    }
+    let result = run(command);
+    logging::flush();
+    match result {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");
@@ -122,8 +156,13 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::List => {
+            println!("damages:");
             for variant in damage::VARIANTS {
-                println!("{:<12} {}", variant.name, variant.damage.label());
+                println!("  {:<12} {}", variant.name, variant.damage.label());
+            }
+            println!("samples of `all`:");
+            for sample in samples::samples() {
+                println!("  {:<14} {}", sample.name, sample.kind.name());
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -154,6 +193,27 @@ fn run(command: Command) -> Result<ExitCode, String> {
             jobs,
             timeout,
         } => check(&path, output_dir, seed, &only, kind, jobs, timeout),
+        Command::All {
+            output_dir,
+            kinds,
+            samples,
+            from,
+            only,
+            seed,
+            jobs,
+            timeout,
+        } => {
+            let options = all::AllOptions {
+                directory: output_dir,
+                kinds,
+                samples,
+                from,
+                only,
+                seed,
+                check: check_options(jobs, timeout),
+            };
+            Ok(exit(all::run(&options)?))
+        }
         Command::Repair {
             files,
             output_dir,
@@ -214,11 +274,19 @@ fn check(
         (directory.clone(), manifest::write(path, kind, &directory, seed, only)?)
     };
     stress::only_names(&mut manifest, only)?;
-    let options = stress::CheckOptions {
+    logging::init(
+        Some(&directory.join(stress::LOG_NAME)),
+        handsome_logger::LevelFilter::Off,
+    );
+    let summary = stress::check(&directory, &manifest, &check_options(jobs, timeout))?;
+    Ok(exit(summary.bad.is_empty()))
+}
+
+fn check_options(jobs: Option<usize>, timeout: u64) -> stress::CheckOptions {
+    stress::CheckOptions {
         jobs: jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)),
         timeout: Duration::from_secs(timeout),
-    };
-    Ok(exit(stress::check(&directory, &manifest, &options)?))
+    }
 }
 
 fn repair_files(files: &[PathBuf], output_dir: Option<&Path>, kind: Option<Kind>) -> Result<ExitCode, String> {

@@ -123,6 +123,11 @@ _binaries:
 install *projects:
     "{{ timed }}" install scripts/install.sh {{ projects }}
 
+# the whole flow with one command: samples of many formats, every damage, repair, tables and logs in tmp/mmfix/all (extra arguments as in `mmfix all --help`, e.g. `just verify --kinds video --jobs 4`)
+[group('test')]
+verify *args:
+    "{{ timed }}" verify cargo run --release -p mmfix -- all {{ args }}
+
 # `mmfix`: damages audio, image and video files and repairs them with all three libraries, e.g. `just mmfix check video.mp4`
 [group('run')]
 mmfix *args:

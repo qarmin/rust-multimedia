@@ -15,7 +15,9 @@ path = "src/main.rs"
 [dependencies]
 audia = { path = "../audia", version = "0.1.0" }
 clap = { version = "4.6.10", features = ["derive"] }
+handsome_logger = "0.10.0"
 imagia = { path = "../imagia", version = "0.4.1", features = ["common", "professional"] }
+log = "0.4.35"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 vidia = { path = "../vidia", version = "0.1.0" }

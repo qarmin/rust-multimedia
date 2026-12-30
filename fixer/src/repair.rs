@@ -77,7 +77,7 @@ pub fn repaired_path(input: &Path, directory: &Path) -> PathBuf {
 }
 
 fn step(message: &str) {
-    eprintln!("{message}");
+    log::info!("{message}");
 }
 
 pub fn repair_and_measure(

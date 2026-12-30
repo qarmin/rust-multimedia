@@ -6,7 +6,7 @@ Workspace with three pure-Rust multimedia projects: `audia/` (sound), `imagia/` 
 
 - `Cargo.toml` members, profiles, lints and the package fields common to all crates. Versions, `rust-version` and dependencies stay in the crates. `clippy.toml`, `.rustfmt.toml`, `pyproject.toml` (ruff, pyrefly and the Python tools of all `scripts/`) also hold for every project.
 - `justfile` recipes common to all; `<project>/justfile` those of one project (`just vidia play VIDEO`, or `just play VIDEO` in `vidia/`).
-- `fixer/` the `mmfix` program: damages audio, image and video files in 36 ways and repairs them with the three libraries, a table of before and after with a log for each file (`just mmfix check FILE`, `just install`); to verify a fix, run it first and read the log of the row.
+- `fixer/` the `mmfix` program: damages audio, image and video files in 36 ways and repairs them with the three libraries, a table of before and after with a log for each file (`just verify` runs everything, `just mmfix check FILE` one file, `just install`); to verify a fix, run it first and read the log of the row.
 - `scripts/` helpers of the repository: `timed.sh` (durations into `tmp/logs/timings.tsv`), `changed_projects.sh` (what CI has to run).
 - `.github/workflows/`: `ci.yml` picks the projects and calls `audia.yml`, `imagia.yml`, `vidia.yml`; `nightly.yml` publishes the programs. `.github/actions/rust` is the only place with the Rust version of CI.
 - `<project>/docs/`, `<project>/CHANGELOG.md`, `<project>/tmp/` belong to the project; tests write below the `tmp/` of their project.

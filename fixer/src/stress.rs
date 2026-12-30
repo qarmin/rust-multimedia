@@ -1,18 +1,19 @@
 //! `mmfix make` and `mmfix check`: damaged copies of a healthy file, and a table of what repairing each of them did.
 
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use log::info;
 use serde::Serialize;
 
 use crate::{
@@ -29,6 +30,13 @@ pub const REPORT_NAME: &str = "report.md";
 pub const RESULTS_NAME: &str = "results.json";
 pub const LOG_NAME: &str = "check.log";
 pub const FIXED_DIR: &str = "fixed";
+
+/// What a run found, to add up over many files.
+pub struct Summary {
+    pub counts: BTreeMap<Verdict, usize>,
+    /// Names of the copies whose verdict needs a look.
+    pub bad: Vec<String>,
+}
 
 pub struct CheckOptions {
     pub jobs: usize,
@@ -48,19 +56,6 @@ struct Finished {
     log: PathBuf,
 }
 
-/// The log of the whole run, with the time since its start in front of every line.
-struct RunLog {
-    file: Mutex<fs::File>,
-    started: Instant,
-}
-
-impl RunLog {
-    fn line(&self, message: &str) {
-        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        let _lost_log_line = writeln!(file, "[{:>8.1}s] {message}", self.started.elapsed().as_secs_f64());
-    }
-}
-
 pub fn kind_of(path: &Path, forced: Option<Kind>) -> Result<Kind, String> {
     forced.or_else(|| Kind::of_path(path)).ok_or_else(|| {
         format!(
@@ -71,11 +66,7 @@ pub fn kind_of(path: &Path, forced: Option<Kind>) -> Result<Kind, String> {
 }
 
 /// Runs every copy of the manifest in `directory`; the results are written next to the copies.
-pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> Result<bool, String> {
-    let log = RunLog {
-        file: Mutex::new(fs::File::create(directory.join(LOG_NAME)).map_err(|error| error.to_string())?),
-        started: Instant::now(),
-    };
+pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> Result<Summary, String> {
     let original = manifest
         .original
         .is_file()
@@ -91,8 +82,8 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         options.jobs,
         options.timeout.as_secs()
     );
-    log.line(&message);
-    eprintln!("{message}");
+    info!("{message}");
+    println!("{message}");
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Finished>>> = Mutex::new((0..total).map(|_| None).collect());
@@ -104,7 +95,7 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
                     let Some(entry) = manifest.entries.get(index) else {
                         break;
                     };
-                    log.line(&format!("{}: start ({})", entry.name, entry.damage));
+                    info!("{}: start ({})", entry.name, entry.damage);
                     let result = one(manifest.kind, entry, directory, options.timeout);
                     let line = format!(
                         "{} -> {} in {} ms, log {}",
@@ -113,9 +104,9 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
                         result.milliseconds,
                         result.log.display()
                     );
-                    log.line(&line);
+                    info!("{line}");
                     let number = done.fetch_add(1, Ordering::SeqCst) + 1;
-                    eprintln!(
+                    println!(
                         "[{number}/{total}] {} {} {} ms",
                         entry.name, result.verdict, result.milliseconds
                     );
@@ -141,13 +132,24 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         .filter(|result| result.verdict.is_bad())
         .map(|result| result.name.as_str())
         .collect();
-    log.line(&format!("{} of {total} need a look: {}", bad.len(), bad.join(", ")));
-    eprintln!(
+    info!("{} of {total} need a look: {}", bad.len(), bad.join(", "));
+    println!(
         "results in {}, logs of copies in {}",
         directory.join(REPORT_NAME).display(),
         directory.join("logs").display()
     );
-    Ok(bad.is_empty())
+    let mut counts = BTreeMap::new();
+    for result in &finished {
+        *counts.entry(result.verdict).or_insert(0) += 1;
+    }
+    Ok(Summary {
+        counts,
+        bad: finished
+            .iter()
+            .filter(|result| result.verdict.is_bad())
+            .map(|result| result.name.clone())
+            .collect(),
+    })
 }
 
 fn one(kind: Kind, entry: &Entry, directory: &Path, timeout: Duration) -> Finished {
