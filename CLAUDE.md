@@ -14,6 +14,7 @@ Workspace with three pure-Rust multimedia projects: `audia/` (sound), `imagia/` 
 ## Docs
 
 - `docs/DECISIONS.md` how the repository is organized and why; read before changing manifests, lints or CI.
+- `fixer/docs/TODO.md` what `mmfix` cannot judge yet and the findings that need a look.
 - `docs/TODO.md` open work in the shared parts; what concerns one project goes to its own `docs/TODO.md`.
 
 ## Traps
