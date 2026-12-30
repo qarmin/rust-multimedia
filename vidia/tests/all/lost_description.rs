@@ -122,6 +122,57 @@ fn a_description_is_written_from_the_packets() {
     }
 }
 
+/// Decoders read such a file, but players look for the settings in front of the pictures.
+#[test]
+fn settings_inside_of_pictures_get_their_place_in_flv() {
+    const HEADER: usize = 11;
+    const VIDEO_FIELDS: usize = 5;
+    const SIZE: usize = 4;
+    let name = "flv/audio_aac.flv";
+    let whole = read(name);
+    let start = first_tag_of_media(&whole);
+    let config = find(&whole[..start], &[0x17, 0, 0, 0, 0]) + VIDEO_FIELDS;
+    let sps_length = usize::from(whole[config + 7]);
+    let sps = &whole[config + 6..config + 8 + sps_length];
+    let count = config + 8 + sps_length;
+    let pps_length = usize::from(whole[count + 2]);
+    let pps = &whole[count + 1..count + 3 + pps_length];
+
+    let mut sets = Vec::new();
+    for set in [sps, pps] {
+        sets.extend([0, 0]);
+        sets.extend(set);
+    }
+    let mut data = whole[..FLV_HEADER].to_vec();
+    let mut position = start;
+    while let Some(tag) = whole.get(position..).filter(|tag| tag.len() > HEADER + VIDEO_FIELDS) {
+        let size = u32::from_be_bytes([0, tag[1], tag[2], tag[3]]) as usize;
+        let split = HEADER + VIDEO_FIELDS;
+        let added: &[u8] = if (tag[0], tag[HEADER]) == (9, 0x17) { &sets } else { &[] };
+        let new_size = (size + added.len()) as u32;
+        data.push(tag[0]);
+        data.extend(&new_size.to_be_bytes()[1..]);
+        data.extend(&tag[4..split.min(HEADER + size)]);
+        data.extend(added);
+        data.extend(&tag[split.min(HEADER + size)..HEADER + size]);
+        data.extend((new_size + HEADER as u32).to_be_bytes());
+        position += HEADER + size + SIZE;
+    }
+    data.truncate(data.len() - SIZE - 1);
+
+    let options = RepairOptions::default();
+    let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {
+        panic!("not repaired");
+    };
+    assert_eq!(result.method, Method::DescriptionRebuilt);
+    let new = result.output.to_bytes();
+    let demuxer = containers::open(&new, Limits::default(), &Cancel::default()).unwrap();
+    let has_settings = |track: &vidia::media::Track| !track.codec_config.is_empty();
+    assert_eq!(demuxer.info().tracks.len(), 2);
+    assert!(demuxer.info().tracks.iter().all(has_settings));
+    assert!(matches!(repair(&new, &options).unwrap(), Outcome::Intact));
+}
+
 #[test]
 fn noise_in_the_place_of_the_packets_is_no_video() {
     let options = RepairOptions::default();

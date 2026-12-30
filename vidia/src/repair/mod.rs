@@ -192,6 +192,18 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
         let reason = "files of this container are only read; trimming into MP4 or Matroska keeps what is left of it";
         return Ok(Outcome::Unrecoverable(reason.to_owned()));
     }
+    #[cfg(all(
+        feature = "mp4",
+        feature = "sound",
+        feature = "flv",
+        any(feature = "h264", feature = "hevc")
+    ))]
+    if let Some(demuxer) = &opened
+        && let Some(result) = undescribed::of_opened(data, demuxer.info(), options)?
+    {
+        options.control.finish();
+        return Ok(Outcome::Repaired(Box::new(result)));
+    }
     let mended = with_mended_description(data, options)?;
     let is_misdescribed = matches!(mended, Mended::Useless);
     if let Mended::Repaired(result) = mended {

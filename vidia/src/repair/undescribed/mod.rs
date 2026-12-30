@@ -21,6 +21,8 @@ use crate::{
     error::Result,
     media::{Packet, Track, TrackKind},
 };
+#[cfg(feature = "flv")]
+use crate::{format::ContainerFormat, media::MediaInfo};
 
 /// Fewer packets of a track say too little about it.
 const LEAST_PACKETS: usize = 5;
@@ -73,6 +75,17 @@ fn matroska<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repair
         sound_lost: result.sound_lost.filter(|_| described.is_complete),
         ..result
     }))
+}
+
+/// For FLV files that can be read without the settings of their codecs, because the stream has them as well. Players do not look
+/// for them there.
+#[cfg(feature = "flv")]
+pub(super) fn of_opened<'a>(data: &'a [u8], info: &MediaInfo, options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+    let is_flash = ContainerFormat::detect(data) == Some(ContainerFormat::Flv);
+    if is_flash && info.tracks.iter().any(FlvDemuxer::is_undescribed) {
+        return flash(data, options);
+    }
+    Ok(None)
 }
 
 #[cfg(feature = "flv")]
