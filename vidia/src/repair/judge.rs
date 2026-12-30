@@ -125,7 +125,42 @@ pub(super) fn judge(
         }
     }
     judgement.beginning = beginning(track, packets, &judgement);
+    // the settings may be damaged themselves, which was no fault of the packets behind them
+    if let Some(beginning) = &judgement.beginning
+        && !has_whole_beginning(track, beginning, options)?
+    {
+        if stands_alone(track, packets, &judgement, options)? {
+            judgement.beginning = None;
+        } else {
+            judgement.verified = false;
+        }
+    }
     Ok(judgement)
+}
+
+fn has_whole_beginning(track: &Track, beginning: &Beginning, options: &RepairOptions) -> Result<bool> {
+    let mut run = Run::start(track, options, &Prelude::default())?;
+    let packet = Packet {
+        track: track.id,
+        offset: beginning.offset,
+        pts: None,
+        dts: None,
+        key: true,
+        new_config: None,
+        data: beginning.data.as_slice().into(),
+    };
+    Ok(run.accepts(&packet)? == Answer::Good)
+}
+
+/// Whether the packets that stay decode without any settings that were lost in front of them.
+fn stands_alone(track: &Track, packets: &[Packet<'_>], judgement: &Judgement, options: &RepairOptions) -> Result<bool> {
+    let mut run = Run::start(track, options, &Prelude::default())?;
+    for packet in packets.iter().filter(|packet| judgement.fate(packet).is_some()) {
+        if run.accepts(packet)? != Answer::Good {
+            return Ok(false);
+        }
+    }
+    Ok(run.accepts_end()? == Answer::Good)
 }
 
 /// The first packet that stays, when it has to take over settings that only the packets lost in front of it had.

@@ -397,6 +397,28 @@ fn settings_of_hevc_are_found_by_decoding() {
 }
 
 #[test]
+fn broken_settings_do_not_come_back() {
+    const NAME: &str = "avi/audio_pcm.avi";
+    const SETTINGS: [u8; 4] = [0, 0, 1, 0x67];
+    const PICTURES_OF_FIRST_GROUP: u64 = 10;
+    let original = read(NAME);
+    let start = original
+        .windows(SETTINGS.len())
+        .position(|bytes| bytes == SETTINGS)
+        .unwrap();
+    for bit in 0..8 {
+        let mut data = original.clone();
+        // the profile, and the picture behind it, so that only the settings are left of its packet
+        data[start + SETTINGS.len()] ^= 1 << bit;
+        data[start + 1000] ^= 0x55;
+        let result = fixed(&data);
+        assert_eq!(result.frames_lost, PICTURES_OF_FIRST_GROUP, "bit {bit}");
+        assert!(result.verified, "bit {bit}");
+        assert_faithful(NAME, &original, &result);
+    }
+}
+
+#[test]
 fn whole_pictures_need_no_index() {
     const LEAST: u64 = 3;
     for name in [
