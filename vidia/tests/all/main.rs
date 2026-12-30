@@ -14,6 +14,7 @@ mod encrypted;
 mod index_times;
 mod late_start;
 mod losses;
+mod lost_description;
 mod lost_index;
 mod mp4_of_gstreamer;
 mod mux_sound;

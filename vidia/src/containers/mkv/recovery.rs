@@ -67,7 +67,7 @@ impl<'a> MkvDemuxer<'a> {
 
     /// Opens a file with another beginning than its own.
     pub(crate) fn with_mended(data: &'a [u8], head: &'a MendedHead, limits: Limits, cancel: &Cancel) -> Result<Self> {
-        Self::with_head(data, &head.bytes, limits, cancel)
+        Self::with_head(data, &head.bytes, head.first_block, limits, cancel)
     }
 
     /// Finds the description of the tracks anywhere in the file, for files whose beginning is damaged.
@@ -85,7 +85,7 @@ impl<'a> MkvDemuxer<'a> {
             start: info.unwrap_or(tracks),
             end: None,
         };
-        let demuxer = Self::with_segment(data, &[], segment, limits, cancel).ok()?;
+        let demuxer = Self::with_segment(data, &[], None, segment, limits, cancel).ok()?;
         (!demuxer.tracks.is_empty()).then_some(demuxer)
     }
 }

@@ -68,7 +68,7 @@ pub(super) fn salvage<'a>(
         .iter()
         .filter(|track| track.video().is_some_and(|video| !is_unknown(video.codec)))
     {
-        let (packets, doubts) = read_track(&mut demuxer, data, track, options)?;
+        let (packets, doubts) = read_track(&mut demuxer, data, track, method == Method::DescriptionRebuilt, options)?;
         judged.push((
             track.id,
             judge::judge(
@@ -223,17 +223,19 @@ const fn is_unknown(codec: VideoCodec) -> bool {
     matches!(codec, VideoCodec::Other(_) | VideoCodec::Encrypted(_))
 }
 
-/// All readable packets of a track, whose data stays in the file, and those that are not to be trusted.
+/// All readable packets of a track, whose data stays in the file, and those that are not to be trusted. `is_start_lost` tells
+/// of damage in front of the first packet that the demuxer does not know about.
 fn read_track<'a>(
     demuxer: &mut BoxedRewrite<'a>,
     data: &[u8],
     track: &Track,
+    is_start_lost: bool,
     options: &RepairOptions,
 ) -> Result<(Vec<Packet<'a>>, Doubts)> {
     demuxer.rewind();
     let mut packets = Vec::new();
     let mut doubts = Doubts::default();
-    let mut behind_errors = Vec::new();
+    let mut behind_errors = if is_start_lost { vec![0] } else { Vec::new() };
     loop {
         options.control.check()?;
         match demuxer.next_packet() {

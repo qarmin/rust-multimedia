@@ -96,7 +96,6 @@ pub(super) mod id {
         pub(in super::super::super) const TITLE: u32 = 0x7BA9;
         pub(in super::super::super) const MUXING_APP: u32 = 0x4D80;
         pub(in super::super::super) const WRITING_APP: u32 = 0x5741;
-        pub(in super::super::super) const TRACK_UID: u32 = 0x73C5;
         pub(in super::super::super) const NAME: u32 = 0x536E;
         pub(in super::super::super) const LANGUAGE: u32 = 0x22_B59C;
         pub(in super::super::super) const FLAG_LACING: u32 = 0x9C;
@@ -119,6 +118,7 @@ pub(super) mod id {
     /// Those that reading a file has no use for.
     #[cfg(feature = "rewrite")]
     mod of_writers {
+        pub(in super::super::super) const TRACK_UID: u32 = 0x73C5;
         pub(in super::super::super) const CODEC_NAME: u32 = 0x25_8688;
         pub(in super::super::super) const SEEK_PRE_ROLL: u32 = 0x56BB;
         pub(in super::super::super) const BLOCK_ADDITION_MAPPING: u32 = 0x41E4;

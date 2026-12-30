@@ -22,12 +22,12 @@ const TOPICS: [(Topic, FourCc); 6] = [
 impl AviDemuxer<'_> {
     /// The languages of AVI are numbers that hardly any program writes.
     pub(super) fn label_of(&self, track: u32) -> Label {
-        let mut streams = self.header.children(self.data).filter(|chunk| chunk.list == Some(STRL));
+        let mut streams = self.header.children(self.head).filter(|chunk| chunk.list == Some(STRL));
         let name = streams
             .nth(track as usize)
-            .and_then(|stream| stream.child(self.data, STRN));
+            .and_then(|stream| stream.child(self.head, STRN));
         Label {
-            name: name.map_or_else(String::new, |name| guessed_text(name.payload(self.data))),
+            name: name.map_or_else(String::new, |name| guessed_text(name.payload(self.head))),
             ..Label::default()
         }
     }

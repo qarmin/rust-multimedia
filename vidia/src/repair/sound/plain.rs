@@ -14,27 +14,43 @@ use crate::{
 };
 
 /// The usual ones first.
-const RATES: [u32; 9] = [48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 11_025, 8000, 96_000];
-const LAYOUTS: [Layout; 4] = [
-    Layout::new(2, false),
-    Layout::new(2, true),
-    Layout::new(3, false),
-    Layout::new(3, true),
+const RATES: [u32; 10] = [
+    48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 11_025, 8000, 96_000, 12_000,
 ];
+const LAYOUTS: [Layout; 4] = [
+    Layout::new(2, Coding::LittleEndian),
+    Layout::new(2, Coding::BigEndian),
+    Layout::new(3, Coding::LittleEndian),
+    Layout::new(3, Coding::BigEndian),
+];
+const OF_ONE_BYTE: [Coding; 3] = [Coding::Unsigned, Coding::MuLaw, Coding::ALaw];
 /// Gaps that are looked at to find the layout, and bytes of each.
 const TRIALS: usize = 200;
 const TRIAL_BYTES: usize = 1 << 14;
 const LEAST_GAPS: usize = 4;
 /// Largest mean step between samples as a part of their mean size. Random numbers have 1.33.
 const SMOOTH: f64 = 0.7;
+/// For samples of one byte, which are recognized by how many of them are silent as well.
+const SMOOTH_BYTES: f64 = 0.8;
 const NOISE: f64 = 1.2;
 /// The next best layout has to be so much worse.
 const CLEARLY: f64 = 1.3;
 
+/// What the bytes of a sample stand for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coding {
+    Unsigned,
+    /// The laws of ITU-T G.711.
+    MuLaw,
+    ALaw,
+    LittleEndian,
+    BigEndian,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Layout {
     bytes: usize,
-    is_big_endian: bool,
+    coding: Coding,
 }
 
 /// Sums over the samples of a piece of sound.
@@ -49,20 +65,57 @@ struct Steps {
 }
 
 impl Layout {
-    const fn new(bytes: usize, is_big_endian: bool) -> Self {
-        Self { bytes, is_big_endian }
+    const fn new(bytes: usize, coding: Coding) -> Self {
+        Self { bytes, coding }
+    }
+
+    const fn entry(self) -> SoundEntry {
+        match self.coding {
+            Coding::MuLaw => SoundEntry::Law { is_a: false },
+            Coding::ALaw => SoundEntry::Law { is_a: true },
+            coding => SoundEntry::Pcm {
+                bytes: self.bytes as u16,
+                is_big_endian: matches!(coding, Coding::BigEndian),
+            },
+        }
+    }
+
+    /// For one byte, how much more common the eighth of the values around silence is than the one farthest from it.
+    fn quietness(self, parts: &[&[u8]]) -> f64 {
+        const CODES: usize = 256;
+        const EIGHTH: usize = CODES / 8;
+        let mut counts = [0_u32; CODES];
+        for &byte in parts.iter().flat_map(|part| part.iter()) {
+            if let Some(count) = counts.get_mut(usize::from(byte)) {
+                *count += 1;
+            }
+        }
+        let mut codes: Vec<_> = (0..=u8::MAX).zip(counts).collect();
+        codes.sort_by(|a, b| f64::total_cmp(&self.value(&[a.0]).abs(), &self.value(&[b.0]).abs()));
+        let sum = |codes: &[(u8, u32)]| codes.iter().map(|&(_, count)| f64::from(count)).sum::<f64>();
+        let quiet = codes.first_chunk::<EIGHTH>().map_or(0.0, |codes| sum(codes));
+        let loud = codes.last_chunk::<EIGHTH>().map_or(0.0, |codes| sum(codes));
+        (quiet - loud) / sum(&codes).max(1.0)
     }
 
     fn value(self, sample: &[u8]) -> f64 {
+        const ZERO: u8 = 0x80;
+        let first = sample.first().copied().unwrap_or(ZERO);
         let mut wide = [0; 4];
-        let place = if self.is_big_endian { 0 } else { wide.len() - self.bytes };
+        let place = if self.coding == Coding::BigEndian {
+            0
+        } else {
+            wide.len() - self.bytes
+        };
         if let Some(part) = wide.get_mut(place..place + self.bytes) {
             part.copy_from_slice(sample);
         }
-        let value = if self.is_big_endian {
-            i32::from_be_bytes(wide)
-        } else {
-            i32::from_le_bytes(wide)
+        let value = match self.coding {
+            Coding::Unsigned => i32::from(first) - i32::from(ZERO),
+            Coding::MuLaw => of_mu_law(first),
+            Coding::ALaw => of_a_law(first),
+            Coding::LittleEndian => i32::from_le_bytes(wide),
+            Coding::BigEndian => i32::from_be_bytes(wide),
         };
         f64::from(value)
     }
@@ -72,8 +125,12 @@ impl Layout {
         let (mut last, mut before) = (0.0, 0.0);
         let mut steps = Steps::default();
         for (index, value) in samples.enumerate() {
-            steps.size += f64::abs(value);
             let step = f64::abs(value - last);
+            // data that is filled up with one byte is no quiet sound
+            if self.bytes == 1 && step == 0.0 {
+                continue;
+            }
+            steps.size += f64::abs(value);
             *(if index % 2 == 0 {
                 &mut steps.odd
             } else {
@@ -85,6 +142,26 @@ impl Layout {
         }
         steps
     }
+}
+
+fn of_mu_law(code: u8) -> i32 {
+    const BIAS: i32 = 0x84;
+    let code = !code;
+    let size = (((i32::from(code & 0xF) << 3) + BIAS) << (code >> 4 & 7)) - BIAS;
+    if code & 0x80 == 0 { size } else { -size }
+}
+
+fn of_a_law(code: u8) -> i32 {
+    const INVERTED: u8 = 0x55;
+    const HALF_STEP: i32 = 8;
+    const LEADING_ONE: i32 = 0x100;
+    let code = code ^ INVERTED;
+    let size = (i32::from(code & 0xF) << 4) + HALF_STEP;
+    let size = match code >> 4 & 7 {
+        0 => size,
+        exponent => (size + LEADING_ONE) << (exponent - 1),
+    };
+    if code & 0x80 == 0 { -size } else { size }
 }
 
 impl Steps {
@@ -139,7 +216,9 @@ pub(super) fn find(data: &[u8], gaps: &[Gap], pictures: usize, known: Option<f64
         time += i64::from(duration);
         pieces.push((index, start.unsigned_abs(), time.unsigned_abs()));
     }
-    let timing = choose(&RATES, &Clock::new(pieces.into_iter(), gaps, pictures), known, None);
+    let of_seconds = known.is_none().then(|| rate_of_seconds(&samples)).flatten();
+    let rates = of_seconds.map_or_else(|| RATES.to_vec(), |rate| vec![rate]);
+    let timing = choose(&rates, &Clock::new(pieces.into_iter(), gaps, pictures), known, None);
     let rate = timing.rate;
     let sound = BareSound {
         kind: TrackKind::Audio {
@@ -147,16 +226,23 @@ pub(super) fn find(data: &[u8], gaps: &[Gap], pictures: usize, known: Option<f64
             sample_rate: rate,
             channels,
         },
-        entry: SoundEntry::Pcm {
-            bytes: layout.bytes as u16,
-            is_big_endian: layout.is_big_endian,
-        },
+        entry: layout.entry(),
         rate,
         channels,
         samples,
         delay: 0,
     };
     Some((sound, timing)).filter(|(sound, _)| sound.samples.len() >= LEAST_GAPS)
+}
+
+/// The rate when every piece holds a second, as cameras write them.
+fn rate_of_seconds(samples: &[SoundSample]) -> Option<u32> {
+    /// Some cameras write 11024 samples and call it a second.
+    const INEXACT: u32 = 20;
+    let mut lengths: Vec<_> = samples.iter().map(|sample| sample.duration).collect();
+    lengths.sort_unstable();
+    let usual = *lengths.get(lengths.len() / 2)?;
+    RATES.into_iter().find(|rate| rate.abs_diff(usual) <= INEXACT)
 }
 
 /// Format of the samples and number of channels.
@@ -174,14 +260,33 @@ fn layout(data: &[u8], gaps: &[Gap]) -> Option<(Layout, u16)> {
     });
     let mut steps: Vec<_> = steps.into_iter().filter(|(_, steps)| steps.size > 0.0).collect();
     steps.sort_by(|a, b| a.1.roughness().total_cmp(&b.1.roughness()));
-    let &[(layout, best), (_, second), ..] = steps.as_slice() else {
+    let &[(mut layout, mut best), (_, second), ..] = steps.as_slice() else {
         return None;
     };
-    let is_clear = best.roughness() < SMOOTH && best.roughness() * CLEARLY < second.roughness();
+    let is_clear = best.roughness() * CLEARLY < second.roughness();
+    if !is_clear {
+        (layout, best) = of_one_byte(&parts)?;
+    }
     let channels = if best.is_stereo() { 2 } else { 1 };
     let block = layout.bytes * usize::from(channels);
     let whole = parts.iter().filter(|part| part.len() % block == 0).count();
-    (is_clear && whole * 10 >= parts.len() * 9).then_some((layout, channels))
+    let smooth = if layout.bytes == 1 { SMOOTH_BYTES } else { SMOOTH };
+    (best.roughness() < smooth && whole * 10 >= parts.len() * 9).then_some((layout, channels))
+}
+
+/// Samples of one byte are as smooth in pairs, whatever the order of the two bytes is.
+fn of_one_byte(parts: &[&[u8]]) -> Option<(Layout, Steps)> {
+    const LEAST: f64 = 0.4;
+    const AHEAD: f64 = 0.1;
+    let mut layouts = OF_ONE_BYTE.map(|coding| {
+        let layout = Layout::new(1, coding);
+        (layout, layout.quietness(parts))
+    });
+    layouts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let [(layout, best), (_, second), _] = layouts;
+    let steps = parts.iter().map(|part| part.get(..TRIAL_BYTES).unwrap_or(part));
+    let steps = steps.map(|part| layout.steps(part)).fold(Steps::default(), Steps::add);
+    (best > LEAST && best > second + AHEAD).then_some((layout, steps))
 }
 
 /// Bytes of a track with the numbers of the pictures, which cameras write behind the sound.
@@ -267,6 +372,39 @@ mod tests {
             assert_eq!((timing.frame_time.seconds(1), timing.times), (0.04, None));
             assert_eq!(sound.samples[0].range.start, 8);
             assert_eq!(sound.samples.iter().map(|sample| sample.duration).sum::<u32>(), 19_200);
+        }
+    }
+
+    #[test]
+    fn samples_of_one_byte_are_told_apart() {
+        const RATE: usize = 8000;
+        let sample = |time: usize| (time as f64 / 9.0).sin() * (time as f64 / 700.0).sin().powi(4) * 0.05;
+        let nearest = |layout: Layout, value: f64| {
+            let away = |code: &u8| (layout.value(&[*code]) - value).abs();
+            (0..=u8::MAX).min_by(|a, b| away(a).total_cmp(&away(b))).unwrap()
+        };
+        for (coding, loudest) in [
+            (Coding::Unsigned, 127.0),
+            (Coding::MuLaw, 32_124.0),
+            (Coding::ALaw, 32_256.0),
+        ] {
+            let layout = Layout::new(1, coding);
+            let data: Vec<_> = (0..RATE * 4)
+                .map(|time| nearest(layout, sample(time) * loudest))
+                .collect();
+            let gaps = data.chunks(RATE / 5).enumerate();
+            let gaps: Vec<_> = gaps
+                .map(|(index, part)| Gap {
+                    range: index * (RATE / 5)..index * (RATE / 5) + part.len(),
+                    pictures: index * 5,
+                })
+                .collect();
+            let (sound, _) = find(&data, &gaps, 100, Some(25.0)).unwrap();
+            assert_eq!(
+                (sound.entry, sound.rate, sound.channels),
+                (layout.entry(), 8000, 1),
+                "{coding:?}"
+            );
         }
     }
 

@@ -39,7 +39,14 @@ fn decode_slices(address: u64) -> ([Plane; 3], Result<(), Fault>) {
         ..Modes::default()
     };
     let tables = Tables::new();
-    decode(&tables, &header(modes), Dialect::Itu, None, BitReader::new(&data), true)
+    decode(
+        &tables,
+        &header(modes),
+        Dialect::Itu,
+        None,
+        &mut BitReader::new(&data),
+        true,
+    )
 }
 
 #[test]
@@ -63,7 +70,14 @@ fn prediction_without_coefficients_is_grey() {
     };
     let data = pack(&fields);
     let tables = Tables::new();
-    let (planes, result) = decode(&tables, &header(modes), Dialect::Itu, None, BitReader::new(&data), true);
+    let (planes, result) = decode(
+        &tables,
+        &header(modes),
+        Dialect::Itu,
+        None,
+        &mut BitReader::new(&data),
+        true,
+    );
     assert_eq!(result, Ok(()));
     assert!(
         planes
@@ -96,7 +110,14 @@ fn still_macroblocks_overlap_without_a_change() {
     };
     let data = pack(&fields);
     let tables = Tables::new();
-    let (planes, result) = decode(&tables, &header, Dialect::Itu, Some(&past), BitReader::new(&data), true);
+    let (planes, result) = decode(
+        &tables,
+        &header,
+        Dialect::Itu,
+        Some(&past),
+        &mut BitReader::new(&data),
+        true,
+    );
     assert_eq!(result, Ok(()));
     for (new, old) in planes.iter().zip(&past) {
         assert!(new.samples == old.samples);

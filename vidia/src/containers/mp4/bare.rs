@@ -12,6 +12,11 @@ use super::{
     sample_entry::FIELDS,
     writer::fields_of,
 };
+#[cfg(feature = "h263")]
+use super::{
+    h263::settings_of_h263,
+    stream::{MPEG4_VIDEO, write_stream},
+};
 use crate::{
     containers::{
         Demuxer,
@@ -47,6 +52,10 @@ pub(crate) enum SampleEntry {
     Dnxhd,
     #[cfg(feature = "dnxhd")]
     Dnxhr,
+    #[cfg(feature = "h263")]
+    Mpeg4,
+    #[cfg(feature = "h263")]
+    H263,
 }
 
 impl SampleEntry {
@@ -66,12 +75,16 @@ impl SampleEntry {
             Self::Dnxhd => *b"AVdn",
             #[cfg(feature = "dnxhd")]
             Self::Dnxhr => *b"AVdh",
+            #[cfg(feature = "h263")]
+            Self::Mpeg4 => *b"mp4v",
+            #[cfg(feature = "h263")]
+            Self::H263 => *b"s263",
         }
     }
 
     /// The box with the settings of the codec, for those that do not repeat them in every picture.
     #[cfg_attr(
-        not(any(feature = "dnxhd", feature = "mjpeg", feature = "prores")),
+        not(any(feature = "dnxhd", feature = "mjpeg", feature = "prores", feature = "h263")),
         expect(clippy::unnecessary_wraps, reason = "the other codecs have none")
     )]
     const fn record(self) -> Option<FourCc> {
@@ -84,6 +97,9 @@ impl SampleEntry {
             Self::Prores422 | Self::Prores4444 | Self::Jpeg => None,
             #[cfg(feature = "dnxhd")]
             Self::Dnxhd | Self::Dnxhr => None,
+            // written by themselves
+            #[cfg(feature = "h263")]
+            Self::Mpeg4 | Self::H263 => None,
         }
     }
 }
@@ -297,6 +313,14 @@ impl<'a> BareDemuxer<'a> {
             out.extend(u16::MAX.to_be_bytes());
             if let Some(record) = self.entry.record() {
                 write_box(out, record, |out| out.extend_from_slice(&self.config));
+            }
+            #[cfg(feature = "h263")]
+            match self.entry {
+                SampleEntry::Mpeg4 => write_stream(out, MPEG4_VIDEO, &self.config),
+                SampleEntry::H263 => write_box(out, *b"d263", |out| {
+                    out.extend(settings_of_h263((width.into(), height.into())));
+                }),
+                _ => {}
             }
             if let Some(scanning) = self.video.scanning {
                 write_box(out, FIELDS, |out| out.extend(fields_of(scanning)));

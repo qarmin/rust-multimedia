@@ -114,11 +114,41 @@ impl Stream {
     }
 }
 
-/// The candidate with which most pictures decode.
+/// Settings of a stream, taken from anywhere in a file or found by trying them out.
+pub(super) struct Settings {
+    pub(super) codec: VideoCodec,
+    pub(super) config: Vec<u8>,
+    pub(super) size: (u32, u32),
+    pub(super) are_guessed: bool,
+}
+
+/// The settings with which the pictures of `stream` decode, that are nothing but one behind another.
+pub(super) fn settings(file: &[u8], stream: &[u8], options: &RepairOptions) -> Result<Option<Settings>> {
+    let boxes = sets::in_boxes(file, options.control.flag());
+    let source = best_source(boxes, stream, options)?;
+    Ok(source.and_then(|source| {
+        Some(Settings {
+            codec: source.sets.codec,
+            config: source.sets.config()?,
+            size: source.sets.picture_size()?,
+            are_guessed: source.is_guessed,
+        })
+    }))
+}
+
 fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
+    best_source(sets::in_boxes(data, options.control.flag()), data, options)
+}
+
+/// The candidate with which most pictures decode.
+fn best_source(
+    described: impl Iterator<Item = ParameterSets>,
+    data: &[u8],
+    options: &RepairOptions,
+) -> Result<Option<Source>> {
     let trial = data.get(..TRIAL_BYTES).unwrap_or(data);
     let mut known: Vec<ParameterSets> = Vec::new();
-    for sets in sets::in_boxes(data, options.control.flag()).chain(sets::in_stream(trial, options.control.flag())) {
+    for sets in described.chain(sets::in_stream(trial, options.control.flag())) {
         if known.len() < MAX_CANDIDATES && !known.contains(&sets) {
             known.push(sets);
         }

@@ -10,7 +10,12 @@ mod aac_tables;
     all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
 ))]
 pub(crate) mod ac3;
-#[cfg(any(feature = "mpegts", feature = "mpegps", feature = "convert"))]
+#[cfg(any(
+    feature = "mpegts",
+    feature = "mpegps",
+    feature = "convert",
+    all(feature = "repair", feature = "sound", feature = "mp4")
+))]
 pub(crate) mod dts;
 #[cfg(all(feature = "check", feature = "sound"))]
 mod frames;
@@ -31,7 +36,8 @@ mod mpeg;
         feature = "hevc",
         feature = "dnxhd",
         feature = "mjpeg",
-        feature = "prores"
+        feature = "prores",
+        feature = "h263"
     )
 ))]
 pub(crate) mod search;

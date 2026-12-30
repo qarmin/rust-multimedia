@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use super::{Reference, RepairOptions};
+use super::{Reference, RepairOptions, is_mp4};
 use crate::{
     containers::mp4::bare::{BareDemuxer, BareSample, SampleEntry},
     error::Result,
@@ -246,13 +246,6 @@ fn dnxhd(data: &[u8], options: &RepairOptions) -> Vec<Picture> {
         };
         Some((frame.size, shape, None))
     })
-}
-
-/// Many other files hold photographs.
-fn is_mp4(data: &[u8]) -> bool {
-    const HEAD: usize = 4096;
-    let head = data.get(..HEAD).unwrap_or(data);
-    head.windows(4).any(|name| matches!(name, b"ftyp" | b"mdat"))
 }
 
 fn motion_jpeg(data: &[u8], options: &RepairOptions) -> Vec<Picture> {

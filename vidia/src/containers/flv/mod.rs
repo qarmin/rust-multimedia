@@ -87,7 +87,7 @@ impl<'a> FlvDemuxer<'a> {
         Self::with_first_tag(data, first_tag, limits, cancel)
     }
 
-    /// Searches for tags in a file that does not begin with its header. Without the settings of its video another search does better.
+    /// Searches for tags in a file that does not begin with its header.
     #[cfg(feature = "repair")]
     pub(crate) fn recover(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Option<Self> {
         /// That many in a row are no accident.
@@ -102,13 +102,32 @@ impl<'a> FlvDemuxer<'a> {
                 .is_some()
         };
         let first_tag = first_place(0..data.len(), cancel, is_row)?;
-        let demuxer = Self::with_first_tag(data, first_tag, limits, cancel).ok()?;
-        let is_undescribed = |track: &crate::media::Track| {
-            use crate::media::VideoCodec;
-            let codec = track.video().map(|video| video.codec);
-            matches!(codec, Some(VideoCodec::H264 | VideoCodec::Hevc)) && track.codec_config.is_empty()
+        Self::with_first_tag(data, first_tag, limits, cancel).ok()
+    }
+
+    /// The settings of a codec are missing without which nobody can read the track.
+    #[cfg(feature = "repair")]
+    pub(crate) fn is_undescribed(track: &crate::media::Track) -> bool {
+        use crate::media::{AudioCodec, TrackKind, VideoCodec};
+        let needs_settings = match &track.kind {
+            TrackKind::Video(video) => matches!(video.codec, VideoCodec::H264 | VideoCodec::Hevc),
+            TrackKind::Audio { codec, .. } => *codec == AudioCodec::Aac,
+            TrackKind::Other => false,
         };
-        (!demuxer.info.tracks.iter().any(is_undescribed)).then_some(demuxer)
+        needs_settings && track.codec_config.is_empty()
+    }
+
+    #[cfg(all(
+        feature = "repair",
+        feature = "mp4",
+        feature = "sound",
+        any(feature = "h264", feature = "hevc")
+    ))]
+    pub(crate) fn describe(&mut self, description: super::undescribed::Description) {
+        if let Some(track) = self.info.tracks.iter_mut().find(|track| track.id == description.track) {
+            track.kind = description.kind;
+            track.codec_config = description.config;
+        }
     }
 
     fn with_first_tag(data: &'a [u8], first_tag: usize, limits: Limits, cancel: &Cancel) -> Result<Self> {

@@ -24,10 +24,14 @@ pub(crate) enum SoundEntry {
     Amr {
         is_wide: bool,
     },
-    /// Signed numbers without compression.
+    /// Numbers without compression, those of one byte without a sign.
     Pcm {
         bytes: u16,
         is_big_endian: bool,
+    },
+    /// The laws of ITU-T G.711.
+    Law {
+        is_a: bool,
     },
 }
 
@@ -81,8 +85,10 @@ impl BareSound {
     }
 
     pub(super) fn packing(&self) -> Option<SoundPacking> {
-        let SoundEntry::Pcm { bytes, .. } = self.entry else {
-            return None;
+        let bytes = match self.entry {
+            SoundEntry::Pcm { bytes, .. } => bytes,
+            SoundEntry::Law { .. } => 1,
+            _ => return None,
         };
         Some(SoundPacking {
             samples_per_packet: 1,
@@ -145,6 +151,7 @@ impl BareSound {
 
     fn write_entry(&self, out: &mut Vec<u8>) {
         const BITS: u16 = 16;
+        const BYTE: u16 = 8;
         const LOWEST_MPEG1_RATE: u32 = 32_000;
         let (name, bits) = match self.entry {
             SoundEntry::Aac(_) | SoundEntry::Mpeg => (*b"mp4a", BITS),
@@ -152,6 +159,9 @@ impl BareSound {
             SoundEntry::Eac3(_) => (*b"ec-3", BITS),
             SoundEntry::Amr { is_wide: false } => (*b"samr", BITS),
             SoundEntry::Amr { is_wide: true } => (*b"sawb", BITS),
+            SoundEntry::Law { is_a: true } => (*b"alaw", BITS),
+            SoundEntry::Law { is_a: false } => (*b"ulaw", BITS),
+            SoundEntry::Pcm { bytes: 1, .. } => (*b"raw ", BYTE),
             SoundEntry::Pcm { bytes: 3, .. } => (*b"in24", BITS),
             SoundEntry::Pcm {
                 is_big_endian: true, ..
@@ -161,7 +171,7 @@ impl BareSound {
         write_box(out, name, |out| {
             // reserved, then the number of the data reference
             out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
-            let version = u8::from(matches!(self.entry, SoundEntry::Pcm { .. }));
+            let version = u8::from(matches!(self.entry, SoundEntry::Pcm { .. } | SoundEntry::Law { .. }));
             out.extend_from_slice(&[0, version, 0, 0, 0, 0, 0, 0]);
             out.extend(self.channels.to_be_bytes());
             out.extend(bits.to_be_bytes());
@@ -180,6 +190,7 @@ impl BareSound {
                     // no maker, all modes in use, one frame in each sample
                     out.extend_from_slice(&[0, 0, 0, 0, 0, 0x81, 0xFF, 0, 1]);
                 }),
+                SoundEntry::Law { .. } => self.write_layout(out, 1, true),
                 &SoundEntry::Pcm { bytes, is_big_endian } => self.write_layout(out, u32::from(bytes), is_big_endian),
             }
         });

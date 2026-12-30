@@ -51,6 +51,9 @@ struct Rank {
 pub(crate) struct MendedHead {
     #[cfg_attr(not(feature = "repair"), expect(dead_code, reason = "only a repair reads it"))]
     pub(super) bytes: Vec<u8>,
+    /// Where the first cluster begins in the file and its time, when the file does not tell it.
+    #[cfg(feature = "repair")]
+    pub(super) first_block: Option<(usize, i64)>,
     /// What was wrong, and where.
     pub(super) damage: Vec<(&'static str, usize)>,
 }
@@ -105,7 +108,12 @@ pub(super) fn mend(data: &[u8], cancel: &Cancel) -> Option<MendedHead> {
         forget_size(bytes.get_mut(segment.offset + size_of::<u32>()..segment.start)?);
         damage.push(("size of the Matroska segment", segment.offset));
     }
-    Some(MendedHead { bytes, damage })
+    Some(MendedHead {
+        bytes,
+        #[cfg(feature = "repair")]
+        first_block: None,
+        damage,
+    })
 }
 
 /// What looks like the beginning of a cluster.

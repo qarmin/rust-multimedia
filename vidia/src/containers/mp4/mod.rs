@@ -11,7 +11,8 @@ mod assembly;
         feature = "hevc",
         feature = "dnxhd",
         feature = "mjpeg",
-        feature = "prores"
+        feature = "prores",
+        feature = "h263"
     )
 ))]
 pub(crate) mod bare;
@@ -23,6 +24,8 @@ mod edits;
 mod fragments;
 #[cfg(feature = "repair")]
 mod gaps;
+#[cfg(any(feature = "convert", all(feature = "repair", feature = "h263")))]
+pub(super) mod h263;
 #[cfg(feature = "convert")]
 mod keyed;
 #[cfg(feature = "repair")]

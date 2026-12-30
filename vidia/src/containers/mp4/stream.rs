@@ -4,6 +4,7 @@ use super::assembly::write_full_box;
 
 // `objectTypeIndication`, ISO/IEC 14496-1 section 7.2.6.6
 pub(super) const AAC: u8 = 0x40;
+pub(super) const MPEG4_VIDEO: u8 = 0x20;
 pub(super) const MPEG1: u8 = 0x6B;
 pub(super) const MPEG2: u8 = 0x69;
 
@@ -26,10 +27,12 @@ pub(super) fn write_stream(out: &mut Vec<u8>, object_type: u8, config: &[u8]) {
     const SYNC: u8 = 6;
     const PREDEFINED_FOR_MP4: u8 = 2;
     /// With the reserved bit behind it.
+    const PICTURES: u8 = 4 << 2 | 1;
     const SOUND: u8 = 5 << 2 | 1;
     /// The buffer and the two bit rates.
     const UNKNOWN: [u8; 11] = [0; 11];
-    let mut decoder = vec![object_type, SOUND];
+    let kind = if object_type == MPEG4_VIDEO { PICTURES } else { SOUND };
+    let mut decoder = vec![object_type, kind];
     decoder.extend(UNKNOWN);
     if !config.is_empty() {
         write_descriptor(&mut decoder, SETTINGS, config);

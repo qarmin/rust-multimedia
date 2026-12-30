@@ -1,0 +1,162 @@
+//! Matroska and Flash files that lost the description of their tracks. Their packets still have times, and what they are is
+//! learned from their content.
+
+mod audio;
+#[cfg(all(feature = "avi", feature = "mpeg4"))]
+mod avi;
+mod video;
+
+use super::{Method, RepairOptions, Repaired, SEARCH_SHARE, salvage};
+#[cfg(feature = "flv")]
+use crate::containers::FlvDemuxer;
+#[cfg(feature = "mkv")]
+use crate::containers::MkvDemuxer;
+#[cfg(feature = "flv")]
+use crate::containers::{
+    Demuxer,
+    undescribed::{MOST_BYTES, MOST_PACKETS},
+};
+use crate::{
+    containers::undescribed::{Description, Remains},
+    error::Result,
+    media::{Packet, Track, TrackKind},
+};
+
+/// Fewer packets of a track say too little about it.
+const LEAST_PACKETS: usize = 5;
+
+struct Described {
+    tracks: Vec<Description>,
+    are_guessed: bool,
+    /// No track was left out.
+    is_complete: bool,
+}
+
+/// `None` when nothing tells what the pictures are.
+pub(super) fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+    #[cfg(feature = "mkv")]
+    if let Some(result) = matroska(data, options)? {
+        return Ok(Some(result));
+    }
+    #[cfg(all(feature = "avi", feature = "mpeg4"))]
+    if let Some(result) = avi::repair(data, options)? {
+        return Ok(Some(result));
+    }
+    #[cfg(feature = "flv")]
+    if let Some(result) = flash(data, options)? {
+        return Ok(Some(result));
+    }
+    Ok(None)
+}
+
+#[cfg(feature = "mkv")]
+fn matroska<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+    let cancel = options.control.flag();
+    let Some(found) = MkvDemuxer::undescribed(data, options.limits, cancel) else {
+        return Ok(None);
+    };
+    let Some(described) = describe(data, &found.remains, options)? else {
+        return Ok(None);
+    };
+    let Some(head) = found.describe(&described.tracks) else {
+        return Ok(None);
+    };
+    drop(found);
+    let mut demuxer = MkvDemuxer::with_mended(data, &head, options.limits, cancel)?;
+    demuxer.leave_out_others();
+    let options = options.for_part(SEARCH_SHARE);
+    let result = salvage::salvage(Box::new(demuxer), data, Method::DescriptionRebuilt, None, &options)?;
+    Ok(result.map(|result| Repaired {
+        output: result.output.with_input(data),
+        method: result.method,
+        has_guessed_settings: described.are_guessed,
+        sound_lost: result.sound_lost.filter(|_| described.is_complete),
+        ..result
+    }))
+}
+
+#[cfg(feature = "flv")]
+fn flash<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+    let Some(mut demuxer) = FlvDemuxer::recover(data, options.limits, options.control.flag()) else {
+        return Ok(None);
+    };
+    let mut tracks = demuxer.info().tracks.clone();
+    tracks.retain(FlvDemuxer::is_undescribed);
+    let mut packets: Vec<Packet<'_>> = Vec::new();
+    let mut bytes = 0;
+    while packets.len() < MOST_PACKETS && bytes < MOST_BYTES {
+        options.control.check()?;
+        match demuxer.next_packet() {
+            Ok(Some(packet)) => {
+                bytes += packet.data.len();
+                packets.push(packet);
+            }
+            Ok(None) => break,
+            Err(_) => {}
+        }
+    }
+    let Some(described) = describe(data, &Remains { tracks, packets }, options)? else {
+        return Ok(None);
+    };
+    for description in described.tracks {
+        demuxer.describe(description);
+    }
+    let options = options.for_part(SEARCH_SHARE);
+    let result = salvage::salvage(Box::new(demuxer), data, Method::DescriptionRebuilt, None, &options)?;
+    Ok(result.map(|result| Repaired {
+        has_guessed_settings: described.are_guessed,
+        sound_lost: result.sound_lost.filter(|_| described.is_complete),
+        ..result
+    }))
+}
+
+/// `None` when no track is understood that a file could be made of.
+fn describe(data: &[u8], remains: &Remains<'_>, options: &RepairOptions) -> Result<Option<Described>> {
+    let mut described = Described {
+        tracks: Vec::new(),
+        are_guessed: false,
+        is_complete: true,
+    };
+    for track in &remains.tracks {
+        options.control.check()?;
+        let packets = remains.packets.iter().filter(|packet| packet.track == track.id);
+        let packets: Vec<_> = packets.collect();
+        if packets.len() < LEAST_PACKETS {
+            described.is_complete = false;
+            continue;
+        }
+        let may_be = |is_video: bool| match track.kind {
+            TrackKind::Video(_) => is_video,
+            TrackKind::Audio { .. } => !is_video,
+            TrackKind::Other => true,
+        };
+        if may_be(false)
+            && let Some(sound) = audio::describe(track, &packets, options)
+        {
+            described.tracks.push(sound);
+        } else if may_be(true)
+            && let Some((video, is_guessed)) = video::describe(data, track, &packets, options)?
+        {
+            described.tracks.push(video);
+            described.are_guessed |= is_guessed;
+        } else {
+            described.is_complete = false;
+        }
+    }
+    let is_useful = |description: &Description| description.kind != TrackKind::Other;
+    Ok(described.tracks.iter().any(is_useful).then_some(described))
+}
+
+/// Seconds between a packet and the next one, `None` when no time tells it. Pictures count by when they are shown.
+fn step(track: &Track, packets: &[&Packet<'_>]) -> Option<f64> {
+    const LONGEST_WINDOW: usize = 64;
+    let mut times: Vec<i64> = packets.iter().filter_map(|packet| packet.pts).collect();
+    times.sort_unstable();
+    let window = LONGEST_WINDOW.min(times.len().checked_sub(1)?);
+    // most windows have no lost packets in them
+    let ends = times.iter().skip(window);
+    let mut lengths: Vec<i64> = times.iter().zip(ends).map(|(start, end)| end - start).collect();
+    lengths.sort_unstable();
+    let usual = *lengths.get(lengths.len() / 2)?;
+    (usual > 0).then(|| track.time_base.seconds(usual) / window as f64)
+}

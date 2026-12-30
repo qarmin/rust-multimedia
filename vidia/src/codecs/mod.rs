@@ -14,7 +14,8 @@
             feature = "hevc",
             feature = "dnxhd",
             feature = "mjpeg",
-            feature = "prores"
+            feature = "prores",
+            feature = "h263"
         )
     )
 ))]

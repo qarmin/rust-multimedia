@@ -23,6 +23,13 @@ mod recovery;
 mod skeleton;
 mod start;
 mod tracks;
+#[cfg(all(
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "h264", feature = "hevc")
+))]
+mod undescribed;
 #[cfg(feature = "rewrite")]
 mod writer;
 
@@ -83,6 +90,8 @@ pub struct MkvDemuxer<'a> {
     data: &'a [u8],
     /// Stands for the bytes in front of the first cluster when those are damaged, else empty.
     head: &'a [u8],
+    /// Where the blocks begin and the time of their cluster, when `head` describes the whole file and lies nowhere in it.
+    first_block: Option<(usize, i64)>,
     limits: Limits,
     cancel: Cancel,
     info: MediaInfo,
@@ -113,7 +122,7 @@ impl<'a> MkvDemuxer<'a> {
             what,
             offset: offset as u64,
         });
-        match Self::with_head(data, &[], limits, cancel) {
+        match Self::with_head(data, &[], None, limits, cancel) {
             Ok(mut demuxer) => {
                 demuxer.errors.extend(damage);
                 Ok(demuxer)
@@ -123,7 +132,13 @@ impl<'a> MkvDemuxer<'a> {
     }
 
     /// Opens a file with other bytes in front of the first cluster than its own.
-    fn with_head(data: &'a [u8], head: &'a [u8], limits: Limits, cancel: &Cancel) -> Result<Self> {
+    fn with_head(
+        data: &'a [u8],
+        head: &'a [u8],
+        first_block: Option<(usize, i64)>,
+        limits: Limits,
+        cancel: &Cancel,
+    ) -> Result<Self> {
         let start = if head.is_empty() { data } else { head };
         let header = Element::read(start, 0)?;
         let segment = Element::read(start, header.end.unwrap_or(header.start))?;
@@ -133,13 +148,21 @@ impl<'a> MkvDemuxer<'a> {
                 offset: segment.offset as u64,
             });
         }
-        Self::with_segment(data, head, segment, limits, cancel)
+        Self::with_segment(data, head, first_block, segment, limits, cancel)
     }
 
-    fn with_segment(data: &'a [u8], head: &'a [u8], segment: Element, limits: Limits, cancel: &Cancel) -> Result<Self> {
+    fn with_segment(
+        data: &'a [u8],
+        head: &'a [u8],
+        first_block: Option<(usize, i64)>,
+        segment: Element,
+        limits: Limits,
+        cancel: &Cancel,
+    ) -> Result<Self> {
         let mut demuxer = Self {
             data,
             head,
+            first_block,
             limits,
             cancel: cancel.clone(),
             info: MediaInfo::default(),
@@ -174,6 +197,15 @@ impl<'a> MkvDemuxer<'a> {
     /// The bytes that an element at this place is read from.
     fn bytes_at(&self, offset: usize) -> &'a [u8] {
         if offset < self.head.len() { self.head } else { self.data }
+    }
+
+    /// The bytes that the element is read from at which the cursor stands.
+    fn bytes_at_cursor(&self) -> &'a [u8] {
+        if self.first_block.is_some() {
+            self.data
+        } else {
+            self.bytes_at(self.cursor.position)
+        }
     }
 
     fn read_headers(&mut self) -> Result<()> {
@@ -292,7 +324,7 @@ impl<'a> MkvDemuxer<'a> {
 
     /// One step at the top level: enters a cluster or skips something else.
     fn step_top_level(&mut self) -> Result<()> {
-        let element = match Element::read(self.bytes_at(self.cursor.position), self.cursor.position) {
+        let element = match Element::read(self.bytes_at_cursor(), self.cursor.position) {
             Ok(element) if is_top_level(element.id) || matches!(element.id, id::VOID | id::CRC32) => element,
             result => {
                 let offset = self.cursor.position;
@@ -352,7 +384,11 @@ impl<'a> MkvDemuxer<'a> {
         let (true, Some(end)) = (self.verifies_checksums, complete) else {
             return Ok(());
         };
-        let bytes = self.bytes_at(element.offset);
+        let bytes = if self.first_block.is_some() {
+            self.data
+        } else {
+            self.bytes_at(element.offset)
+        };
         let stored = Element::read(bytes, element.start)
             .ok()
             .filter(|crc| crc.id == id::CRC32);
@@ -498,7 +534,8 @@ impl<'a> Demuxer<'a> for MkvDemuxer<'a> {
             self.gap = recovery::Gap::default();
         }
         self.cursor = Cursor {
-            position: self.segment.start,
+            position: self.first_block.map_or(self.segment.start, |(place, _)| place),
+            cluster: self.first_block.map(|(_, time)| Cluster { end: None, time }),
             ..Cursor::default()
         };
     }

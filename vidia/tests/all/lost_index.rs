@@ -4,7 +4,7 @@
 use vidia::{
     Cancel, Limits, Threads, VideoReader, containers,
     media::Frame,
-    repair::{Method, Outcome, RepairOptions, Repaired, repair},
+    repair::{Method, Outcome, Reference, RepairOptions, Repaired, repair},
 };
 
 use crate::repair::{assert_faithful, read};
@@ -157,5 +157,49 @@ fn sound_comes_back_with_the_pictures() {
             matches!(repair(&output, &options()).unwrap(), Outcome::Intact),
             "{name}"
         );
+    }
+}
+
+/// Pictures that begin with a start code, and nothing tells where they end.
+#[test]
+fn old_codecs_of_phones_come_back() {
+    const WITH_SOUND: &str = "h263/phone_sound.3gp";
+    for name in [
+        WITH_SOUND,
+        "h263/four_vectors.mov",
+        "h263/groups.mov",
+        "h263/phone.3gp",
+        "h263/version_2_tools.mov",
+        "mpeg4/four_vectors.mp4",
+        "mpeg4/partitioned.mp4",
+        "mpeg4/video_packets.mp4",
+    ] {
+        let original = read(name);
+        let reference = name
+            .starts_with("mpeg4")
+            .then(|| Reference::new(&original, Limits::default()).unwrap());
+        let options = RepairOptions { reference, ..options() };
+        let data = without_index(name);
+        let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {
+            panic!("{name} is not repaired");
+        };
+        assert_eq!(result.method, Method::IndexRebuilt, "{name}");
+        assert_faithful(name, &original, &result);
+        let new = result.output.to_bytes();
+        assert_eq!(frames(&new).len(), frames(&original).len(), "{name}");
+        if name == WITH_SOUND {
+            let ((packets, length), (new_packets, new_length)) = (sound(&original), sound(&new));
+            // the one in front of the first picture lies alone among headers
+            assert!(
+                new_packets == packets[1..],
+                "{name}: {} of {}",
+                new_packets.len(),
+                packets.len()
+            );
+            assert!(
+                (new_length - length).abs() < 0.05,
+                "{name}: {new_length} instead of {length} s"
+            );
+        }
     }
 }

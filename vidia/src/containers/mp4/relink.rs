@@ -19,6 +19,9 @@ const MAX_SEARCHES: usize = 12;
 /// Samples in a row that have to fit at a new place.
 const WITNESSES: usize = 4;
 
+/// An offset behind the end of every file, with room for a sample behind it.
+const OUTSIDE: u64 = u64::MAX >> 1;
+
 /// By how much the samples from one offset of the index on are misplaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Shift {
@@ -32,7 +35,8 @@ pub(super) fn relocated(shifts: &[Shift], offset: u64) -> u64 {
         .checked_sub(1)
         .and_then(|last| shifts.get(last))
         .map_or(0, |shift| shift.distance);
-    offset.saturating_add_signed(distance)
+    // what lay in front of the file as it is now is behind its end, where nothing can be read
+    offset.checked_add_signed(distance).unwrap_or(OUTSIDE)
 }
 
 /// Whether the data at this place looks like a sample of the track.
@@ -79,30 +83,43 @@ impl Mp4Demuxer<'_> {
         let mut distance = 0;
         let mut searches = 0;
         // whatever happened to the file, the order of the samples in it is the same; the one in front may have lost bytes
-        let mut last = None;
+        let mut last: Option<(usize, u64)> = None;
+        // where samples are lost, those looked for lie further and further behind them
+        let (mut next_search, mut step) = (0, 1);
         for (place, sample) in samples.iter().enumerate() {
             if fits(sample, distance) {
-                last = Some(sample.offset.saturating_add_signed(distance));
+                last = Some((place, sample.offset.saturating_add_signed(distance)));
+                step = 1;
                 continue;
             }
             if searches == MAX_SEARCHES {
                 break;
             }
+            if place < next_search {
+                continue;
+            }
             searches += 1;
+            next_search = place + step;
+            step *= 2;
             let witnesses = samples.get(place..).unwrap_or_default();
             let witnesses = witnesses.get(..WITNESSES).unwrap_or(witnesses);
             let Some(found) = self.search(sample, first_bytes(codec), distance, |distance| {
-                let is_behind = last.is_none_or(|last| sample.offset.saturating_add_signed(distance) > last);
+                let is_behind = last.is_none_or(|(_, last)| sample.offset.saturating_add_signed(distance) > last);
                 is_behind && witnesses.len() > 1 && witnesses.iter().all(|sample| fits(sample, distance))
             }) else {
                 continue;
             };
             distance = found;
-            last = Some(sample.offset.saturating_add_signed(distance));
+            let skipped = last.map_or(0, |(place, _)| place + 1);
+            let moved = samples.get(skipped..place).unwrap_or_default();
+            let moved = moved.iter().rev().take_while(|sample| fits(sample, distance)).count();
+            last = Some((place, sample.offset.saturating_add_signed(distance)));
+            step = 1;
             // what comes before the first sample that moved belongs to the same chunk as often as not
-            let before = place.checked_sub(1).and_then(|before| samples.get(before));
+            let before = (place - moved).checked_sub(1).and_then(|before| samples.get(before));
+            let is_inside = |before: &&Sample| before.offset.checked_add_signed(distance).is_some();
             shifts.push(Shift {
-                from: before.map_or(0, |before| before.offset + before.size),
+                from: before.filter(is_inside).map_or(0, |before| before.offset + before.size),
                 distance,
             });
         }
@@ -153,5 +170,6 @@ mod tests {
         assert_eq!(relocated(&shifts, 50), 45);
         assert_eq!(relocated(&shifts, 100), 107);
         assert_eq!(relocated(&[], 3), 3);
+        assert_eq!(relocated(&shifts, 4), OUTSIDE);
     }
 }

@@ -59,7 +59,7 @@ fn write_list(out: &mut Vec<u8>, kind: FourCc, payload: &[u8]) {
     out.extend_from_slice(payload);
 }
 
-fn set(payload: &mut [u8], at: usize, value: u32) {
+pub(super) fn set(payload: &mut [u8], at: usize, value: u32) {
     if let Some(field) = payload.get_mut(at..at + 4) {
         field.copy_from_slice(&value.to_le_bytes());
     }
@@ -86,11 +86,17 @@ fn set_speed(stream: &Stream, new: &NewStream, id: FourCc, payload: &mut [u8]) {
 }
 
 impl AviDemuxer<'_> {
+    fn is_left_out(&self, track: u32) -> bool {
+        self.streams
+            .get(track as usize)
+            .is_some_and(|stream| stream.is_left_out)
+    }
+
     fn main_header(&self, frames: u32, streams: &[NewStream]) -> Vec<u8> {
         let stored = self
             .header
-            .child(self.data, AVIH)
-            .map(|main| main.payload(self.data).to_vec());
+            .child(self.head, AVIH)
+            .map(|main| main.payload(self.head).to_vec());
         let mut main = stored.filter(|main| main.len() >= MAIN_HEADER).unwrap_or_else(|| {
             const SIZE_AT: usize = 32;
             let mut main = vec![0; MAIN_HEADER];
@@ -122,12 +128,12 @@ impl AviDemuxer<'_> {
         let first_frames = indexes.map_or(frames, |indexes| indexes.first_frames);
         let mut header = Vec::new();
         write_chunk(&mut header, AVIH, &self.main_header(first_frames, streams));
-        let lists = self.header.children(self.data).filter(|chunk| chunk.list == Some(STRL));
+        let lists = self.header.children(self.head).filter(|chunk| chunk.list == Some(STRL));
         let lists = lists.zip(&self.streams).zip(streams);
         for ((list, old), new) in lists.filter(|(_, new)| new.number.is_some()) {
             let mut stream = Vec::new();
-            for child in list.children(self.data).filter(|child| child.id != INDX) {
-                let mut payload = child.payload(self.data).to_vec();
+            for child in list.children(self.head).filter(|child| child.id != INDX) {
+                let mut payload = child.payload(self.head).to_vec();
                 if child.id == STRH {
                     set(&mut payload, START_AT, new.start as u32);
                     set(&mut payload, LENGTH_AT, new.ticks as u32);
@@ -392,7 +398,9 @@ impl<'a> Rewrite<'a> for AviDemuxer<'a> {
     fn writer(&self, changes: &Changes) -> Result<BoxedWriter<'a>> {
         let mut numbers = 0..;
         let streams = (0..self.streams.len() as u32).map(|track| NewStream {
-            number: changes.keeps(track).then(|| numbers.next()).flatten(),
+            number: (changes.keeps(track) && !self.is_left_out(track))
+                .then(|| numbers.next())
+                .flatten(),
             ticks: 0,
             bytes: 0,
             start: 0,

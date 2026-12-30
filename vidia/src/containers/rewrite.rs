@@ -597,7 +597,9 @@ pub(crate) fn recover<'a>(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Op
         return Some(Box::new(demuxer));
     }
     #[cfg(feature = "flv")]
-    if let Some(demuxer) = FlvDemuxer::recover(data, limits, cancel) {
+    if let Some(demuxer) = FlvDemuxer::recover(data, limits, cancel)
+        && !demuxer.info().tracks.iter().any(FlvDemuxer::is_undescribed)
+    {
         return Some(Box::new(demuxer));
     }
     None

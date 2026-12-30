@@ -33,10 +33,20 @@ mod salvage;
         feature = "hevc",
         feature = "dnxhd",
         feature = "mjpeg",
-        feature = "prores"
+        feature = "prores",
+        feature = "h263"
     )
 ))]
 mod sound;
+#[cfg(all(feature = "mp4", feature = "h263"))]
+mod start_codes;
+#[cfg(all(
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "mkv", feature = "flv", feature = "avi"),
+    any(feature = "h264", feature = "hevc")
+))]
+mod undescribed;
 
 use std::{fmt, iter};
 
@@ -95,6 +105,9 @@ pub enum Method {
     DescriptionMended,
     /// The beginning of the file is damaged, the description of the tracks was found by searching the whole file.
     HeadersFound,
+    /// The description of the tracks is lost, but their packets still have times; what they are was learned from their content. Tracks
+    /// whose settings stand nowhere else (Vorbis, Theora, uncompressed sound) are left out.
+    DescriptionRebuilt,
     /// The index is lost; the pictures were found one by one and have a new one. So was one track of sound between them: AAC, AC-3,
     /// MPEG audio, AMR and samples without compression, others are lost. Rates of the sound and of the pictures that the streams do
     /// not tell are those that fit each other.
@@ -108,6 +121,7 @@ impl fmt::Display for Method {
             Self::Relinked => "offsets corrected",
             Self::DescriptionMended => "description corrected",
             Self::HeadersFound => "headers found",
+            Self::DescriptionRebuilt => "description rebuilt",
             Self::IndexRebuilt => "index rebuilt",
         })
     }
@@ -214,6 +228,16 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
             Err(error) => reason = error.to_string(),
         }
     }
+    #[cfg(all(
+        feature = "mp4",
+        feature = "sound",
+        any(feature = "mkv", feature = "flv", feature = "avi"),
+        any(feature = "h264", feature = "hevc")
+    ))]
+    if let Some(result) = undescribed::repair(data, options)? {
+        options.control.finish();
+        return Ok(Outcome::Repaired(Box::new(result)));
+    }
     if let Some(result) = with_new_index(data, options)? {
         options.control.finish();
         return Ok(Outcome::Repaired(Box::new(result)));
@@ -312,7 +336,8 @@ fn salvage_mended<'a: 'b, 'b>(
             feature = "hevc",
             feature = "dnxhd",
             feature = "mjpeg",
-            feature = "prores"
+            feature = "prores",
+            feature = "h263"
         )
     )),
     expect(clippy::unnecessary_wraps, reason = "there is nothing to search for")
@@ -325,7 +350,8 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
             feature = "hevc",
             feature = "dnxhd",
             feature = "mjpeg",
-            feature = "prores"
+            feature = "prores",
+            feature = "h263"
         )
     ))]
     #[cfg_attr(
@@ -344,6 +370,12 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
     {
         return Ok(Some(result));
     }
+    #[cfg(all(feature = "mp4", feature = "h263"))]
+    if let Some((demuxer, is_rate_known)) = start_codes::open(data, options)?
+        && let Some(result) = rebuilt(demuxer, is_rate_known)?
+    {
+        return Ok(Some(result));
+    }
     #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
     if let Some(found) = bare::open(data, &options.for_part(SEARCH_SHARE))?
         && let Some(result) = rebuilt(found.demuxer, found.is_rate_known)?
@@ -355,4 +387,15 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
     }
     let _ = (data, options);
     Ok(None)
+}
+
+/// Whether it looks like a piece of an MP4 file, as many other files hold photographs.
+#[cfg(all(
+    feature = "mp4",
+    any(feature = "dnxhd", feature = "mjpeg", feature = "prores", feature = "h263")
+))]
+fn is_mp4(data: &[u8]) -> bool {
+    const HEAD: usize = 4096;
+    let head = data.get(..HEAD).unwrap_or(data);
+    head.windows(4).any(|name| matches!(name, b"ftyp" | b"mdat"))
 }

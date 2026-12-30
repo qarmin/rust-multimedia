@@ -27,7 +27,8 @@ pub(crate) const fn channels(configuration: u8) -> u16 {
             feature = "hevc",
             feature = "dnxhd",
             feature = "mjpeg",
-            feature = "prores"
+            feature = "prores",
+            feature = "h263"
         )
     )
 ))]

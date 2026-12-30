@@ -87,6 +87,14 @@ mod telecine;
     feature = "mpegps",
     feature = "mxf"
 ))]
+#[cfg(all(
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "mkv", feature = "flv", feature = "avi"),
+    any(feature = "h264", feature = "hevc")
+))]
+pub(crate) mod undescribed;
 #[cfg_attr(
     not(any(
         feature = "h264",
@@ -107,6 +115,14 @@ use std::time::Duration;
 pub use asf::AsfDemuxer;
 #[cfg(feature = "avi")]
 pub use avi::AviDemuxer;
+#[cfg(all(
+    feature = "avi",
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "h264", feature = "hevc")
+))]
+pub(crate) use avi::StreamKind;
 #[cfg(feature = "dv")]
 pub use dv::DvDemuxer;
 #[cfg(any(

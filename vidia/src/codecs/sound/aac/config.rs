@@ -54,7 +54,8 @@ impl Config {
             feature = "hevc",
             feature = "dnxhd",
             feature = "mjpeg",
-            feature = "prores"
+            feature = "prores",
+            feature = "h263"
         )
     ))]
     /// The usual kind, with the index of the sampling frequency.

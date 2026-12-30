@@ -2,7 +2,7 @@
 
 #[cfg(feature = "av1")]
 use super::av1::Unit;
-use crate::media::VideoCodec;
+use crate::media::{TimeBase, VideoCodec};
 
 /// The bytes that samples of a codec may begin with, empty when their form says too little.
 pub(crate) const fn first_bytes(codec: VideoCodec) -> &'static [u8] {
@@ -25,7 +25,7 @@ pub(crate) const fn first_bytes(codec: VideoCodec) -> &'static [u8] {
 }
 
 /// Whether the data begins as a sample of the codec does, or for AV1 consists of whole units.
-pub(super) fn has_right_form(codec: VideoCodec, data: &[u8]) -> bool {
+pub(crate) fn has_right_form(codec: VideoCodec, data: &[u8]) -> bool {
     const SMALLEST_DNXHD_HEADER: u16 = 0x280;
     match codec {
         #[cfg(feature = "av1")]
@@ -45,7 +45,22 @@ pub(super) fn has_right_form(codec: VideoCodec, data: &[u8]) -> bool {
             [0, 0, high, low, 1..=3, ..] => u16::from_be_bytes([high, low]) >= SMALLEST_DNXHD_HEADER,
             _ => false,
         },
+        VideoCodec::Dv => dv_frame_time(data).is_some(),
         _ => false,
+    }
+}
+
+/// Of DV with 25 million bits a second, whose frames all have one of two sizes. `None` for anything else.
+pub(crate) fn dv_frame_time(data: &[u8]) -> Option<TimeBase> {
+    /// Block of the header, of the first sequence.
+    const START: [u8; 3] = [0x1F, 0x07, 0];
+    const OF_60_FIELDS: usize = 120_000;
+    const OF_50_FIELDS: usize = 144_000;
+    match data.len() {
+        _ if !data.starts_with(&START) => None,
+        OF_60_FIELDS => Some(TimeBase::new(1001, 30_000)),
+        OF_50_FIELDS => Some(TimeBase::new(1, 25)),
+        _ => None,
     }
 }
 

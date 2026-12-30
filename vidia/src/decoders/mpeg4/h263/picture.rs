@@ -20,7 +20,7 @@ use crate::decoders::{
         motion::{Motion, MotionNeighbours, Shape, Vector},
         vop::{
             INTER_WITH_FOUR_VECTORS, INTER_WITH_FOUR_VECTORS_AND_QUANTIZER, INTER_WITH_QUANTIZER, INTRA,
-            INTRA_WITH_QUANTIZER, STUFFING, Tables, block_place, has_surplus,
+            INTRA_WITH_QUANTIZER, STUFFING, Tables, block_place, check_rest,
         },
     },
 };
@@ -60,13 +60,13 @@ struct Decoding<'d> {
     has_samples: bool,
 }
 
-/// Decodes a picture as far as possible. The rest of a damaged one is taken from the past one.
+/// Decodes a picture as far as possible and leaves the reader there. The rest of a damaged one is taken from the past one.
 pub(super) fn decode(
     tables: &Tables,
     header: &Header,
     dialect: Dialect,
     past: Option<&[Plane; 3]>,
-    bits: BitReader<'_>,
+    bits: &mut BitReader<'_>,
     has_samples: bool,
 ) -> ([Plane; 3], Result<(), Fault>) {
     let (columns, rows) = (header.columns(), header.rows());
@@ -80,7 +80,7 @@ pub(super) fn decode(
         tables,
         header,
         past,
-        bits,
+        bits: bits.clone(),
         planes: [plane(MACROBLOCK), plane(MACROBLOCK / 2), plane(MACROBLOCK / 2)],
         motions: vec![Motion::default(); columns * rows],
         first: 0,
@@ -110,6 +110,7 @@ pub(super) fn decode(
         decoding.coded[done..].fill(None);
         deblocking::filter(&mut decoding.planes, &decoding.coded, columns, for_chroma);
     }
+    bits.skip((decoding.bits.position() - bits.position()) as u32);
     (decoding.planes, result)
 }
 
@@ -144,10 +145,7 @@ impl Decoding<'_> {
             }
             *done = index + 1;
         }
-        if has_surplus(&self.bits) {
-            return Err("data behind the last macroblock");
-        }
-        Ok(())
+        check_rest(&self.bits)
     }
 
     /// Skips stuffing and a start code if one comes next.

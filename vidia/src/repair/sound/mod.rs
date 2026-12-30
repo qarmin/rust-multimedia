@@ -18,7 +18,7 @@ use crate::{
     },
     containers::mp4::bare::{BareDemuxer, BareSound, SoundEntry, SoundSample},
     error::Result,
-    media::{AudioCodec, TrackKind},
+    media::{AudioCodec, TimeBase, TrackKind},
 };
 
 /// Data between two pictures, which belongs to other tracks.
@@ -62,6 +62,86 @@ pub(super) fn add(
         demuxer.add_sound(sound, timing.frame_time, timing.times);
     }
     Ok(())
+}
+
+/// The sound that fills the gaps, as chunks of a container.
+#[cfg(feature = "avi")]
+pub(super) fn of_chunks(
+    data: &[u8],
+    gaps: &[Gap],
+    pictures: usize,
+    known: Option<f64>,
+    options: &RepairOptions,
+) -> Result<Option<ChunkSound>> {
+    let mut stream = Vec::new();
+    let mut starts = vec![0];
+    for gap in gaps {
+        stream.extend_from_slice(data.get(gap.range.clone()).unwrap_or_default());
+        starts.push(stream.len());
+    }
+    if let Some((sound, timing)) = plain::find(data, gaps, pictures, known) {
+        return Ok(Some(ChunkSound {
+            sound,
+            frame_time: timing.frame_time,
+            starts,
+            first_frame: Vec::new(),
+        }));
+    }
+    // frames may go on in the next chunk
+    let whole = [Gap {
+        range: 0..stream.len(),
+        pictures,
+    }];
+    let search = Search {
+        data: &stream,
+        gaps: &whole,
+        pictures,
+        options,
+    };
+    let given = options.reference.as_ref().and_then(Reference::sound);
+    let Some(readable) = search.find(given)? else {
+        return Ok(None);
+    };
+    let kind = readable.kind;
+    let mut frames = search.all(readable.format(None), kind)?;
+    // back to the chunks
+    for frame in &mut frames.found {
+        let behind = starts.partition_point(|&start| start <= frame.range.start);
+        frame.gap = behind.saturating_sub(1);
+    }
+    let search = Search { gaps, ..search };
+    let own = kind.rate().or_else(|| given.map(|given| given.rate));
+    let rates = own.map_or_else(|| readable.rates(), |own| vec![own]);
+    let mut timing = timing(&frames, &rates, known, &search);
+    if own.is_some() {
+        let measured = self::timing(&frames, &rates, None, &search);
+        if timing.is_far_from(&measured) {
+            timing = measured;
+        }
+    }
+    Ok(coded(&stream, &frames, timing.rate, given).map(|sound| ChunkSound {
+        sound,
+        frame_time: timing.frame_time,
+        starts,
+        first_frame: frames
+            .found
+            .first()
+            .and_then(|frame| stream.get(frame.range.clone()))
+            .unwrap_or_default()
+            .to_vec(),
+    }))
+}
+
+/// Sound that lies in the chunks of a container.
+#[cfg(feature = "avi")]
+pub(super) struct ChunkSound {
+    /// With places in the joined chunks.
+    pub(super) sound: BareSound,
+    /// Of the pictures, by the length of the sound.
+    pub(super) frame_time: TimeBase,
+    /// Where the chunks begin when they are joined, and where the last one ends.
+    pub(super) starts: Vec<usize>,
+    pub(super) first_frame: Vec<u8>,
 }
 
 /// Places in ascending order where sound lies that something else took for pictures, with the rest of the sound around it.

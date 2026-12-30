@@ -10,6 +10,13 @@ mod open_dml;
 #[cfg(feature = "repair")]
 mod recovery;
 mod stream;
+#[cfg(all(
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "h264", feature = "hevc")
+))]
+mod undescribed;
 #[cfg(feature = "rewrite")]
 mod writer;
 
@@ -18,6 +25,13 @@ use std::borrow::Cow;
 use chunk::{Chunk, FourCc, IDX1, JUNK, LIST, RIFF};
 use index::{ChunkIndex, IndexReader, is_packet, stream_of};
 use stream::{Stream, parse_stream};
+#[cfg(all(
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "h264", feature = "hevc")
+))]
+pub(crate) use undescribed::StreamKind;
 
 use super::{Demuxer, StatedLength};
 use crate::{
@@ -68,6 +82,8 @@ struct Cursor {
 #[derive(Debug, Clone)]
 pub struct AviDemuxer<'a> {
     data: &'a [u8],
+    /// What `header` lies in: the data, or a new description of files that lost theirs.
+    head: &'a [u8],
     limits: Limits,
     cancel: Cancel,
     info: MediaInfo,
@@ -123,6 +139,7 @@ impl<'a> AviDemuxer<'a> {
     fn empty(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Self {
         Self {
             data,
+            head: data,
             limits,
             cancel: cancel.clone(),
             info: MediaInfo::default(),
@@ -178,7 +195,7 @@ impl<'a> AviDemuxer<'a> {
     }
 
     fn read_header(&mut self, header: &Chunk) -> Result<()> {
-        for list in header.children(self.data).filter(|chunk| chunk.list == Some(STRL)) {
+        for list in header.children(self.head).filter(|chunk| chunk.list == Some(STRL)) {
             if self.streams.len() >= MAX_STREAMS {
                 return Err(Error::LimitExceeded {
                     what: "number of streams",
@@ -186,7 +203,7 @@ impl<'a> AviDemuxer<'a> {
                 });
             }
             let number = self.streams.len() as u32;
-            let stream = parse_stream(self.data, &list, number)?;
+            let stream = parse_stream(self.head, &list, number)?;
             self.streams.push(stream);
         }
         Ok(())
@@ -388,12 +405,15 @@ impl<'a> AviDemuxer<'a> {
         }
         let size = chunk.len();
         let is_sound = matches!(stream.track.kind, TrackKind::Audio { .. });
-        let track = stream.track.id;
+        let (track, is_left_out) = (stream.track.id, stream.is_left_out);
         self.cursor.last_chunk = Some((offset, size));
         let Some(time) = self.count(number, size) else {
             return Ok(None);
         };
         if self.selected.is_some_and(|selected| selected != number) {
+            return Ok(None);
+        }
+        if is_left_out {
             return Ok(None);
         }
         if size as u64 > self.limits.max_packet_bytes {

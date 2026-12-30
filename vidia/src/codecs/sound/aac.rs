@@ -114,7 +114,8 @@ impl Shape {
             feature = "hevc",
             feature = "dnxhd",
             feature = "mjpeg",
-            feature = "prores"
+            feature = "prores",
+            feature = "h263"
         )
     ))]
     /// `channelConfiguration` with these elements, table 1.19.

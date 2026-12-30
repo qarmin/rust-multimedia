@@ -269,3 +269,20 @@ fn reaches_into_hole(data: &[u8], packet: Range<usize>, is_hole: fn(u8) -> bool,
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padding_behind_a_packet_is_no_hole() {
+        const ZEROS: Range<usize> = 80..700;
+        const PACKET: Range<usize> = 0..100;
+        let data: Vec<u8> = (0..800)
+            .map(|at| if ZEROS.contains(&at) { 0 } else { at as u8 | 1 })
+            .collect();
+        assert!(reaches_into_hole(&data, PACKET, |_| true, false));
+        assert!(!reaches_into_hole(&data, PACKET, |_| true, true));
+        assert!(reaches_into_hole(&data, 0..ZEROS.end, |_| true, true));
+    }
+}

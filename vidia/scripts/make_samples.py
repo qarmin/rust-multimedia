@@ -283,6 +283,7 @@ def h263(*options: str, codec: str = "h263") -> list[str]:
 
 H263 = [
     Sample("h263/phone.3gp", pattern(), h263()),
+    Sample("h263/phone_sound.3gp", with_tone(pattern(frames=25)), h263()),
     Sample("h263/groups.mov", pattern("352x288", frames=9), h263("-ps", "200", "-q:v", "12")),
     Sample("h263/four_vectors.mov", pattern(), h263("-flags", "+mv4")),
     Sample("h263/sub_qcif.mov", pattern("128x96"), h263("-q:v", "20")),

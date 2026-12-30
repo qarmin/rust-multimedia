@@ -195,6 +195,15 @@ pub(super) struct Timing {
     pub(super) times: Option<Vec<i64>>,
 }
 
+#[cfg(feature = "avi")]
+impl Timing {
+    /// Whether what the video says about its rate contradicts the length of the sound.
+    pub(super) fn is_far_from(&self, measured: &Self) -> bool {
+        const FAR: f64 = 0.1;
+        distance(self.frame_time.seconds(1), measured.frame_time.seconds(1)) > FAR
+    }
+}
+
 /// A rate of the sound and what it means for the pictures.
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
