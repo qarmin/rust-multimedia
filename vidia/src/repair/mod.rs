@@ -35,6 +35,7 @@ use crate::{
     control::{Control, Stage, Unit},
     error::Result,
     limits::Limits,
+    media::TrackKind,
     threads::Threads,
 };
 
@@ -182,11 +183,13 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
         } else {
             SEARCH_SHARE
         };
+        let mut kinds = demuxer.info().tracks.iter().map(|track| &track.kind);
+        let is_understood = kinds.any(|kind| !matches!(kind, TrackKind::Other));
         let result = salvage::salvage(demuxer, data, method, report, &options.for_part(share));
         options.control.check()?;
         match result {
             // the packets of a track whose damaged description hides that nothing in it can be decoded
-            Ok(Some(result)) if is_misdescribed && result.frames_kept == 0 => {
+            Ok(Some(result)) if is_misdescribed && !is_understood && result.frames_kept == 0 => {
                 "no picture could be decoded".clone_into(&mut reason);
             }
             Ok(Some(result)) => {
@@ -214,7 +217,7 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
 enum Mended<'a> {
     /// There is nothing to correct.
     Nothing,
-    /// Nothing in it can be decoded.
+    /// Nothing in it can be read or decoded.
     Useless,
     Repaired(Box<Repaired<'a>>),
 }
@@ -245,7 +248,7 @@ fn with_mended_movie<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Mend
         return Ok(Mended::Nothing);
     };
     let Ok(demuxer) = Mp4Demuxer::with_mended(data, &movie, options.limits, cancel) else {
-        return Ok(Mended::Nothing);
+        return Ok(Mended::Useless);
     };
     salvage_mended(Box::new(demuxer), data, options)
 }
@@ -260,7 +263,7 @@ fn with_mended_head<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Mende
         return Ok(Mended::Nothing);
     };
     let Ok(demuxer) = MkvDemuxer::with_mended(data, &head, options.limits, cancel) else {
-        return Ok(Mended::Nothing);
+        return Ok(Mended::Useless);
     };
     salvage_mended(Box::new(demuxer), data, options)
 }

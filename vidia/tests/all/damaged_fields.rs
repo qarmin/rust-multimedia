@@ -5,7 +5,7 @@ use vidia::{
     Cancel, Limits, VideoReader,
     check::{CheckOptions, Verdict, check},
     media::Frame,
-    repair::{Outcome, RepairOptions, repair},
+    repair::{Outcome, Reference, RepairOptions, repair},
 };
 
 use super::repair::{fixed, read};
@@ -104,10 +104,14 @@ fn of_matroska_without_checksums() {
 #[test]
 fn gaps_are_no_wrong_times() {
     let data = read("hevc/lossless.mp4");
+    let options = RepairOptions {
+        reference: Some(Reference::new(&data, Limits::default()).unwrap()),
+        ..RepairOptions::default()
+    };
     let block = data.len() / 10;
     for start in (block..data.len() - 2 * block).step_by(block) {
         let without = [&data[..start], &data[start + block..]].concat();
-        let Outcome::Repaired(result) = repair(&without, &RepairOptions::default()).unwrap() else {
+        let Outcome::Repaired(result) = repair(&without, &options).unwrap() else {
             continue;
         };
         let report = check(&result.output.to_bytes(), &CheckOptions::default()).unwrap();
