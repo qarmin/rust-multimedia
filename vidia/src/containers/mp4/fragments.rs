@@ -1,6 +1,7 @@
 //! Movie fragments (`moof`): runs of samples that follow or replace the tables of the movie box.
 
 mod mend;
+mod order;
 mod walk;
 
 use std::sync::Arc;
@@ -93,11 +94,7 @@ pub(super) struct Sequence {
 
 impl Sequence {
     fn update(&mut self, moof: &Mp4Box<'_>) {
-        let number = moof.child(kind::MFHD).and_then(|mfhd| {
-            let mut reader = ByteReader::new(mfhd.payload, mfhd.payload_offset, "mfhd box");
-            reader.skip(size_of::<u32>()).ok()?;
-            reader.u32_be().ok()
-        });
+        let number = order::number(moof);
         if let (Some(last), Some(number)) = (self.last, number)
             && number > last.saturating_add(1)
         {
@@ -126,7 +123,7 @@ pub(super) fn find<'a>(data: &'a [u8], from: usize, cancel: &Cancel) -> Vec<Mp4B
 }
 
 /// Adds the fragments that the boxes do not lead to: those behind `end`, where the boxes stop to make sense, and then also those in the last
-/// box, which may have a wrong size. Returns whether there were any.
+/// box, which may have a wrong size. Those of another recording that lies in the file are left out. Returns whether there were any.
 pub(super) fn add_hidden<'a>(
     data: &'a [u8],
     last_payload: usize,
@@ -145,10 +142,14 @@ pub(super) fn add_hidden<'a>(
     let hidden: Vec<_> = hidden
         .filter(|found| fragments.iter().all(|known| known.offset != found.offset))
         .collect();
-    let is_broken = !hidden.is_empty();
+    if hidden.is_empty() {
+        return false;
+    }
+    let known = fragments.len();
     fragments.extend(hidden);
     fragments.sort_by_key(|found| found.offset);
-    is_broken
+    order::remove_foreign(fragments, known);
+    true
 }
 
 /// The first fragment when the end of a `moov` that got longer, as `mp4mux` of `GStreamer` makes it for AC-3, was written over its
