@@ -40,7 +40,7 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | asf/open_gops.asf | 73% | 43% | 13% | 63% | 23% | 37% | 100% | 90% (1 wrong) |
 | h264/avc3_in_band.mp4 | 86% | 43% | 7% | 57% | 36% | 57% | 100% | 29% |
 | h264/baseline_cavlc.mp4 | 71% | 50% | 7% | 50% | 64% | 79% | 100% | 29% |
-| h264/cropped.mp4 | 79% | 43% | 7% | 43% | 14% | 29% | 100% | - |
+| h264/cropped.mp4 | 79% | 43% | 7% | 43% | 14% | 29% | 100% | 86% |
 | h264/gray.mp4 | 79% | 43% | - | 43% | 14% | 29% | 100% | 43% |
 | h264/high10.mp4 | 71% | 36% | 7% | 36% | 14% | 29% | 100% | 7% |
 | h264/high422.mp4 | 71% | 36% | 7% | 36% | 14% | 29% | 100% | 57% |
@@ -83,7 +83,7 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | hevc/weighted_fade.mp4 | 100% | 79% | 36% | 79% | 50% | 64% | 100% | 50% |
 | hevc/yuv422.mp4 | 100% | 50% | 12% | 50% | 12% | 25% | 100% | 50% |
 | hevc/yuv422_10.mp4 | 100% | 50% | 12% | 50% | 12% | 25% | 100% | 25% |
-| hevc/yuv444.mp4 | 100% | 50% | 12% | 50% | 12% | 38% | 100% | intact |
+| hevc/yuv444.mp4 | 100% | 50% | 12% | 50% | 12% | 38% | 100% | 100% |
 | vp8/alt_ref.webm | 73% | 40% | 3% | 40% (1 wrong) | 17% | 27% | 100% | 23% |
 | vp8/bilinear.webm | 58% | 25% | - | 25% (1 wrong) | - | 8% | 100% | - |
 | vp8/good.webm | 83% | 42% | - | 58% (1 wrong) | 38% (1 wrong) | 58% | 100% | 46% |
@@ -129,7 +129,7 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | mpeg4/partitioned.mp4 | - | - | - | 57% | 36% | 50% | 100% | 43% |
 | mpeg4/quarter_samples.mkv | 71% | 43% | 7% | 43% | 57% (2 wrong) | 29% | 100% | 57% |
 | mpeg4/simple.avi | 71% | 43% | - | 86% | 50% | 64% | 100% | 64% |
-| mpeg4/smallest.mp4 | - | - | - | - | intact | - | 100% | - |
+| mpeg4/smallest.mp4 | - | - | - | - | 100% | - | 100% | 100% |
 | mpeg4/video_packets.mp4 | - | - | - | 50% | 64% | 36% | 100% | 43% |
 | mpeg4/weighted.mov | - | - | - | 50% | 71% | 79% | 100% | 29% (4 wrong) |
 | mpeg4/xvid_b.mkv | 75% | 42% | 8% | 42% | 50% (1 wrong) | 33% | 100% | 67% |
@@ -152,7 +152,7 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | mpeg2/bidirectional.mp4 | - | - | - | 75% | 55% | 60% | 100% | intact |
 | mpeg2/closed_groups.avi | 75% | 40% | 10% | 70% | 85% | 65% | 100% | 60% (2 wrong) |
 | mpeg2/interlaced.mkv | 79% | 50% | 14% | 50% | 64% | 36% | 100% | 86% (1 wrong) |
-| mpeg2/leading.mkv | 64% | 27% | - | 27% | - | 9% | 100% | 9% (2 wrong) |
+| mpeg2/leading.mkv | 64% | 27% | - | 45% (2 wrong) | 18% | 27% | 100% | 9% (2 wrong) |
 | mpeg2/odd_size.mkv | 71% | 43% | 14% | 43% | 64% | 36% | 100% | 86% |
 | mpeg2/other_codes.mkv | 79% | 50% | 14% | 50% | 93% | 79% | 100% | 64% |
 | mpeg2/simple.mkv | 79% | 50% | 14% | 50% | 71% | 79% | 100% | 93% |
@@ -167,4 +167,4 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | mpegps/h264.vob | 71% | 29% | - | 29% | 7% | 14% | 100% | 86% |
 | mpegps/mpeg1.mpg | 71% | 50% | 14% | 50% | 64% | 86% | 100% | 64% (4 wrong) |
 | mpegps/mpeg2.vob | 76% | 44% | 12% | 92% | 64% (7 wrong) | 76% (4 wrong) | 100% | 64% |
-| **mean** | 64% | 35% | 8% | 50% | 40% | 45% | 98% | 44% |
+| **mean** | 64% | 35% | 8% | 50% | 41% | 45% | 98% | 46% |

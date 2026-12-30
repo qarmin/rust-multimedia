@@ -74,6 +74,8 @@ struct Cursor {
     frames: VecDeque<FrameAt>,
     /// What the checksum of the current cluster says is wrong in it.
     correction: Option<Correction>,
+    /// More than one byte of the cluster is wrong or missing, as its checksum or its size tells.
+    is_badly_damaged: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +101,8 @@ pub struct MkvDemuxer<'a> {
     last_group: Option<Element>,
     #[cfg(feature = "rewrite")]
     last_time: i64,
+    #[cfg(feature = "repair")]
+    gap: recovery::Gap,
 }
 
 impl<'a> MkvDemuxer<'a> {
@@ -151,6 +155,8 @@ impl<'a> MkvDemuxer<'a> {
             last_group: None,
             #[cfg(feature = "rewrite")]
             last_time: 0,
+            #[cfg(feature = "repair")]
+            gap: recovery::Gap::default(),
         };
         if segment.end.is_some_and(|end| end > data.len()) {
             demuxer.errors.push(Error::Truncated {
@@ -266,6 +272,10 @@ impl<'a> MkvDemuxer<'a> {
 
     /// Goes on with the next cluster after damage.
     fn resynchronize(&mut self, from: usize) {
+        #[cfg(feature = "repair")]
+        {
+            self.gap.is_open = true;
+        }
         self.cursor.cluster = None;
         self.cursor.position = self.next_cluster(from).unwrap_or(self.data.len());
     }
@@ -333,6 +343,7 @@ impl<'a> MkvDemuxer<'a> {
             return Err(error);
         }
         self.cursor.correction = None;
+        self.cursor.is_badly_damaged = self.truncated(&element).is_some();
         self.verify_checksum(&element)
     }
 
@@ -355,6 +366,7 @@ impl<'a> MkvDemuxer<'a> {
         if element.id == id::CLUSTER {
             let start = end - covered.len();
             self.cursor.correction = expected.and_then(|expected| Correction::find(covered, start, expected));
+            self.cursor.is_badly_damaged = self.cursor.correction.is_none();
         }
         Err(Error::Malformed {
             what: "Matroska element: its checksum does not match",
@@ -465,6 +477,8 @@ impl<'a> Demuxer<'a> for MkvDemuxer<'a> {
                     (self.last_group, self.last_time) = (frame.group, frame.pts);
                 }
                 if let Some(packet) = self.packet(frame)? {
+                    #[cfg(feature = "repair")]
+                    self.notice_gap(frame.track, &packet);
                     return Ok(Some(packet));
                 }
             } else if self.cursor.position >= end {
@@ -479,6 +493,10 @@ impl<'a> Demuxer<'a> for MkvDemuxer<'a> {
 
     fn rewind(&mut self) {
         self.selected = None;
+        #[cfg(feature = "repair")]
+        {
+            self.gap = recovery::Gap::default();
+        }
         self.cursor = Cursor {
             position: self.segment.start,
             ..Cursor::default()

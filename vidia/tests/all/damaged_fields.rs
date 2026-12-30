@@ -5,6 +5,7 @@ use vidia::{
     Cancel, Limits, VideoReader,
     check::{CheckOptions, Verdict, check},
     media::Frame,
+    repair::{Outcome, RepairOptions, repair},
 };
 
 use super::repair::{fixed, read};
@@ -97,4 +98,19 @@ fn of_matroska_without_checksums() {
         ("track of a block", block + 3),
     ];
     costs_nothing(&data, 30, &fields);
+}
+
+/// The few pictures that are left of a short file have large gaps between them.
+#[test]
+fn gaps_are_no_wrong_times() {
+    let data = read("hevc/lossless.mp4");
+    let block = data.len() / 10;
+    for start in (block..data.len() - 2 * block).step_by(block) {
+        let without = [&data[..start], &data[start + block..]].concat();
+        let Outcome::Repaired(result) = repair(&without, &RepairOptions::default()).unwrap() else {
+            continue;
+        };
+        let report = check(&result.output.to_bytes(), &CheckOptions::default()).unwrap();
+        assert_eq!(report.verdict, Verdict::Intact, "{start} {:?}", report.problems);
+    }
 }

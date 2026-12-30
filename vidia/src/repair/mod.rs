@@ -160,15 +160,11 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
         let reason = "files of this container are only read; trimming into MP4 or Matroska keeps what is left of it";
         return Ok(Outcome::Unrecoverable(reason.to_owned()));
     }
-    #[cfg(feature = "mp4")]
-    if let Some(result) = with_mended_movie(data, options)? {
+    let mended = with_mended_description(data, options)?;
+    let is_misdescribed = matches!(mended, Mended::Useless);
+    if let Mended::Repaired(result) = mended {
         options.control.finish();
-        return Ok(Outcome::Repaired(Box::new(result)));
-    }
-    #[cfg(feature = "mkv")]
-    if let Some(result) = with_mended_head(data, options)? {
-        options.control.finish();
-        return Ok(Outcome::Repaired(Box::new(result)));
+        return Ok(Outcome::Repaired(result));
     }
     let attempts = opened.map(|demuxer| (Method::Rewritten, demuxer)).into_iter();
     let search = || {
@@ -189,6 +185,10 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
         let result = salvage::salvage(demuxer, data, method, report, &options.for_part(share));
         options.control.check()?;
         match result {
+            // the packets of a track whose damaged description hides that nothing in it can be decoded
+            Ok(Some(result)) if is_misdescribed && result.frames_kept == 0 => {
+                "no picture could be decoded".clone_into(&mut reason);
+            }
             Ok(Some(result)) => {
                 options.control.finish();
                 return Ok(Outcome::Repaired(Box::new(result)));
@@ -206,32 +206,61 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
     Ok(Outcome::Unrecoverable(reason))
 }
 
+/// What a file with corrected descriptions of its tracks gives.
+#[cfg_attr(
+    not(any(feature = "mkv", feature = "mp4")),
+    expect(dead_code, reason = "only their descriptions are corrected")
+)]
+enum Mended<'a> {
+    /// There is nothing to correct.
+    Nothing,
+    /// Nothing in it can be decoded.
+    Useless,
+    Repaired(Box<Repaired<'a>>),
+}
+
+#[cfg_attr(
+    not(any(feature = "mkv", feature = "mp4")),
+    expect(unused_variables, clippy::unnecessary_wraps, reason = "there is nothing to correct")
+)]
+fn with_mended_description<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Mended<'a>> {
+    #[cfg(feature = "mp4")]
+    if let mended @ (Mended::Useless | Mended::Repaired(_)) = with_mended_movie(data, options)? {
+        return Ok(mended);
+    }
+    #[cfg(feature = "mkv")]
+    if let mended @ (Mended::Useless | Mended::Repaired(_)) = with_mended_head(data, options)? {
+        return Ok(mended);
+    }
+    Ok(Mended::Nothing)
+}
+
 /// Repairs an MP4 file whose movie box has fields that can be corrected.
 #[cfg(feature = "mp4")]
-fn with_mended_movie<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+fn with_mended_movie<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Mended<'a>> {
     use crate::containers::Mp4Demuxer;
 
     let cancel = options.control.flag();
     let Some(movie) = Mp4Demuxer::mend_movie(data, cancel) else {
-        return Ok(None);
+        return Ok(Mended::Nothing);
     };
     let Ok(demuxer) = Mp4Demuxer::with_mended(data, &movie, options.limits, cancel) else {
-        return Ok(None);
+        return Ok(Mended::Nothing);
     };
     salvage_mended(Box::new(demuxer), data, options)
 }
 
 /// Repairs a Matroska file with fields in front of the first cluster that can be corrected.
 #[cfg(feature = "mkv")]
-fn with_mended_head<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+fn with_mended_head<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Mended<'a>> {
     use crate::containers::MkvDemuxer;
 
     let cancel = options.control.flag();
     let Some(head) = MkvDemuxer::mend_head(data, cancel) else {
-        return Ok(None);
+        return Ok(Mended::Nothing);
     };
     let Ok(demuxer) = MkvDemuxer::with_mended(data, &head, options.limits, cancel) else {
-        return Ok(None);
+        return Ok(Mended::Nothing);
     };
     salvage_mended(Box::new(demuxer), data, options)
 }
@@ -242,17 +271,19 @@ fn salvage_mended<'a: 'b, 'b>(
     demuxer: rewrite::BoxedRewrite<'b>,
     data: &'a [u8],
     options: &RepairOptions,
-) -> Result<Option<Repaired<'a>>> {
+) -> Result<Mended<'a>> {
     let options = options.for_part(REWRITE_SHARE);
     let method = Method::DescriptionMended;
     let result = salvage::salvage(demuxer, data, method, None, &options);
     options.control.check()?;
-    let Ok(Some(result)) = result else { return Ok(None) };
-    Ok(Some(Repaired {
+    let Ok(Some(result)) = result else {
+        return Ok(Mended::Useless);
+    };
+    Ok(Mended::Repaired(Box::new(Repaired {
         output: result.output.with_input(data),
         method: result.method,
         ..result
-    }))
+    })))
 }
 
 /// Finds pictures that no index leads to.

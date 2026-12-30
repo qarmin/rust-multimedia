@@ -297,6 +297,11 @@ impl<'a> Rewrite<'a> for MkvDemuxer<'a> {
         }))
     }
 
+    #[cfg(feature = "repair")]
+    fn is_last_damaged(&self) -> bool {
+        self.gap.is_last_behind
+    }
+
     /// What a group says about its block.
     fn last_details(&self) -> Details {
         let Some(group) = self.last_group else {

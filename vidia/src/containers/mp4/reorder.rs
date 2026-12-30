@@ -128,6 +128,7 @@ impl Mp4Demuxer<'_> {
 fn has_doubtful_order(track: &Mp4Track<'_>) -> bool {
     /// More than ten hours; the times of all of them have to fit into memory.
     const MOST_SAMPLES: u32 = 4_000_000;
+    const MOST_LEFT_OUT: i64 = 64;
     let codec = track.info.video().map(|video| video.codec);
     let table = track.table.as_ref().filter(|table| table.sizes.count() <= MOST_SAMPLES);
     let Some((table, runs)) = table.and_then(|table| Some((table, table.composition.as_ref()?))) else {
@@ -155,11 +156,12 @@ fn has_doubtful_order(track: &Mp4Track<'_>) -> bool {
         .collect();
     let told: u64 = runs.iter().map(|(count, _)| u64::from(count)).sum();
     shown.sort_unstable();
-    // pictures left out leave a gap, and only a wrong time can be as far away as the whole track is long
+    // pictures left out leave a gap, and only a wrong time can be as far away as the whole track is long, or many pictures in a short one
+    let room = decoded.max(MOST_LEFT_OUT * decoded / (samples as i64).max(1));
     let is_far = shown
         .last()
         .zip(shown.first())
-        .is_some_and(|(last, first)| last - first > 2 * decoded.max(1));
+        .is_some_and(|(last, first)| last - first > decoded + room.max(1));
     let has_twins = shown.array_windows().any(|[before, after]| before == after);
     told != samples as u64 || has_twins || is_far
 }

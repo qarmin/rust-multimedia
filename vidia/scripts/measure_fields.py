@@ -21,6 +21,7 @@ VIDIA = ROOT.parent / "target" / "release" / "vidia"
 CORPUS = ROOT / "tests" / "corpus"
 SCRATCH = ROOT / "tmp" / "fields"
 RESULT = ROOT / "docs" / "results" / "FIELDS.md"
+# ffprobe tells no places of the data in containers that cut packets into pieces
 SAMPLES = (
     "mp4/audio_moov_last.mp4",
     "hevc/main.mp4",
@@ -32,10 +33,6 @@ SAMPLES = (
     "avi/audio_mp3.avi",
     "avi/no_b_frames.avi",
     "flv/audio_aac.flv",
-    "asf/mpeg4.asf",
-    "ogg/theora.ogv",
-    "mpegts/h264_open_gop.ts",
-    "mpegps/mpeg2.vob",
 )
 MASKS = (0x01, 0x80, 0xFF)
 WORKERS = 11

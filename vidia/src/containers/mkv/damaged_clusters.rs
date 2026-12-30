@@ -67,6 +67,7 @@ impl MkvDemuxer<'_> {
         self.cursor.position = self.damaged_cluster(offset)?;
         self.cursor.cluster = Some(Cluster { end: None, time: 0 });
         self.cursor.correction = None;
+        self.cursor.is_badly_damaged = false;
         Some(Error::Malformed {
             what: "header of a Matroska cluster",
             offset: offset as u64,
@@ -163,6 +164,10 @@ impl MkvDemuxer<'_> {
 
     /// The block between two places when one byte of its name or its size is wrong.
     fn damaged_block(&self, offset: usize, end: usize) -> Option<Element> {
+        // bytes that are missing look like a wrong size as well
+        if self.cursor.is_badly_damaged {
+            return None;
+        }
         (1..=MAX_SIZE_BYTES).find_map(|width| {
             let start = offset + 1 + width;
             let size = end.checked_sub(start)? as u64;
@@ -197,10 +202,17 @@ impl MkvDemuxer<'_> {
             return false;
         };
         self.cursor.position = next;
+        let read_before = self.cursor.frames.len();
         if let Some(block) = self.damaged_block(offset, next) {
             // what is wrong is told already
             let _ = self.read_blocks(&block, cluster);
         }
+        #[cfg(feature = "repair")]
+        {
+            self.gap.is_open |= self.cursor.frames.len() == read_before;
+        }
+        #[cfg(not(feature = "repair"))]
+        let _ = read_before;
         true
     }
     /// The block that an element of a cluster was before a byte of its header was damaged, when nothing sensible follows
