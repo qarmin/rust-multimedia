@@ -33,6 +33,16 @@ pub(super) struct HeaderFields {
     pub(super) has_chroma_offsets: bool,
 }
 
+impl HeaderFields {
+    pub(super) const USUAL: Self = Self {
+        has_offsets: true,
+        has_wavefronts: false,
+        filters_across: true,
+        overrides_deblocking: false,
+        has_chroma_offsets: false,
+    };
+}
+
 /// Pictures that a slice refers to by a number, as distances to the picture itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StoredReferences {

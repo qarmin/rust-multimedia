@@ -50,6 +50,9 @@ pub(crate) struct Args {
     /// Intact file from the same camera or program, for files that lost the description of their video
     #[arg(long)]
     reference: Option<PathBuf>,
+    /// Do not search for the settings of a video that nothing describes, which can take minutes
+    #[arg(long)]
+    only_known_settings: bool,
     /// Check the new file as well
     #[arg(long)]
     verify: bool,
@@ -78,6 +81,7 @@ pub(crate) fn run(args: &Args) -> Result<ExitCode, Box<dyn Error>> {
         threads: args.threads.get(),
         keep_damaged: args.keep_damaged,
         reference: reference(args.reference.as_deref())?,
+        only_known_settings: args.only_known_settings,
         ..RepairOptions::default()
     };
     let mut out = io::stdout().lock();

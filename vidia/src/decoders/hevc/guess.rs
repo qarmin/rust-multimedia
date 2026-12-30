@@ -15,7 +15,7 @@ use choices::{
     DEEPEST, FORMATS, MAX_HEIGHT, MAX_WIDTH, Rated, USUAL_BLOCKS, WIDTH_STEP, any_sizes, block_settings, common_sizes,
     header_fields, is_of_key_picture, predictions, too_tall,
 };
-use settings::{Blocks, Prediction, Settings};
+use settings::{Blocks, HeaderFields, Prediction, Settings};
 use units::{Picture, find_pictures};
 
 use crate::decoders::{
@@ -45,11 +45,16 @@ const KEY_PICTURES: usize = 3;
 const MAX_BLOCKS: usize = 24;
 /// Each takes a millisecond at most, on one thread.
 const MAX_ATTEMPTS: usize = 100_000;
+/// With less data in a key picture too many wrong sizes seem right, and trying them all takes minutes.
+const MIN_BYTES_FOR_ANY_SIZE: usize = 4096;
 const HIGHEST_RATING: u32 = 4;
 /// The same for the whole settings, from one round with more pictures to the next.
 const MAX_CANDIDATES: usize = 96;
 /// Predicted pictures that decode in each round of the search.
-const ROUNDS: [usize; 3] = [1, 4, 16];
+const ROUNDS: [usize; 3] = [1, 4, LAST_ROUND];
+const LAST_ROUND: usize = 16;
+/// In fewer the search, which takes long, would too often be for data that only looks like pictures.
+const MIN_PICTURES: usize = 3;
 /// Headers of slices reach that far.
 const HEADER_BYTES: usize = 1024;
 
@@ -171,7 +176,7 @@ fn begins_well(settings: &Settings, key: &Picture<'_>) -> bool {
 }
 
 /// Settings for the headers of a key picture that fit, each once for the ways in which its blocks may be read.
-fn readings(key: &Picture<'_>) -> Vec<Rated<(Settings, Option<usize>)>> {
+fn readings(key: &Picture<'_>, headers: &[HeaderFields]) -> Vec<Rated<(Settings, Option<usize>)>> {
     let Some(head) = SliceHead::new(key) else {
         return Vec::new();
     };
@@ -184,18 +189,11 @@ fn readings(key: &Picture<'_>) -> Vec<Rated<(Settings, Option<usize>)>> {
     let mut found: Vec<(Settings, Option<usize>)> = Vec::new();
     let mut known = Vec::new();
     for prediction in predictions {
-        for header in header_fields() {
+        for &header in headers {
             let settings = Settings {
-                size: (MAX_WIDTH, MAX_HEIGHT),
-                is_height_known: false,
-                alignment: WIDTH_STEP,
-                chroma_format: 1,
-                depth: DEEPEST,
-                blocks: USUAL_BLOCKS,
                 header,
                 prediction,
-                reordered: 0,
-                temporal_layers: 1,
+                ..USUAL
             };
             let Some((sequence, set)) = parsed_sets(&settings) else {
                 continue;
@@ -228,6 +226,23 @@ fn readings(key: &Picture<'_>) -> Vec<Rated<(Settings, Option<usize>)>> {
     rated
 }
 
+/// Only the headers of slices are read with these, which do not depend on the rest.
+const USUAL: Settings = Settings {
+    size: (MAX_WIDTH, MAX_HEIGHT),
+    is_height_known: false,
+    alignment: WIDTH_STEP,
+    chroma_format: 1,
+    depth: DEEPEST,
+    blocks: USUAL_BLOCKS,
+    header: HeaderFields::USUAL,
+    prediction: Prediction::USUAL,
+    reordered: 0,
+    temporal_layers: 1,
+};
+
+/// How the headers of slices can be read.
+type HeaderChoice = (HeaderFields, Prediction);
+
 struct Search<'a> {
     pictures: Vec<Picture<'a>>,
     threads: usize,
@@ -235,12 +250,32 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    /// The ways in which the headers of all the first pictures make sense. Hardly any data but HEVC has one.
+    fn header_choices(&self, group: &[Picture<'_>]) -> Result<Vec<HeaderChoice>> {
+        let heads: Vec<_> = group.iter().take(LAST_ROUND + 1).filter_map(SliceHead::new).collect();
+        let predictions = predictions();
+        let headers = header_fields().into_iter();
+        let choices = headers.flat_map(|header| predictions.iter().map(move |&prediction| (header, prediction)));
+        let choices: Vec<_> = choices.collect();
+        passing(&choices, self.threads, self.cancel, |&(header, prediction)| {
+            let settings = Settings {
+                header,
+                prediction,
+                ..USUAL
+            };
+            let sets = parsed_sets(&settings);
+            sets.is_some_and(|(sequence, set)| heads.iter().rev().all(|head| head.parse(&sequence, &set).is_some()))
+        })
+    }
+
     /// Settings with which a key picture decodes to its end, all for the same size.
-    fn of_key_picture(&self, key: &Picture<'_>) -> Result<Vec<Settings>> {
-        let readings = readings(key);
+    fn of_key_picture(&self, key: &Picture<'_>, headers: &[HeaderFields]) -> Result<Vec<Settings>> {
+        let readings = readings(key, headers);
         let blocks = block_settings();
+        let bytes: usize = key.slices.iter().map(|slice| slice.len()).sum();
+        let uncommon = any_sizes().filter(|_| bytes >= MIN_BYTES_FOR_ANY_SIZE);
         let mut attempts = Vec::new();
-        for (rating, (size, alignment)) in common_sizes().into_iter().chain(any_sizes()) {
+        for (rating, (size, alignment)) in common_sizes().into_iter().chain(uncommon) {
             let found = with_blocks(
                 &readings,
                 &blocks,
@@ -270,30 +305,15 @@ impl Search<'_> {
     }
 
     /// Adds what predicted pictures tell.
-    fn with_prediction(&self, bases: &[Settings], group: &[Picture<'_>]) -> Result<Option<Settings>> {
-        let heads: Vec<_> = group.iter().filter_map(SliceHead::new).collect();
-        let Some(first) = bases.first().copied() else {
-            return Ok(None);
-        };
-        if group.len() < 2 {
-            return Ok(Some(first));
-        }
-        let predictions = predictions();
-        let headers = header_fields().into_iter();
-        let choices = headers.flat_map(|header| predictions.iter().map(move |&prediction| (header, prediction)));
-        let choices: Vec<_> = choices.collect();
-        let fitting = passing(&choices, self.threads, self.cancel, |&(header, prediction)| {
-            let settings = Settings {
-                header,
-                prediction,
-                ..first
-            };
-            let sets = parsed_sets(&settings);
-            sets.is_some_and(|(sequence, set)| heads.iter().rev().all(|head| head.parse(&sequence, &set).is_some()))
-        })?;
+    fn with_prediction(
+        &self,
+        bases: &[Settings],
+        group: &[Picture<'_>],
+        fitting: &[HeaderChoice],
+    ) -> Result<Option<Settings>> {
         let mut candidates = Vec::new();
         for base in bases.iter().take(MAX_BLOCKS) {
-            for &(header, prediction) in &fitting {
+            for &(header, prediction) in fitting {
                 for has_asymmetric in [false, true] {
                     for depth_inter in 0..=base.blocks.tree - 2 {
                         candidates.push(Settings {
@@ -320,16 +340,17 @@ impl Search<'_> {
             candidates = next;
             candidates.truncate(MAX_CANDIDATES);
         }
-        Ok(candidates.first().map(|&settings| with_order(settings, &heads)))
+        Ok(candidates.first().map(|&settings| with_order(settings, group)))
     }
 }
 
 /// Adds how pictures are reordered, and in how many layers.
-fn with_order(settings: Settings, heads: &[SliceHead]) -> Settings {
+fn with_order(settings: Settings, group: &[Picture<'_>]) -> Settings {
     /// Deeper than all but the longest groups of pictures: more only makes a player wait.
     const USUAL_REORDERING: u32 = 4;
+    let heads: Vec<_> = group.iter().filter_map(SliceHead::new).collect();
     let layers = heads.iter().map(|head| u32::from(head.header.temporal_layer) + 1).max();
-    let orders = parsed_sets(&settings).map(|(sequence, set)| orders_of(heads, &sequence, &set));
+    let orders = parsed_sets(&settings).map(|(sequence, set)| orders_of(&heads, &sequence, &set));
     let orders = orders.unwrap_or_default();
     let is_reordered = !orders.is_sorted();
     Settings {
@@ -427,12 +448,15 @@ pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<Sets
         cancel,
     };
     for group in units::groups(&search.pictures).into_iter().take(KEY_PICTURES) {
-        let Some(group) = search.pictures.get(group) else {
+        let Some(group) = search.pictures.get(group).filter(|group| group.len() >= MIN_PICTURES) else {
             continue;
         };
         let Some(key) = group.first() else { continue };
-        let bases = search.of_key_picture(key)?;
-        if let Some(settings) = search.with_prediction(&bases, group)? {
+        let fitting = search.header_choices(group)?;
+        let mut headers: Vec<_> = fitting.iter().map(|&(header, _)| header).collect();
+        headers.dedup();
+        let bases = search.of_key_picture(key, &headers)?;
+        if let Some(settings) = search.with_prediction(&bases, group, &fitting)? {
             return Ok(Some(settings.sets()));
         }
     }

@@ -104,7 +104,7 @@ fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
             best = Some((score, source));
         }
     }
-    if best.is_none() {
+    if best.is_none() && !options.only_known_settings {
         best = guessed(data, options)?.map(|source| (0, source));
     }
     Ok(best.map(|(_, source)| source))

@@ -54,6 +54,9 @@ pub struct RepairOptions {
     pub keep_damaged: bool,
     /// An intact file from the same camera or program, for files that lost the description of their video.
     pub reference: Option<Reference>,
+    /// Do not search for the settings of a video that neither the file nor a reference describes. The search takes seconds, on a
+    /// single thread minutes.
+    pub only_known_settings: bool,
 }
 
 impl RepairOptions {
