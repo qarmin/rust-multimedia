@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use memchr::{memchr, memchr3};
 
-use super::{Mp4Demuxer, Sample};
+use super::{Mp4Demuxer, Sample, lengths::Frames};
 use crate::{
     codecs::{is_access_unit, samples::first_bytes},
     containers::Demuxer,
@@ -45,6 +45,15 @@ pub(super) fn has_form(data: &[u8], track: &Track, place: &Range<u64>) -> bool {
     let range = usize::try_from(place.start).ok().zip(usize::try_from(place.end).ok());
     let data = range.and_then(|(start, end)| data.get(start..end));
     data.is_some_and(|data| is_access_unit(video.codec, &track.codec_config, data))
+}
+
+/// Tells of places whether a sample of the track lies there, `None` for codecs whose samples have no form.
+pub(super) fn form_of<'a>(data: &'a [u8], track: &'a Track) -> Option<Box<dyn FnMut(Range<u64>) -> bool + 'a>> {
+    if track.video().is_some_and(|video| !first_bytes(video.codec).is_empty()) {
+        return Some(Box::new(|place| has_form(data, track, &place)));
+    }
+    let mut frames = Frames::new(data, track)?;
+    Some(Box::new(move |place| frames.is_frame(place)))
 }
 
 impl Mp4Demuxer<'_> {

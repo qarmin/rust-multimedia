@@ -78,7 +78,7 @@ pub(crate) fn first_place(
 }
 
 /// The only byte in which two strings of the same length differ.
-#[cfg(any(feature = "mkv", feature = "avi"))]
+#[cfg(any(feature = "mkv", feature = "avi", feature = "mp4"))]
 pub(crate) fn only_difference(right: &[u8], found: &[u8]) -> Option<(usize, u8)> {
     if right.len() != found.len() {
         return None;

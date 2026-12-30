@@ -12,7 +12,8 @@ mod assembly;
         feature = "dnxhd",
         feature = "mjpeg",
         feature = "prores",
-        feature = "h263"
+        feature = "h263",
+        feature = "av1"
     )
 ))]
 pub(crate) mod bare;
@@ -53,7 +54,7 @@ use std::borrow::Cow;
 
 use boxes::{Boxes, Mp4Box, kind};
 use edits::LastShown;
-use fragments::{RunCursor, Sequence, TrackRuns};
+use fragments::{Entries, RunCursor, Sequence, TrackRuns};
 use movie::{Movie, Mp4Track, duration_of};
 #[cfg(feature = "convert")]
 pub(super) use skeleton::empty_file;
@@ -139,19 +140,24 @@ impl<'a> Mp4Demuxer<'a> {
         let mut fragments = Vec::new();
         // Junk behind the last box is common and harmless; samples that are missing are noticed when they are read.
         let mut end = 0;
+        // the size of the last box may be what is wrong
+        let mut last_payload = 0;
         let mut cut_off = None;
         for found in Boxes::new(data, 0).map_while(Result::ok) {
-            if !found.kind.iter().all(|byte| byte.is_ascii_graphic() || *byte == b' ') {
+            if !found.kind.iter().all(|byte| byte.is_ascii_graphic() || *byte == b' ')
+                && !fragments::is_fragment(&found)
+            {
                 break;
             }
             if found.overruns {
                 cut_off = Some(found.offset);
             } else {
                 end = found.payload_offset as usize + found.payload.len();
+                last_payload = found.payload_offset as usize;
             }
             match found.kind {
                 kind::MOOV if moov.is_none() => moov = Some(found),
-                kind::MOOF => fragments.push(found),
+                _ if fragments::is_fragment(&found) => fragments.push(found),
                 _ => {}
             }
         }
@@ -159,14 +165,10 @@ impl<'a> Mp4Demuxer<'a> {
             what: "file: no moov box",
             offset: 0,
         })?;
-        let hidden = moov
-            .child(kind::MVEX)
-            .map(|_| fragments::find(data, end, cancel))
-            .unwrap_or_default();
-        let is_broken = !hidden.is_empty();
-        fragments.extend(hidden);
+        let is_broken =
+            moov.child(kind::MVEX).is_some() && fragments::add_hidden(data, last_payload, end, &mut fragments, cancel);
         let mended = tree::mend(data, &moov);
-        let mut demuxer = match (Self::with_movie(data, &moov, fragments, limits, cancel), &mended) {
+        let mut demuxer = match (Self::with_movie(data, &moov, &fragments, limits, cancel), &mended) {
             (Err(Error::Cancelled), _) => return Err(Error::Cancelled),
             // the reason why nothing can be read is the damage, and not that something is not supported
             (Err(_), Some(mended)) if !mended.damage.is_empty() => {
@@ -224,7 +226,7 @@ impl<'a> Mp4Demuxer<'a> {
     fn with_movie(
         data: &'a [u8],
         moov: &Mp4Box<'a>,
-        fragments: Vec<Mp4Box<'a>>,
+        fragments: &[Mp4Box<'a>],
         limits: Limits,
         cancel: &Cancel,
     ) -> Result<Self> {
@@ -264,10 +266,20 @@ impl<'a> Mp4Demuxer<'a> {
             demuxer.errors.extend(impossible);
         }
         let mut sequence = Sequence::default();
-        for moof in fragments {
-            if let Err(error) = fragments::parse_moof(&moof, &demuxer.tracks, &mut demuxer.runs, &mut sequence) {
-                demuxer.errors.push(error);
-            }
+        let mended = fragments::mend(data, fragments, &demuxer.tracks, cancel);
+        for (index, moof) in fragments.iter().enumerate() {
+            let (tracks, runs) = (&demuxer.tracks, &mut demuxer.runs);
+            let parsed = if let Some(mended) = mended.get(&index) {
+                let damage = mended.damage.iter().map(|&what| Error::Malformed {
+                    what,
+                    offset: moof.offset,
+                });
+                demuxer.errors.extend(damage);
+                fragments::parse_moof(&mended.as_box(), tracks, runs, &mut sequence, Entries::copied)
+            } else {
+                fragments::parse_moof(moof, tracks, runs, &mut sequence, Entries::Lent)
+            };
+            demuxer.errors.extend(parsed.err());
         }
         demuxer.finish_info();
         let shown = demuxer.tracks.iter().filter_map(Mp4Track::shown_length).max();

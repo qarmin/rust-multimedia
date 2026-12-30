@@ -104,6 +104,43 @@ fn of_matroska_without_checksums() {
 }
 
 #[test]
+fn of_movie_fragments() {
+    let data = read("mp4/fragmented.mp4");
+    let second = {
+        let first = place(&data, b"moof") + 4;
+        first + place(&data[first..], b"moof") - 4
+    };
+    let inside = |name: &[u8]| second + place(&data[second..], name);
+    let (header, time, run) = (inside(b"tfhd"), inside(b"tfdt"), inside(b"trun"));
+    let sound = header + place(&data[header..], b"traf");
+    let sound_run = sound + place(&data[sound..], b"trun");
+    let fields = [
+        ("size of a fragment", second + 3),
+        ("name of a fragment", second + 4),
+        ("size of its header", second + 11),
+        ("size of a track", header - 9),
+        ("name of a track", header - 7),
+        ("size of the header of a track", header - 1),
+        ("name of the header of a track", header + 1),
+        ("form of the header of a track", header + 7),
+        ("number of a track", header + 11),
+        ("duration of a sample", header + 14),
+        ("name of a time", time + 2),
+        ("form of a time", time + 4),
+        ("time", time + 9),
+        ("name of a run", run),
+        ("form of a run", run + 6),
+        ("number of samples", run + 11),
+        ("place of a run", run + 15),
+        ("size of a picture", run + 31),
+        ("name of the sound", sound),
+        ("number of samples of sound", sound_run + 11),
+        ("size of a frame of sound", sound_run + 27),
+    ];
+    costs_nothing(&data, 25, &fields);
+}
+
+#[test]
 fn of_avi() {
     let data = read("avi/audio_mp3.avi");
     let place = |name| place(&data, name);

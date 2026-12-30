@@ -69,6 +69,8 @@ pub(crate) mod obu;
 mod ogg;
 #[cfg(feature = "rewrite")]
 pub(crate) mod output;
+#[cfg(any(feature = "avi", feature = "mp4"))]
+mod patch;
 #[cfg(feature = "vc1")]
 pub(crate) mod rcv;
 #[cfg(feature = "rewrite")]

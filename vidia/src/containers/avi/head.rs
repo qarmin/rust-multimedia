@@ -9,7 +9,14 @@ use super::{
     chunk::{Chunk, FourCc, JUNK, LIST, RIFF},
     stream::{BLOCK_AT, FORMAT_MP3, FORMAT_PCM, TYPE_AUDIO, TYPE_INTERLEAVED, TYPE_VIDEO, VPRP},
 };
-use crate::{containers::fourcc::codec_of, media::VideoCodec, search::only_difference};
+use crate::{
+    containers::{
+        fourcc::codec_of,
+        patch::{Patch, only_best},
+    },
+    media::VideoCodec,
+    search::only_difference,
+};
 
 /// Damaged bytes looked for in one file.
 const MOST_PATCHES: usize = 16;
@@ -76,13 +83,6 @@ struct Rank {
     changed_bits: u32,
 }
 
-/// One byte that would be right in place of another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Patch {
-    offset: usize,
-    value: u8,
-}
-
 /// A place where a chunk begins, or should.
 #[derive(Debug, Clone, Copy)]
 struct Place {
@@ -135,31 +135,16 @@ fn next_patch(bytes: &mut [u8]) -> Option<(&'static str, Patch)> {
             sizes(bytes, place, &mut patches);
         }
     }
-    let mut best: Option<(Rank, Patch)> = None;
-    let mut is_only_one = true;
-    for patch in patches {
-        let byte = bytes.get_mut(patch.offset)?;
-        let old = mem::replace(byte, patch.value);
+    let (rank, patch) = only_best(bytes, &patches, |bytes, changed_bits| {
         let walk = Walk::new(bytes);
-        *bytes.get_mut(patch.offset)? = old;
-        let rank = Rank {
+        Rank {
             problems: walk.problems,
             places: Reverse(walk.places.len()),
             odd: walk.odd,
-            changed_bits: (old ^ patch.value).count_ones(),
-        };
-        match &best {
-            Some((_, known)) if *known == patch => {}
-            Some((least, _)) if rank == *least => is_only_one = false,
-            Some((least, _)) if rank > *least => {}
-            _ => {
-                best = Some((rank, patch));
-                is_only_one = true;
-            }
+            changed_bits,
         }
-    }
-    let (rank, patch) = best?;
-    (is_only_one && rank.problems < before.problems).then_some((what, patch))
+    })?;
+    (rank.problems < before.problems).then_some((what, patch))
 }
 
 fn field(data: &[u8], at: usize) -> Option<FourCc> {

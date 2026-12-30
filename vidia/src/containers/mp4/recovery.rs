@@ -50,7 +50,7 @@ impl<'a> Mp4Demuxer<'a> {
             .child(kind::MVEX)
             .map(|_| fragments::find(data, 0, cancel))
             .unwrap_or_default();
-        Self::with_movie(data, &moov, fragments, limits, cancel)
+        Self::with_movie(data, &moov, &fragments, limits, cancel)
     }
 
     /// Finds a movie box anywhere in the file, for files whose first boxes are damaged or whose movie box is hidden
@@ -68,7 +68,7 @@ impl<'a> Mp4Demuxer<'a> {
                     .child(kind::MVEX)
                     .map(|_| fragments::find(data, 0, cancel))
                     .unwrap_or_default();
-                Self::with_movie(data, &found, fragments, limits, cancel).ok()
+                Self::with_movie(data, &found, &fragments, limits, cancel).ok()
             })
             .find(|demuxer| {
                 demuxer.tracks.iter().any(|track| track.table.is_some())

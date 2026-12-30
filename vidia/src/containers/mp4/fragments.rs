@@ -1,5 +1,12 @@
 //! Movie fragments (`moof`): runs of samples that follow or replace the tables of the movie box.
 
+mod mend;
+mod walk;
+
+use std::sync::Arc;
+
+pub(super) use mend::mend;
+
 use super::{
     Sample,
     boxes::{Boxes, FourCc, HEADER, Mp4Box, kind},
@@ -32,14 +39,35 @@ mod run_flag {
 
 const SAMPLE_IS_NON_SYNC: u32 = 0x1_0000;
 
+/// What a run tells of every sample.
+#[derive(Debug, Clone)]
+pub(super) enum Entries<'a> {
+    Lent(&'a [u8]),
+    /// Out of a fragment that was corrected.
+    Own(Arc<[u8]>),
+}
+
+impl Entries<'_> {
+    pub(super) fn copied(bytes: &[u8]) -> Self {
+        Self::Own(bytes.into())
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Lent(bytes) => bytes,
+            Self::Own(bytes) => bytes,
+        }
+    }
+}
+
 /// One `trun`, its samples still undecoded.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Run<'a> {
     count: u32,
     flags: u32,
     first_sample_flags: Option<u32>,
     defaults: FragmentDefaults,
-    entries: &'a [u8],
+    entries: Entries<'a>,
     offset: u64,
     dts: i64,
 }
@@ -88,14 +116,39 @@ fn moof_error(moof: &Mp4Box<'_>, what: &'static str) -> Error {
 
 /// Movie fragments anywhere behind `from`, for files whose boxes do not lead to them.
 pub(super) fn find<'a>(data: &'a [u8], from: usize, cancel: &Cancel) -> Vec<Mp4Box<'a>> {
-    let first = below_movie(data, from);
-    let others = occurrences(data, from, &kind::MOOF, cancel).filter_map(|name| {
+    let named = occurrences(data, from, &kind::MOOF, cancel).filter_map(|name| {
         let start = name.checked_sub(size_of::<FourCc>()).filter(|&start| start >= from)?;
         let found = Boxes::new(data.get(start..)?, start as u64).next()?.ok()?;
         found.child(kind::TRAF).filter(|_| !found.overruns)?;
         Some(found)
     });
-    first.into_iter().chain(others).collect()
+    named.collect()
+}
+
+/// Adds the fragments that the boxes do not lead to: those behind `end`, where the boxes stop to make sense, and then also those in the last
+/// box, which may have a wrong size. Returns whether there were any.
+pub(super) fn add_hidden<'a>(
+    data: &'a [u8],
+    last_payload: usize,
+    end: usize,
+    fragments: &mut Vec<Mp4Box<'a>>,
+    cancel: &Cancel,
+) -> bool {
+    let is_whole = data
+        .get(end..)
+        .unwrap_or_default()
+        .iter()
+        .take(HEADER)
+        .all(|&byte| byte == 0);
+    let from = if is_whole { end } else { last_payload.min(end) };
+    let hidden = below_movie(data, end).into_iter().chain(find(data, from, cancel));
+    let hidden: Vec<_> = hidden
+        .filter(|found| fragments.iter().all(|known| known.offset != found.offset))
+        .collect();
+    let is_broken = !hidden.is_empty();
+    fragments.extend(hidden);
+    fragments.sort_by_key(|found| found.offset);
+    is_broken
 }
 
 /// The first fragment when the end of a `moov` that got longer, as `mp4mux` of `GStreamer` makes it for AC-3, was written over its
@@ -122,15 +175,24 @@ fn below_movie(data: &[u8], movie_end: usize) -> Option<Mp4Box<'_>> {
     })
 }
 
+/// A box that is a fragment by what is in it, whatever its name.
+pub(super) fn is_fragment(found: &Mp4Box<'_>) -> bool {
+    found.kind == kind::MOOF
+        || found
+            .child(kind::TRAF)
+            .is_some_and(|track| track.child(kind::TFHD).is_some())
+}
+
 /// Adds the runs of one fragment to `runs`, which is parallel to `tracks`.
 ///
 /// A gap in the times alone is no error, as recordings of live streams have them, nor is one in the numbers alone, as
 /// some programs count the fragments of every track or skip numbers; both together mean that fragments were lost.
-pub(super) fn parse_moof<'a>(
-    moof: &Mp4Box<'a>,
+pub(super) fn parse_moof<'a, 'b>(
+    moof: &Mp4Box<'b>,
     tracks: &[Mp4Track<'_>],
     runs: &mut [TrackRuns<'a>],
     sequence: &mut Sequence,
+    keep: fn(&'b [u8]) -> Entries<'a>,
 ) -> Result<()> {
     sequence.update(moof);
     let mut is_after_gap = false;
@@ -191,7 +253,7 @@ pub(super) fn parse_moof<'a>(
                 {
                     without_size.get_or_insert(trun.offset);
                 }
-                base = runs.push(&trun, run_base, base, defaults)?;
+                base = runs.push(&trun, run_base, base, defaults, keep)?;
                 first = first.or_else(|| runs.runs.last()?.entry(0));
             }
         }
@@ -248,7 +310,14 @@ impl<'a> TrackRuns<'a> {
     }
 
     /// Returns the offset behind the data of the run.
-    fn push(&mut self, trun: &Mp4Box<'a>, base: u64, previous_end: u64, defaults: FragmentDefaults) -> Result<u64> {
+    fn push<'b>(
+        &mut self,
+        trun: &Mp4Box<'b>,
+        base: u64,
+        previous_end: u64,
+        defaults: FragmentDefaults,
+        keep: fn(&'b [u8]) -> Entries<'a>,
+    ) -> Result<u64> {
         let mut reader = ByteReader::new(trun.payload, trun.payload_offset, "trun box");
         let flags = reader.u32_be()?;
         let count = reader.u32_be()?;
@@ -266,11 +335,11 @@ impl<'a> TrackRuns<'a> {
             flags,
             first_sample_flags,
             defaults,
-            entries: reader.bytes(length)?,
+            entries: keep(reader.bytes(length)?),
             offset,
             dts: self.end,
         };
-        if run.entries.is_empty() && count > 0 && defaults.size == 0 {
+        if run.entries.bytes().is_empty() && count > 0 && defaults.size == 0 {
             return Err(reader.malformed());
         }
         let (bytes, ticks) = run.totals();
@@ -301,7 +370,13 @@ impl Run<'_> {
         }
         let width = entry_size(self.flags);
         let start = index as usize * width;
-        let mut fields = self.entries.get(start..start + width)?.as_chunks::<4>().0.iter();
+        let mut fields = self
+            .entries
+            .bytes()
+            .get(start..start + width)?
+            .as_chunks::<4>()
+            .0
+            .iter();
         let mut field = |flag: u32| {
             (self.flags & flag != 0)
                 .then(|| fields.next().map(|bytes| u32::from_be_bytes(*bytes)))

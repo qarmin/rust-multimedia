@@ -10,9 +10,9 @@ Written by `scripts/measure_fields.py`: every byte of a sample that is not data 
 | hevc/main.mp4 | 0x01 | 3437 | 99.67% |  | 0 | 13 |
 | hevc/main.mp4 | 0x80 | 3437 | 99.64% |  | 0 | 11 |
 | hevc/main.mp4 | 0xFF | 3437 | 99.55% |  | 0 | 15 |
-| mp4/fragmented.mp4 | 0x01 | 2405 | 98.01% | 95.94% | 0 | 145 |
-| mp4/fragmented.mp4 | 0x80 | 2405 | 98.07% | 96.09% | 1 | 133 |
-| mp4/fragmented.mp4 | 0xFF | 2405 | 98.09% | 95.86% | 0 | 136 |
+| mp4/fragmented.mp4 | 0x01 | 2405 | 99.93% | 99.72% | 0 | 2 |
+| mp4/fragmented.mp4 | 0x80 | 2405 | 99.92% | 99.79% | 1 | 0 |
+| mp4/fragmented.mp4 | 0xFF | 2405 | 99.92% | 99.72% | 0 | 2 |
 | mp4/quicktime_pcm.mov | 0x01 | 1880 | 99.86% | 96.71% | 0 | 120 |
 | mp4/quicktime_pcm.mov | 0x80 | 1880 | 99.94% | 95.70% | 1 | 99 |
 | mp4/quicktime_pcm.mov | 0xFF | 1880 | 99.88% | 95.59% | 0 | 97 |
