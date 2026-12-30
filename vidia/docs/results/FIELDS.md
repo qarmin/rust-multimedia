@@ -30,7 +30,7 @@ Written by `scripts/measure_fields.py`: every byte of a sample that is not data 
 | avi/audio_mp3.avi | 0xFF | 11612 | 99.29% | 98.91% | 4 | 115 |
 | avi/no_b_frames.avi | 0x01 | 6071 | 100.00% |  | 0 | 0 |
 | avi/no_b_frames.avi | 0x80 | 6071 | 100.00% |  | 0 | 0 |
-| avi/no_b_frames.avi | 0xFF | 6071 | 99.14% |  | 3 | 11 |
+| avi/no_b_frames.avi | 0xFF | 6071 | 100.00% |  | 0 | 0 |
 | flv/audio_aac.flv | 0x01 | 1649 | 99.99% | 100.00% | 0 | 0 |
 | flv/audio_aac.flv | 0x80 | 1649 | 100.00% | 100.00% | 0 | 0 |
 | flv/audio_aac.flv | 0xFF | 1649 | 100.00% | 100.00% | 0 | 0 |
