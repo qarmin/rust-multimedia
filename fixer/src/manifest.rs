@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::{damage, kind::Kind};
 
 pub const MANIFEST_NAME: &str = "manifest.json";
+/// The damaged copies, so that the directory of a run keeps them apart from `fixed/` and `logs/`.
+pub const DAMAGED_DIR: &str = "damaged";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -49,12 +51,13 @@ pub fn select(only: &[String]) -> Result<Vec<&'static damage::Variant>, String> 
 
 pub fn write(input: &Path, kind: Kind, directory: &Path, seed: u64, only: &[String]) -> Result<Manifest, String> {
     let variants = select(only)?;
-    fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    let copies = directory.join(DAMAGED_DIR);
+    fs::create_dir_all(&copies).map_err(|error| format!("{}: {error}", copies.display()))?;
     let original = fs::read(input).map_err(|error| format!("{}: {error}", input.display()))?;
     let mut entries = Vec::new();
     for variant in variants {
         let damaged = variant.damage.apply(&original, seed);
-        let file = copy_path(input, variant.name, directory);
+        let file = copy_path(input, variant.name, &copies);
         fs::write(&file, &damaged).map_err(|error| format!("{}: {error}", file.display()))?;
         entries.push(Entry {
             name: variant.name.to_owned(),

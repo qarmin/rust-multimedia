@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::PathBuf};
 
 use handsome_logger::LevelFilter;
-use log::info;
+use log::{info, warn};
 
 use crate::{
     kind::Kind,
@@ -69,14 +69,14 @@ fn inputs(options: &AllOptions) -> Result<Vec<Input>, String> {
         .iter()
         .filter(|sample| wanted(sample.name, sample.kind))
     {
-        println!("sample {} ({})", sample.name, sample.kind.name());
+        info!("sample {} ({})", sample.name, sample.kind.name());
         match samples::make(sample, &folder) {
             Some(path) => inputs.push(Input {
                 name: sample.name.to_owned(),
                 kind: sample.kind,
                 path,
             }),
-            None => println!("  skipped, ffmpeg cannot make it, see {LOG_NAME}"),
+            None => warn!("sample {} skipped, ffmpeg cannot make it", sample.name),
         }
     }
     Ok(inputs)
@@ -85,7 +85,7 @@ fn inputs(options: &AllOptions) -> Result<Vec<Input>, String> {
 /// True when no copy of any sample needs a look.
 pub fn run(options: &AllOptions) -> Result<bool, String> {
     fs::create_dir_all(&options.directory).map_err(|error| format!("{}: {error}", options.directory.display()))?;
-    logging::init(Some(&options.directory.join(LOG_NAME)), LevelFilter::Off);
+    logging::init(Some(&options.directory.join(LOG_NAME)), LevelFilter::Info);
     manifest::select(&options.only)?;
     let inputs = inputs(options)?;
     if inputs.is_empty() {
@@ -93,8 +93,8 @@ pub fn run(options: &AllOptions) -> Result<bool, String> {
     }
     let mut lines = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
-        println!(
-            "\n=== [{}/{}] {} ({}) ===",
+        info!(
+            "=== [{}/{}] {} ({}) ===",
             index + 1,
             inputs.len(),
             input.name,
@@ -107,7 +107,7 @@ pub fn run(options: &AllOptions) -> Result<bool, String> {
     println!("\n{summary}");
     let path = options.directory.join(SUMMARY_NAME);
     fs::write(&path, &summary).map_err(|error| format!("{}: {error}", path.display()))?;
-    println!(
+    info!(
         "summary in {}, every sample has its own report.md and logs/ below {}",
         path.display(),
         options.directory.display()

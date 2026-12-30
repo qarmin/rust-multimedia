@@ -28,7 +28,6 @@ use clap::{Parser, Subcommand};
 use crate::{health::measure, kind::Kind};
 
 const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
-const DEFAULT_WORK_DIR: &str = "tmp/mmfix";
 const EXIT_NEEDS_A_LOOK: u8 = 1;
 const EXIT_FAILED: u8 = 2;
 
@@ -50,7 +49,7 @@ enum Command {
     /// Write one damaged copy of a healthy file for every kind of damage, with a manifest naming them
     Make {
         file: PathBuf,
-        /// Directory for the copies, by default tmp/mmfix/<name of the file>
+        /// Directory for the copies, by default <name of the file>_mmfix next to it
         #[arg(short, long)]
         output_dir: Option<PathBuf>,
         /// The same seed always gives the same bytes
@@ -68,7 +67,7 @@ enum Command {
     Check {
         /// A healthy file, or a directory of `make`
         path: PathBuf,
-        /// Where copies, repaired files, logs and the report go; by default the directory itself, or tmp/mmfix/<name of the file>
+        /// Where copies, repaired files, logs and the report go; by default the directory itself, or <name of the file>_mmfix next to the file
         #[arg(short, long)]
         output_dir: Option<PathBuf>,
         #[arg(long, default_value_t = 0)]
@@ -85,9 +84,9 @@ enum Command {
         timeout: u64,
     },
     /// The whole flow in one command: make healthy samples of many formats (needs ffmpeg), damage each in every way, repair the copies,
-    /// print a table for each sample and a summary of all. Everything lands in tmp/mmfix/all with a log of every copy
+    /// print a table for each sample and a summary of all. Everything lands in `./mmfix_all` with a log of every copy
     All {
-        #[arg(short, long, default_value = "tmp/mmfix/all")]
+        #[arg(short, long, default_value = "mmfix_all")]
         output_dir: PathBuf,
         /// Only these kinds of files
         #[arg(long, value_delimiter = ',')]
@@ -249,12 +248,13 @@ fn exit(good: bool) -> ExitCode {
     }
 }
 
+/// `dir/Q.mp4` gives `dir/Q_mmfix`, so a run sits next to its input.
 fn default_directory(file: &Path) -> PathBuf {
-    let name = file
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
+    let stem = file
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Path::new(DEFAULT_WORK_DIR).join(name.replace('.', "_"))
+    file.with_file_name(format!("{stem}_mmfix"))
 }
 
 fn check(
@@ -276,7 +276,7 @@ fn check(
     stress::only_names(&mut manifest, only)?;
     logging::init(
         Some(&directory.join(stress::LOG_NAME)),
-        handsome_logger::LevelFilter::Off,
+        handsome_logger::LevelFilter::Info,
     );
     let summary = stress::check(&directory, &manifest, &check_options(jobs, timeout))?;
     Ok(exit(summary.bad.is_empty()))

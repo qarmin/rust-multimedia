@@ -83,7 +83,6 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         options.timeout.as_secs()
     );
     info!("{message}");
-    println!("{message}");
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let finished: Mutex<Vec<Option<Finished>>> = Mutex::new((0..total).map(|_| None).collect());
@@ -106,7 +105,7 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
                     );
                     info!("{line}");
                     let number = done.fetch_add(1, Ordering::SeqCst) + 1;
-                    println!(
+                    info!(
                         "[{number}/{total}] {} {} {} ms",
                         entry.name, result.verdict, result.milliseconds
                     );
@@ -133,7 +132,7 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         .map(|result| result.name.as_str())
         .collect();
     info!("{} of {total} need a look: {}", bad.len(), bad.join(", "));
-    println!(
+    info!(
         "results in {}, logs of copies in {}",
         directory.join(REPORT_NAME).display(),
         directory.join("logs").display()
