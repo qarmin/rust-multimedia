@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "audia",
     "audia/cli",
+    "fixer",
     "imagia",
     "imagia/cli",
     "imagia/imagia-extras",

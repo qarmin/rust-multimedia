@@ -1,0 +1,213 @@
+//! Repairs one file with the library of its kind and measures it before and after. Runs in a process of its own when `check` drives
+//! it, so a hang, a crash or an out of memory kill of a library costs one row of the table and nothing more.
+
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use audia::repair::{Outcome as AudioOutcome, RepairOptions as AudioOptions, repair_file};
+use imagia::{Decode, FillMode, Verdict as ImageVerdict};
+use serde::{Deserialize, Serialize};
+use vidia::{
+    Control, Existing, MappedFile,
+    repair::{Outcome as VideoOutcome, RepairOptions as VideoOptions, repair},
+};
+
+use crate::{
+    health::{Health, measure},
+    kind::Kind,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// A new file with nothing wrong in it.
+    Repaired,
+    /// A new file that still has damage, or whose completeness is not known.
+    Partial,
+    /// Nothing is wrong with the file; nothing was written.
+    Healthy,
+    Unrecoverable,
+    Unsupported,
+    /// The library returned an error.
+    Failed,
+}
+
+impl Status {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Repaired => "repaired",
+            Self::Partial => "partial",
+            Self::Healthy => "healthy",
+            Self::Unrecoverable => "unrecoverable",
+            Self::Unsupported => "unsupported",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attempt {
+    pub status: Status,
+    /// How the file was put together, or why it was not.
+    pub method: String,
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyResult {
+    pub before: Health,
+    pub attempt: Attempt,
+    pub after: Option<Health>,
+    pub milliseconds: u64,
+}
+
+/// `dir/name.repaired.ext` for `dir/name.ext`.
+pub fn repaired_path(input: &Path, directory: &Path) -> PathBuf {
+    let mut name = input.file_stem().map(OsString::from).unwrap_or_default();
+    name.push(".repaired");
+    if let Some(extension) = input.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    directory.join(name)
+}
+
+fn step(message: &str) {
+    eprintln!("{message}");
+}
+
+pub fn repair_and_measure(
+    kind: Kind,
+    input: &Path,
+    directory: &Path,
+    on_before: impl FnOnce(&Health),
+) -> std::io::Result<CopyResult> {
+    let started = Instant::now();
+    fs::create_dir_all(directory)?;
+    step(&format!("[{}] measuring {}", kind.name(), input.display()));
+    let before = measure(kind, input);
+    step(&format!("before: {before}"));
+    on_before(&before);
+    let target = repaired_path(input, directory);
+    let _stale = fs::remove_file(&target);
+    step("repairing");
+    let attempt = attempt(kind, input, &target);
+    step(&format!(
+        "repair: {} ({}) after {} ms",
+        attempt.status.name(),
+        attempt.method,
+        started.elapsed().as_millis()
+    ));
+    let after = attempt.output.as_deref().map(|output| {
+        step("measuring the repaired file");
+        let after = measure(kind, output);
+        step(&format!("after: {after}"));
+        after
+    });
+    Ok(CopyResult {
+        before,
+        attempt,
+        after,
+        milliseconds: started.elapsed().as_millis() as u64,
+    })
+}
+
+fn attempt(kind: Kind, input: &Path, target: &Path) -> Attempt {
+    let result = match kind {
+        Kind::Video => repair_video(input, target),
+        Kind::Audio => repair_audio(input, target),
+        Kind::Image => repair_image(input, target),
+    };
+    result.unwrap_or_else(|error| Attempt {
+        status: Status::Failed,
+        method: error,
+        output: None,
+    })
+}
+
+fn made(status: Status, method: impl Into<String>, target: &Path) -> Attempt {
+    Attempt {
+        status,
+        method: method.into(),
+        output: Some(target.to_path_buf()),
+    }
+}
+
+fn none(status: Status, method: impl Into<String>) -> Attempt {
+    Attempt {
+        status,
+        method: method.into(),
+        output: None,
+    }
+}
+
+fn repair_video(input: &Path, target: &Path) -> Result<Attempt, String> {
+    let file = MappedFile::open(input).map_err(|error| error.to_string())?;
+    let outcome = repair(&file, &VideoOptions::default()).map_err(|error| error.to_string())?;
+    Ok(match outcome {
+        VideoOutcome::Intact => none(Status::Healthy, "intact"),
+        VideoOutcome::Unsupported(reason) => none(Status::Unsupported, reason),
+        VideoOutcome::Unrecoverable(reason) => none(Status::Unrecoverable, reason),
+        VideoOutcome::Repaired(repaired) => {
+            repaired
+                .output
+                .save(target, Existing::Replace, &Control::default())
+                .map_err(|error| error.to_string())?;
+            step(&format!(
+                "kept {} frames, lost {}, described {:?}, other packets {}, sound lost {:?}",
+                repaired.frames_kept,
+                repaired.frames_lost,
+                repaired.frames_described,
+                repaired.other_packets,
+                repaired.sound_lost
+            ));
+            let status = if repaired.verified {
+                Status::Repaired
+            } else {
+                Status::Partial
+            };
+            made(status, repaired.method.to_string(), target)
+        }
+    })
+}
+
+fn repair_audio(input: &Path, target: &Path) -> Result<Attempt, String> {
+    let repair = repair_file(input, target, &AudioOptions::default()).map_err(|error| error.to_string())?;
+    for change in repair.changes.listed() {
+        step(&format!("change: {change}"));
+    }
+    Ok(match repair.outcome {
+        AudioOutcome::Intact => none(Status::Healthy, "intact"),
+        AudioOutcome::Repaired => made(Status::Repaired, format!("{} changes", repair.changes.count()), target),
+        AudioOutcome::Improved => made(Status::Partial, format!("{} changes", repair.changes.count()), target),
+        AudioOutcome::Unrecoverable(reason) => none(Status::Unrecoverable, reason),
+        AudioOutcome::Unsupported(reason) => none(Status::Unsupported, reason),
+    })
+}
+
+fn repair_image(input: &Path, target: &Path) -> Result<Attempt, String> {
+    let bytes = fs::read(input).map_err(|error| error.to_string())?;
+    let fixed = match Decode::new(&bytes).repair(FillMode::Gray) {
+        Ok(fixed) => fixed,
+        Err(error) => return Ok(none(Status::Unrecoverable, error.to_string())),
+    };
+    if fixed.verdict == ImageVerdict::Intact {
+        return Ok(none(Status::Healthy, "intact"));
+    }
+    fs::write(target, &fixed.bytes).map_err(|error| error.to_string())?;
+    let how = if fixed.lossless {
+        "lossless rewrite"
+    } else {
+        "lossy rewrite"
+    };
+    let status = if fixed.verdict == ImageVerdict::Tolerated {
+        Status::Repaired
+    } else {
+        Status::Partial
+    };
+    Ok(made(status, how, target))
+}

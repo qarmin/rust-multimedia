@@ -118,10 +118,20 @@ _binaries:
 
 ## install
 
-# programs of the given projects (all by default) into ~/.cargo/bin
+# programs of the given projects (all by default, with `mmfix`) into ~/.cargo/bin; `fixer` alone installs `mmfix`
 [group('install')]
 install *projects:
-    for project in ${projects:-${PROJECTS}}; do cargo install --locked --path "${project}/cli"; done
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for project in ${projects:-${PROJECTS} fixer}; do
+        if [[ "${project}" == fixer ]]; then path=fixer; else path="${project}/cli"; fi
+        cargo install --locked --force --path "${path}"
+    done
+
+# `mmfix`: damages audio, image and video files and repairs them with all three libraries, e.g. `just mmfix check video.mp4`
+[group('run')]
+mmfix *args:
+    cargo run --release -p mmfix -- {{ args }}
 
 # Bumps only incompatible (major) version requirements, compatible ones are left to `cargo update` (needs cargo-edit). The zune crates are pinned to a git revision and zenjpeg follows them.
 [group('install')]

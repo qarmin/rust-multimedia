@@ -906,6 +906,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mmfix"
+version = "0.1.0"
+dependencies = [
+ "audia",
+ "clap",
+ "imagia",
+ "serde",
+ "serde_json",
+ "vidia",
+]
+
+[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

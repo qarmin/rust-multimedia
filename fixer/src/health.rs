@@ -1,0 +1,125 @@
+//! How much of a file can be read, measured with the library of its kind.
+
+use std::{fmt, path::Path};
+
+use audia::{MappedFile as AudioFile, ReaderOptions};
+use imagia::{Decode, Verdict as ImageVerdict};
+use serde::{Deserialize, Serialize};
+use vidia::{
+    MappedFile as VideoFile,
+    check::{CheckOptions, check},
+};
+
+use crate::kind::Kind;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    pub kind: Kind,
+    /// The file is recognized and gives something: frames, milliseconds of sound or rows of a picture.
+    pub readable: bool,
+    /// What can be read, in [`Kind::unit`].
+    pub units: u64,
+    /// Problems that the library found while reading.
+    pub errors: u64,
+    /// Why nothing could be read, or what was not checked.
+    pub note: Option<String>,
+}
+
+impl Health {
+    fn unreadable(kind: Kind, note: impl Into<String>) -> Self {
+        Self {
+            kind,
+            readable: false,
+            units: 0,
+            errors: 0,
+            note: Some(note.into()),
+        }
+    }
+
+    pub const fn is_clean(&self) -> bool {
+        self.readable && self.errors == 0
+    }
+}
+
+impl fmt::Display for Health {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.readable {
+            return write!(f, "unreadable ({})", self.note.as_deref().unwrap_or("nothing found"));
+        }
+        match self.kind {
+            Kind::Audio => write!(f, "{:.1}s, {} problems", self.units as f64 / 1000.0, self.errors),
+            _ => write!(f, "{} {}, {} errors", self.units, self.kind.unit(), self.errors),
+        }
+    }
+}
+
+pub fn measure(kind: Kind, path: &Path) -> Health {
+    let measured = match kind {
+        Kind::Video => video(path),
+        Kind::Audio => audio(path),
+        Kind::Image => image(path),
+    };
+    measured.unwrap_or_else(|error| Health::unreadable(kind, error))
+}
+
+fn video(path: &Path) -> Result<Health, String> {
+    let file = VideoFile::open(path).map_err(|error| error.to_string())?;
+    let report = check(&file, &CheckOptions::default()).map_err(|error| error.to_string())?;
+    if report.format.is_none() {
+        let why = report
+            .unsupported
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "unknown container".to_owned());
+        return Ok(Health::unreadable(Kind::Video, why));
+    }
+    Ok(Health {
+        kind: Kind::Video,
+        readable: true,
+        units: report.frames,
+        errors: report.problem_count,
+        note: report.unsupported.first().cloned(),
+    })
+}
+
+fn audio(path: &Path) -> Result<Health, String> {
+    let file = AudioFile::open(path).map_err(|error| error.to_string())?;
+    let decoded = audia::decode::<f32>(file, &ReaderOptions::default()).map_err(|error| error.to_string())?;
+    let channels = u64::from(decoded.spec.channels.count().max(1));
+    let samples = decoded.samples.len() as u64 / channels;
+    let milliseconds = samples * 1000 / u64::from(decoded.spec.sample_rate.max(1));
+    Ok(Health {
+        kind: Kind::Audio,
+        readable: samples > 0,
+        units: milliseconds,
+        errors: decoded.problems.count(),
+        note: (samples == 0).then(|| "no sound decoded".to_owned()),
+    })
+}
+
+fn image(path: &Path) -> Result<Health, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let report = Decode::new(&bytes).run_report();
+    let rows = |image: Option<&imagia::Image>| image.map_or(0, |image| u64::from(image.height()));
+    let (readable, units, errors) = match report.verdict {
+        ImageVerdict::Intact => (true, rows(report.image.as_ref()), 0),
+        ImageVerdict::Tolerated => (true, rows(report.image.as_ref()), 1),
+        ImageVerdict::Partial => {
+            let units = report.extent.map_or(0, |extent| extent.valid_rows as u64);
+            (true, units, 1)
+        }
+        ImageVerdict::Lost => (false, 0, 1),
+    };
+    let note = report
+        .partial_error
+        .or(report.error)
+        .or(report.strict_error)
+        .map(|error| error.to_string());
+    Ok(Health {
+        kind: Kind::Image,
+        readable,
+        units,
+        errors,
+        note,
+    })
+}
