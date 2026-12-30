@@ -20,6 +20,7 @@ Part of the rust-multimedia workspace: manifests, lints, `justfile`, CI and targ
 - `docs/EXTERNAL_DEPS.md` problems in external projects and their workarounds, and doubtful licences of crates with drafts of reports.
 - `docs/results/RECOVERY.md` generated: how much of the video `repair` brings back, by sample and kind of damage.
 - `docs/results/DETECTION.md` generated: how much damage `check` finds compared with ffmpeg.
+- `docs/results/FIELDS.md` generated: what comes back when a single byte outside of the pictures and the sound is wrong, by container (`scripts/measure_fields.py`).
 - `docs/results/PICTURES.md` generated: time to take 100 pictures out of a video next to ffmpeg.
 - `docs/results/ENCODING.md` generated: size at equal PSNR and time of every encoder next to a reference one (`scripts/measure_encoding.py`).
 - `docs/results/CRF.md` generated: which quality of ours looks like which crf of x264, x265, SVT-AV1 and libvpx, with size and time there; read it before changing the scale of qualities.

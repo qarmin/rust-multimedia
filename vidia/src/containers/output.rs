@@ -166,6 +166,23 @@ impl<'a> Output<'a> {
         }
     }
 
+    /// The same file without a loan of anything but the old file, which `input` is.
+    #[cfg(feature = "repair")]
+    pub(crate) fn with_input(self, input: &[u8]) -> Output<'_> {
+        let pieces = self.pieces.into_iter().map(|piece| match piece {
+            Piece::Input(range) => Piece::Input(range),
+            Piece::Foreign(data) => Piece::New(data.to_vec()),
+            Piece::New(data) => Piece::New(data),
+            #[cfg(feature = "convert")]
+            Piece::Spilled(spill, range) => Piece::Spilled(spill, range),
+        });
+        Output {
+            input,
+            pieces: pieces.collect(),
+            length: self.length,
+        }
+    }
+
     pub(crate) fn append(&mut self, other: Self) {
         self.length += other.length;
         self.pieces.extend(other.pieces);

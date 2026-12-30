@@ -22,8 +22,8 @@ const SOUND_VERSION_2: u16 = 2;
 const SOUND_VERSION_1_REST: usize = 4;
 const SOUND_VERSION_2_REST: usize = 12;
 const MAX_ENTRIES: u32 = 1024;
-const HANDLER_VIDEO: FourCc = *b"vide";
-const HANDLER_SOUND: FourCc = *b"soun";
+pub(super) const HANDLER_VIDEO: FourCc = *b"vide";
+pub(super) const HANDLER_SOUND: FourCc = *b"soun";
 
 const PIXEL_ASPECT: FourCc = *b"pasp";
 /// How many fields a picture has, and their order.
@@ -398,6 +398,36 @@ fn codec_of_stream(children: &[u8]) -> (AudioCodec, Vec<u8>) {
         DTS..=DTS_LOSSLESS => (AudioCodec::Dts, Vec::new()),
         _ => (AudioCodec::Other, Vec::new()),
     }
+}
+
+pub(super) fn is_known_video(name: FourCc) -> bool {
+    name == ENCRYPTED_VIDEO || !matches!(codec_of_entry(name), VideoCodec::Other(_))
+}
+
+pub(super) fn is_known_sound(name: FourCc) -> bool {
+    /// Uncompressed sound, whose description has no box that would tell what it is.
+    const PLAIN: [FourCc; 16] = [
+        *b"sowt",
+        *b"twos",
+        *b"raw ",
+        *b"lpcm",
+        *b"in24",
+        *b"in32",
+        *b"fl32",
+        *b"fl64",
+        *b"ipcm",
+        *b"fpcm",
+        *b"NONE",
+        *b"samr",
+        *b"sawb",
+        *b".mp3",
+        *b"ms\0\x55",
+        *b"ac-4",
+    ];
+    name == ENCRYPTED_SOUND
+        || FRAMED_SOUND.contains(&name)
+        || PLAIN.contains(&name)
+        || packing_of_old_codec(name, 1).is_some()
 }
 
 fn codec_of_entry(kind: FourCc) -> VideoCodec {

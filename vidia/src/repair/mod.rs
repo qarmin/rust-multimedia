@@ -77,6 +77,8 @@ pub enum Method {
     /// The index was there but pointed to wrong places, because bytes are missing or were added or the index itself is
     /// damaged; the packets were found around them.
     Relinked,
+    /// Damaged fields in the description of the tracks were corrected by what the rest of it tells.
+    DescriptionMended,
     /// The beginning of the file is damaged, the description of the tracks was found by searching the whole file.
     HeadersFound,
     /// The index is lost; the pictures were found one by one and have a new one. The sound is lost, and the frame rate is
@@ -89,6 +91,7 @@ impl fmt::Display for Method {
         f.write_str(match self {
             Self::Rewritten => "rewritten",
             Self::Relinked => "offsets corrected",
+            Self::DescriptionMended => "description corrected",
             Self::HeadersFound => "headers found",
             Self::IndexRebuilt => "index rebuilt",
         })
@@ -157,6 +160,11 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
         let reason = "files of this container are only read; trimming into MP4 or Matroska keeps what is left of it";
         return Ok(Outcome::Unrecoverable(reason.to_owned()));
     }
+    #[cfg(feature = "mp4")]
+    if let Some(result) = with_mended_movie(data, options)? {
+        options.control.finish();
+        return Ok(Outcome::Repaired(Box::new(result)));
+    }
     let attempts = opened.map(|demuxer| (Method::Rewritten, demuxer)).into_iter();
     let search = || {
         let control = &options.control;
@@ -191,6 +199,30 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
     options.control.check()?;
     options.control.finish();
     Ok(Outcome::Unrecoverable(reason))
+}
+
+/// Repairs an MP4 file whose movie box has fields that can be corrected.
+#[cfg(feature = "mp4")]
+fn with_mended_movie<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+    use crate::containers::Mp4Demuxer;
+
+    let cancel = options.control.flag();
+    let Some(movie) = Mp4Demuxer::mend_movie(data, cancel) else {
+        return Ok(None);
+    };
+    let Ok(demuxer) = Mp4Demuxer::with_mended(data, &movie, options.limits, cancel) else {
+        return Ok(None);
+    };
+    let options = options.for_part(REWRITE_SHARE);
+    let method = Method::DescriptionMended;
+    let result = salvage::salvage(Box::new(demuxer), data, method, None, &options);
+    options.control.check()?;
+    let Ok(Some(result)) = result else { return Ok(None) };
+    Ok(Some(Repaired {
+        output: result.output.with_input(data),
+        method: result.method,
+        ..result
+    }))
 }
 
 /// Finds pictures that no index leads to.

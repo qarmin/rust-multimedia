@@ -57,6 +57,10 @@ pub(super) struct Mp4Box<'a> {
     pub(super) overruns: bool,
 }
 
+pub(super) fn be32(data: &[u8], at: usize) -> Option<u32> {
+    data.get(at..)?.first_chunk().map(|bytes| u32::from_be_bytes(*bytes))
+}
+
 impl<'a> Mp4Box<'a> {
     pub(super) const fn children(&self) -> Boxes<'a> {
         Boxes::new(self.payload, self.payload_offset)

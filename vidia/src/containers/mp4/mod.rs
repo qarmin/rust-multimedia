@@ -35,13 +35,14 @@ mod movie;
 mod recovery;
 #[cfg(feature = "repair")]
 mod relink;
-#[cfg(feature = "repair")]
+#[cfg(feature = "check")]
 mod reorder;
 mod runs;
 mod sample_entry;
 #[cfg(feature = "convert")]
 mod skeleton;
 mod tables;
+mod tree;
 #[cfg(feature = "rewrite")]
 mod writer;
 
@@ -67,7 +68,7 @@ const MOST_SAMPLES_PER_BYTE: u64 = 2;
 const MAX_TRACKS: usize = 1024;
 const FIRST_DESCRIPTION: u32 = 1;
 /// The packet has the settings of the ones before it.
-#[cfg(feature = "repair")]
+#[cfg(feature = "check")]
 const NOTHING_NEW: bool = false;
 
 /// Where one sample is, before the time shift of the edit list.
@@ -118,7 +119,7 @@ pub struct Mp4Demuxer<'a> {
     #[cfg(feature = "repair")]
     mended: mend::Mended,
     /// New offsets of composition for those that are lost.
-    #[cfg(feature = "repair")]
+    #[cfg(feature = "check")]
     compositions: reorder::Compositions,
     /// When the sample read last is over.
     #[cfg(feature = "rewrite")]
@@ -161,7 +162,37 @@ impl<'a> Mp4Demuxer<'a> {
             .unwrap_or_default();
         let is_broken = !hidden.is_empty();
         fragments.extend(hidden);
-        let mut demuxer = Self::with_movie(data, &moov, fragments, limits, cancel)?;
+        let mended = tree::mend(data, &moov);
+        let mut demuxer = match (Self::with_movie(data, &moov, fragments, limits, cancel), &mended) {
+            (Err(Error::Cancelled), _) => return Err(Error::Cancelled),
+            // the reason why nothing can be read is the damage, and not that something is not supported
+            (Err(_), Some(mended)) if !mended.damage.is_empty() => {
+                return Err(Error::Malformed {
+                    what: mended.damage.first().copied().unwrap_or("moov box"),
+                    offset: moov.offset,
+                });
+            }
+            (opened, _) => opened?,
+        };
+        for what in mended.iter().flat_map(|mended| mended.damage.iter().rev()) {
+            let offset = moov.offset;
+            demuxer.errors.insert(0, Error::Malformed { what, offset });
+            demuxer.opening_errors += 1;
+        }
+        #[cfg(feature = "check")]
+        if demuxer.find_wrong_order()? {
+            // it stands as the file has it until somebody repairs it
+            demuxer.compositions.clear();
+            demuxer.rewind();
+            demuxer.errors.insert(
+                0,
+                Error::Malformed {
+                    what: "sample table: composition times that do not fit the pictures",
+                    offset: moov.offset,
+                },
+            );
+            demuxer.opening_errors += 1;
+        }
         if is_broken {
             let error = Error::Malformed {
                 what: "file: boxes do not follow each other",
@@ -218,7 +249,7 @@ impl<'a> Mp4Demuxer<'a> {
             shifts: Vec::new(),
             #[cfg(feature = "repair")]
             mended: mend::Mended::default(),
-            #[cfg(feature = "repair")]
+            #[cfg(feature = "check")]
             compositions: reorder::Compositions::default(),
             #[cfg(feature = "rewrite")]
             last_end: None,
