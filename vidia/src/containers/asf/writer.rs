@@ -185,6 +185,11 @@ impl<'a> Writer<'a> for AsfWriter<'a> {
 }
 
 impl<'a> Rewrite<'a> for AsfDemuxer<'a> {
+    #[cfg(feature = "repair")]
+    fn has_padding(&self) -> bool {
+        true
+    }
+
     #[cfg(feature = "edit")]
     fn begin_at(&mut self, begin: crate::containers::rewrite::Begin) -> Result<bool> {
         crate::containers::Demuxer::seek(self, begin.track, begin.pts)?;

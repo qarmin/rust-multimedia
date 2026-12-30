@@ -356,6 +356,12 @@ pub(crate) trait Rewrite<'a>: Demuxer<'a> {
         Details::default()
     }
 
+    /// Whether the container fills up the space behind the data of a packet with zeros.
+    #[cfg(feature = "repair")]
+    fn has_padding(&self) -> bool {
+        false
+    }
+
     #[cfg(feature = "edit")]
     fn abilities(&self, _track: u32) -> Abilities {
         Abilities::default()

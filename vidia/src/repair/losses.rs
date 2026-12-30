@@ -83,7 +83,15 @@ impl Doubts {
     }
 
     /// Finds packets with wiped sectors inside, for the codecs whose decoders may take any bytes for a picture.
-    pub(super) fn add_wiped(&mut self, track: &Track, packets: &[Packet<'_>], behind_errors: &[usize], data: &[u8]) {
+    /// With padding, zeros that begin at the end of a packet are no sign of damage.
+    pub(super) fn add_wiped(
+        &mut self,
+        track: &Track,
+        packets: &[Packet<'_>],
+        behind_errors: &[usize],
+        data: &[u8],
+        has_padding: bool,
+    ) {
         let is_hole: fn(u8) -> bool = match track.video().map(|video| video.codec) {
             Some(VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Theora | VideoCodec::Wmv1 | VideoCodec::Wmv2) => {
                 |_| true
@@ -93,7 +101,7 @@ impl Doubts {
             _ => |_| false,
         };
         for packet in packets {
-            if place_of(packet, data).is_some_and(|place| reaches_into_hole(data, place, is_hole)) {
+            if place_of(packet, data).is_some_and(|place| reaches_into_hole(data, place, is_hole, has_padding)) {
                 self.damaged.insert(packet.offset);
             }
         }
@@ -239,7 +247,7 @@ fn ends_in_hole(data: &[u8], packet: Range<usize>) -> bool {
     inside >= LEAST_IN_PACKET && outside >= LEAST_IN_PACKET && inside + outside >= LEAST_HOLE
 }
 
-fn reaches_into_hole(data: &[u8], packet: Range<usize>, is_hole: fn(u8) -> bool) -> bool {
+fn reaches_into_hole(data: &[u8], packet: Range<usize>, is_hole: fn(u8) -> bool, has_padding: bool) -> bool {
     let bytes = data.get(packet.clone()).unwrap_or_default();
     let mut start = packet.start;
     for run in bytes.chunk_by(|before, byte| before == byte) {
@@ -249,7 +257,8 @@ fn reaches_into_hole(data: &[u8], packet: Range<usize>, is_hole: fn(u8) -> bool)
         {
             let same = |byte: &&u8| **byte == fill;
             let before = data.get(..start).unwrap_or_default().iter().rev();
-            let behind = data.get(end..).unwrap_or_default().iter();
+            let is_padded = has_padding && fill == 0 && end == packet.end;
+            let behind = data.get(end..).filter(|_| !is_padded).unwrap_or_default().iter();
             let outside =
                 before.take(LEAST_HOLE).take_while(same).count() + behind.take(LEAST_HOLE).take_while(same).count();
             if run.len() + outside >= LEAST_HOLE {

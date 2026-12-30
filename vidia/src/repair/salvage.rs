@@ -255,7 +255,7 @@ fn read_track<'a>(
         packet.key |= segmenter.observe(packet).is_some();
     }
     doubts.add_losses(track, &packets, &behind_errors, data);
-    doubts.add_wiped(track, &packets, &behind_errors, data);
+    doubts.add_wiped(track, &packets, &behind_errors, data, demuxer.has_padding());
     Ok((packets, doubts))
 }
 
