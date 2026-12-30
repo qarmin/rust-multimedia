@@ -12,6 +12,8 @@ mod rav1d;
 mod headers;
 mod links;
 mod planner;
+#[cfg(all(feature = "repair", feature = "mp4"))]
+mod search;
 mod units;
 
 use std::collections::VecDeque;
@@ -32,6 +34,8 @@ use rav1d::{
     include::dav1d::headers::Rav1dPixelLayout,
     rust_api::{Decoder, Picture, PlanarImageComponent, Settings},
 };
+#[cfg(all(feature = "repair", feature = "mp4"))]
+pub use search::find_temporal_units;
 use units::{FRAME, FRAME_HEADER, SEQUENCE_HEADER, Units};
 pub use units::{Unit, read_leb128};
 

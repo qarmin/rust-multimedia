@@ -55,6 +55,8 @@ pub(crate) enum SampleEntry {
     Mpeg4,
     #[cfg(feature = "h263")]
     H263,
+    #[cfg(feature = "av1")]
+    Av1,
 }
 
 impl SampleEntry {
@@ -78,6 +80,8 @@ impl SampleEntry {
             Self::Mpeg4 => *b"mp4v",
             #[cfg(feature = "h263")]
             Self::H263 => *b"s263",
+            #[cfg(feature = "av1")]
+            Self::Av1 => *b"av01",
         }
     }
 
@@ -99,6 +103,8 @@ impl SampleEntry {
             // written by themselves
             #[cfg(feature = "h263")]
             Self::Mpeg4 | Self::H263 => None,
+            #[cfg(feature = "av1")]
+            Self::Av1 => Some(*b"av1C"),
         }
     }
 }

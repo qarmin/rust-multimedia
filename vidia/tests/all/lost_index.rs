@@ -203,3 +203,52 @@ fn old_codecs_of_phones_come_back() {
         }
     }
 }
+
+/// Data of the packets of one kind.
+fn packets(data: &[u8], is_video: bool) -> Vec<Vec<u8>> {
+    let mut demuxer = containers::open(data, Limits::default(), &Cancel::default()).unwrap();
+    let tracks = demuxer.info().tracks.iter();
+    let ids: Vec<u32> = tracks
+        .filter(|track| track.video().is_some() == is_video)
+        .map(|track| track.id)
+        .collect();
+    std::iter::from_fn(|| demuxer.next_packet().unwrap())
+        .filter(|packet| ids.contains(&packet.track))
+        .map(|packet| packet.data.into_owned())
+        .collect()
+}
+
+#[test]
+fn pictures_of_av1_are_told_from_the_sound_between_them() {
+    for name in [
+        "av1/aom.mp4",
+        "av1/aom_10bit.mp4",
+        "av1/aom_odd_size.mp4",
+        "av1/rav1e.mp4",
+        "av1/svt.mp4",
+    ] {
+        let original = read(name);
+        let result_of = |data: &[u8]| {
+            let result = crate::repair::fixed(data);
+            assert_eq!(result.method, Method::IndexRebuilt, "{name}");
+            assert!(result.verified && !result.has_guessed_settings, "{name}");
+            result.output.to_bytes().into_owned()
+        };
+        let samples = |data: &[u8]| frames(data).iter().map(Frame::to_bytes).collect::<Vec<_>>();
+        let whole = samples(&original);
+        assert!(samples(&result_of(&without_index(name))) == whole, "{name}");
+
+        let (pictures, sound) = (packets(&original, true), packets(&read("mp4/fragmented.mp4"), false));
+        let mut media = Vec::new();
+        for (index, picture) in pictures.iter().enumerate() {
+            media.extend_from_slice(picture);
+            media.extend(sound.iter().skip(2 * index).take(2).flatten());
+        }
+        let size = u32::try_from(media.len() + 8).unwrap().to_be_bytes();
+        let data = [&[0, 0, 0, 16], &b"ftypisom\0\0\0\0"[..], &size, b"mdat", &media].concat();
+        let output = result_of(&data);
+        assert!(samples(&output) == whole, "{name} with sound");
+        let expected = sound.len().min(2 * pictures.len());
+        assert_eq!(packets(&output, false), sound[..expected], "{name}");
+    }
+}

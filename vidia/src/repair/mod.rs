@@ -34,12 +34,15 @@ mod salvage;
         feature = "dnxhd",
         feature = "mjpeg",
         feature = "prores",
-        feature = "h263"
+        feature = "h263",
+        feature = "av1"
     )
 ))]
 mod sound;
 #[cfg(all(feature = "mp4", feature = "h263"))]
 mod start_codes;
+#[cfg(all(feature = "mp4", feature = "av1"))]
+mod temporal_units;
 #[cfg(all(
     feature = "mp4",
     feature = "sound",
@@ -377,7 +380,8 @@ fn salvage_mended<'a: 'b, 'b>(
             feature = "dnxhd",
             feature = "mjpeg",
             feature = "prores",
-            feature = "h263"
+            feature = "h263",
+            feature = "av1"
         )
     )),
     expect(clippy::unnecessary_wraps, reason = "there is nothing to search for")
@@ -391,7 +395,8 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
             feature = "dnxhd",
             feature = "mjpeg",
             feature = "prores",
-            feature = "h263"
+            feature = "h263",
+            feature = "av1"
         )
     ))]
     #[cfg_attr(
@@ -412,6 +417,12 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
     }
     #[cfg(all(feature = "mp4", feature = "h263"))]
     if let Some((demuxer, is_rate_known)) = start_codes::open(data, options)?
+        && let Some(result) = rebuilt(demuxer, is_rate_known)?
+    {
+        return Ok(Some(result));
+    }
+    #[cfg(all(feature = "mp4", feature = "av1"))]
+    if let Some((demuxer, is_rate_known)) = temporal_units::open(data, options)?
         && let Some(result) = rebuilt(demuxer, is_rate_known)?
     {
         return Ok(Some(result));

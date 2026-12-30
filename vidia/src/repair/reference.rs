@@ -9,7 +9,8 @@
         feature = "dnxhd",
         feature = "mjpeg",
         feature = "prores",
-        feature = "h263"
+        feature = "h263",
+        feature = "av1"
     )
 ))]
 use super::sound::ReferenceSound;
@@ -40,7 +41,8 @@ pub struct Reference {
             feature = "dnxhd",
             feature = "mjpeg",
             feature = "prores",
-            feature = "h263"
+            feature = "h263",
+            feature = "av1"
         )
     ))]
     pub(super) sound: Option<ReferenceSound>,
@@ -63,7 +65,8 @@ impl Reference {
                 feature = "dnxhd",
                 feature = "mjpeg",
                 feature = "prores",
-                feature = "h263"
+                feature = "h263",
+                feature = "av1"
             )
         ))]
         let sound = tracks.iter().find_map(|track| match track.kind {
@@ -80,7 +83,8 @@ impl Reference {
                     feature = "dnxhd",
                     feature = "mjpeg",
                     feature = "prores",
-                    feature = "h263"
+                    feature = "h263",
+                    feature = "av1"
                 )
             ))]
             sound,
@@ -99,7 +103,8 @@ impl Reference {
             feature = "dnxhd",
             feature = "mjpeg",
             feature = "prores",
-            feature = "h263"
+            feature = "h263",
+            feature = "av1"
         )
     ))]
     pub(super) const fn sound(&self) -> Option<&ReferenceSound> {

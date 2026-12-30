@@ -47,6 +47,7 @@ H265 = [
 ]
 MPEG2 = ["-c:v", "mpeg2video", "-pix_fmt", "yuv420p", "-b:v", "3M", "-g", "15", "-bf", "2"]
 MPEG4 = ["-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-b:v", "2M", "-g", "50", "-bf", "1"]
+AV1 = ["-c:v", "libsvtav1", "-preset", "10", "-pix_fmt", "yuv420p", "-b:v", "2M", "-g", "50"]
 AAC = ["-c:a", "aac", "-b:a", "128k"]
 VPX = ["-deadline", "realtime", "-cpu-used", "8", "-pix_fmt", "yuv420p", "-b:v", "2M", "-g", "50"]
 
@@ -54,6 +55,7 @@ SAMPLES: dict[str, list[str]] = {
     "faststart.mp4": [*H264, *AAC, "-movflags", "+faststart"],
     "index_last.mp4": [*H264, *AAC],
     "hevc.mp4": [*H265, *AAC, "-tag:v", "hvc1"],
+    "av1.mp4": [*AV1, *AAC],
     "fragmented.mp4": [*H264, *AAC, "-movflags", "+frag_keyframe+empty_moov+default_base_moof"],
     "h264.mkv": [*H264, *AAC],
     "hevc.mkv": [*H265, "-c:a", "ac3"],

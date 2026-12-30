@@ -15,14 +15,15 @@
             feature = "dnxhd",
             feature = "mjpeg",
             feature = "prores",
-            feature = "h263"
+            feature = "h263",
+            feature = "av1"
         )
     )
 ))]
 pub(crate) mod aac;
 #[cfg(feature = "av1")]
 #[cfg_attr(
-    not(feature = "convert"),
+    not(any(feature = "convert", all(feature = "repair", feature = "mp4"))),
     expect(dead_code, reason = "cutting into other containers needs more of it")
 )]
 pub(crate) mod av1_sequence;

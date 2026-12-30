@@ -37,7 +37,8 @@ mod mpeg;
         feature = "dnxhd",
         feature = "mjpeg",
         feature = "prores",
-        feature = "h263"
+        feature = "h263",
+        feature = "av1"
     )
 ))]
 pub(crate) mod search;
