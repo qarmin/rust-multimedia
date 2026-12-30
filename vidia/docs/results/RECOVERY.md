@@ -122,25 +122,25 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | mjpeg/yuv420.avi | 75% | 38% | - | 75% | 75% | 75% | 100% | 62% (2 wrong) |
 | mjpeg/yuv422.mov | 75% | 50% | - | 88% | 75% | 88% | 100% | 75% |
 | mjpeg/yuv444.mkv | 75% | 50% | 12% | 88% | 75% | 75% | 100% | 100% |
-| mpeg4/four_vectors.mp4 | - | - | - | 50% | 57% | 29% | 100% | 64% |
-| mpeg4/interlaced.mp4 | - | - | - | 50% | 57% | 29% | 100% | 64% |
+| mpeg4/four_vectors.mp4 | 71% | 50% | - | 50% | 57% | 29% | 100% | 64% |
+| mpeg4/interlaced.mp4 | 71% | 50% | - | 50% | 57% | 29% | 100% | 64% |
 | mpeg4/interlaced_quarter_samples.avi | 71% | 43% | - | 86% | 50% | 64% | 100% | 43% (1 wrong) |
 | mpeg4/packed.avi | 58% | 33% | - | 67% (1 wrong) | 42% (1 wrong) | 42% (1 wrong) | 100% | 42% (1 wrong) |
-| mpeg4/partitioned.mp4 | - | - | - | 57% | 36% | 50% | 100% | 43% |
+| mpeg4/partitioned.mp4 | 79% | 43% | - | 57% | 36% | 50% | 100% | 43% |
 | mpeg4/quarter_samples.mkv | 71% | 43% | 7% | 43% | 57% | 29% | 100% | 57% |
 | mpeg4/simple.avi | 71% | 43% | - | 86% | 50% | 64% | 100% | 64% |
-| mpeg4/smallest.mp4 | - | - | - | - | 100% | - | 100% | 100% |
-| mpeg4/video_packets.mp4 | - | - | - | 50% | 64% | 36% | 100% | 43% |
-| mpeg4/weighted.mov | - | - | - | 50% | 71% | 79% | 100% | 29% (4 wrong) |
+| mpeg4/smallest.mp4 | 100% | 100% | 86% | 100% | 100% | 100% | 100% | 100% |
+| mpeg4/video_packets.mp4 | 79% | 50% | - | 50% | 64% | 36% | 100% | 43% |
+| mpeg4/weighted.mov | 79% | 50% | - | 50% | 71% | 79% | 100% | 29% (4 wrong) |
 | mpeg4/xvid_b.mkv | 75% | 42% | 8% | 42% | 50% | 33% | 100% | 67% |
 | mpeg4/xvid_global_motion.mkv | 69% | 46% | 8% | 46% | 62% | 38% | 100% | 46% |
-| h263/four_vectors.mov | - | - | - | 50% | 71% | 79% | 100% | 71% (3 wrong) |
-| h263/groups.mov | - | - | - | 56% | 22% | 44% | 100% | 33% (1 wrong) |
+| h263/four_vectors.mov | 79% | 50% | - | 50% | 71% | 79% | 100% | 71% (3 wrong) |
+| h263/groups.mov | 89% | 44% | - | 56% | 22% | 44% | 100% | 33% (1 wrong) |
 | h263/sorenson.flv | 71% | 50% | 7% | 50% | 64% | 79% | 100% | 50% |
 | h263/sorenson_odd_size.mkv | 71% | 50% | 14% | 93% | 71% | 79% | 100% | 71% |
-| h263/sub_qcif.mov | - | - | - | 50% | 71% | 86% | 100% | 21% (5 wrong) |
-| h263/version_2.mov | - | - | - | 50% | 64% | 79% | 100% | 29% (1 wrong) |
-| h263/version_2_tools.mov | - | - | - | 50% | 64% | 79% | 100% | intact |
+| h263/sub_qcif.mov | 79% | 50% | - | 50% | 71% | 86% | 100% | 21% (5 wrong) |
+| h263/version_2.mov | 71% | 50% | - | 50% | 64% | 79% | 100% | 29% (1 wrong) |
+| h263/version_2_tools.mov | 71% | 50% | - | 50% | 64% | 79% | 100% | intact |
 | msmpeg4/coarse.mkv | 71% | 50% | 7% | 50% | 64% | 71% (1 wrong) | 100% | 64% |
 | msmpeg4/low_rate.wmv | 43% | 21% | - | 64% | 50% | 57% | 100% | 57% |
 | msmpeg4/v2.avi | 71% | 43% | - | 86% | 57% | 71% | 100% | 57% |
@@ -167,4 +167,4 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | mpegps/h264.vob | 71% | 29% | - | 29% | 7% | 14% | 100% | 86% |
 | mpegps/mpeg1.mpg | 71% | 50% | 14% | 50% | 64% | 43% | 100% | 64% (4 wrong) |
 | mpegps/mpeg2.vob | 76% | 44% | 12% | 84% | 64% | 76% | 100% | 64% |
-| **mean** | 64% | 35% | 8% | 50% | 41% | 46% | 98% | 46% |
+| **mean** | 70% | 39% | 8% | 50% | 41% | 46% | 98% | 46% |

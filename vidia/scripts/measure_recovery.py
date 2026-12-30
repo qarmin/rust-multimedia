@@ -2,11 +2,12 @@
 
 Usage: uv run scripts/measure_recovery.py
 
-Needs `cargo build --release --workspace` first, and ffmpeg to compare the pictures. Writes docs/results/RECOVERY.md; the
-damage is the same in every run.
+Needs `cargo build --release --workspace` first (VIDIA_BINARY names another build), and ffmpeg to
+compare the pictures. Writes docs/results/RECOVERY.md; the damage is the same in every run.
 """
 
 import json
+import os
 import random
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VIDIA = ROOT.parent / "target" / "release" / "vidia"
+VIDIA = Path(os.environ.get("VIDIA_BINARY", ROOT.parent / "target" / "release" / "vidia"))
 CORPUS = ROOT / "tests" / "corpus"
 SCRATCH = ROOT / "tmp" / "recovery"
 RESULT = ROOT / "docs" / "results" / "RECOVERY.md"
