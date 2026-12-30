@@ -125,6 +125,14 @@ pub(super) fn judge(
             judgement.fates.insert(name(packet), is_kept.then_some(packet.key));
         }
     }
+    let is_seen = report.is_some_and(|report| report.frames > 0);
+    if !is_seen && !options.keep_damaged && shows_nothing(track, packets, &judgement, options)? {
+        return Ok(Judgement {
+            fates: packets.iter().map(|packet| (name(packet), None)).collect(),
+            lost: packets.len() as u64,
+            ..Judgement::default()
+        });
+    }
     judgement.beginning = beginning(track, packets, &judgement);
     // the settings may be damaged themselves, which was no fault of the packets behind them
     if let Some(beginning) = &judgement.beginning
@@ -137,6 +145,37 @@ pub(super) fn judge(
         }
     }
     Ok(judgement)
+}
+
+/// Whether no picture comes out of the packets that stay, which without any settings is no error of any of them.
+fn shows_nothing(
+    track: &Track,
+    packets: &[Packet<'_>],
+    judgement: &Judgement,
+    options: &RepairOptions,
+) -> Result<bool> {
+    let mut decoder = Run::start(track, options, &Prelude::default())?.decoder;
+    let mut kept = 0;
+    let mut segmenter = Segmenter::new(track);
+    for packet in packets {
+        if judgement.fate(packet).is_none() {
+            segmenter.observe(packet);
+            continue;
+        }
+        options.control.check()?;
+        if kept == 0
+            && let Some(settings) = segmenter.known().packet(track)
+        {
+            let _known = decoder.send(&settings);
+        }
+        kept += 1;
+        let _judged = decoder.send(packet);
+        if decoder.skip() {
+            return Ok(false);
+        }
+    }
+    let _judged = decoder.flush();
+    Ok(kept >= check::LEAST_WITH_A_PICTURE && !decoder.skip())
 }
 
 fn has_whole_beginning(track: &Track, beginning: &Beginning, options: &RepairOptions) -> Result<bool> {

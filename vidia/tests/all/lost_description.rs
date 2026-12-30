@@ -1,8 +1,16 @@
 //! Matroska, AVI and FLV files without everything in front of their first picture, as those whose start was overwritten.
-#![cfg(all(feature = "repair", feature = "containers", feature = "codecs", feature = "sound"))]
+#![cfg(all(
+    feature = "repair",
+    feature = "check",
+    feature = "containers",
+    feature = "codecs",
+    feature = "sound"
+))]
 
 use vidia::{
-    Cancel, Limits, Threads, containers,
+    Cancel, Limits, Threads,
+    check::{CheckOptions, Verdict, check},
+    containers,
     media::VideoTrack,
     repair::{Method, Outcome, RepairOptions, repair},
 };
@@ -171,6 +179,67 @@ fn settings_inside_of_pictures_get_their_place_in_flv() {
     assert_eq!(demuxer.info().tracks.len(), 2);
     assert!(demuxer.info().tracks.iter().all(has_settings));
     assert!(matches!(repair(&new, &options).unwrap(), Outcome::Intact));
+}
+
+/// FLV with other lengths in front of the units, and without the tags with the settings.
+fn with_short_lengths(name: &str) -> Vec<u8> {
+    const HEADER: usize = 11;
+    const VIDEO_FIELDS: usize = 5;
+    const SIZE: usize = 4;
+    let whole = read(name);
+    let mut position = first_tag_of_media(&whole);
+    let mut data = whole[..FLV_HEADER].to_vec();
+    while let Some(tag) = whole.get(position..).filter(|tag| tag.len() > HEADER + VIDEO_FIELDS) {
+        let size = u32::from_be_bytes([0, tag[1], tag[2], tag[3]]) as usize;
+        let mut content = tag[HEADER..HEADER + size].to_vec();
+        if tag[0] == 9 {
+            let mut units = content.split_off(VIDEO_FIELDS.min(size));
+            while let Some((length, rest)) = units.split_first_chunk::<4>() {
+                let length = u32::from_be_bytes(*length) as usize;
+                content.extend(u16::try_from(length).unwrap().to_be_bytes());
+                content.extend(&rest[..length]);
+                units = rest[length..].to_vec();
+            }
+        }
+        data.push(tag[0]);
+        data.extend(&(content.len() as u32).to_be_bytes()[1..]);
+        data.extend(&tag[4..HEADER]);
+        data.extend(&content);
+        data.extend(((content.len() + HEADER) as u32).to_be_bytes());
+        position += HEADER + size + SIZE;
+    }
+    data
+}
+
+#[test]
+fn lengths_of_two_bytes_are_found() {
+    let name = "flv/audio_aac.flv";
+    let data = with_short_lengths(name);
+    let report = check(&data, &CheckOptions::default()).unwrap();
+    assert_eq!((report.verdict, report.frames), (Verdict::Damaged, 0));
+    let Outcome::Repaired(result) = repair(&data, &RepairOptions::default()).unwrap() else {
+        panic!("not repaired");
+    };
+    assert!(result.verified);
+    let new = result.output.to_bytes();
+    let report = check(&new, &CheckOptions::default()).unwrap();
+    let whole = check(&read(name), &CheckOptions::default()).unwrap();
+    assert_eq!((report.verdict, report.frames), (Verdict::Intact, whole.frames));
+}
+
+/// Without the settings no packet is wrong, but there is nothing to see either.
+#[test]
+fn a_video_without_any_picture_is_not_kept() {
+    let data = with_short_lengths("flv/audio_aac.flv");
+    let options = RepairOptions {
+        only_known_settings: true,
+        ..RepairOptions::default()
+    };
+    match repair(&data, &options).unwrap() {
+        Outcome::Unrecoverable(_) => {}
+        Outcome::Repaired(result) => assert_eq!(result.frames_kept, 0),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

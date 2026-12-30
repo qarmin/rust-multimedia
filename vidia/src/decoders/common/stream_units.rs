@@ -54,9 +54,14 @@ pub enum UnitKind {
 
 /// The unit with a length field at `start`.
 pub fn unit_at(data: &[u8], start: usize) -> Option<&[u8]> {
-    let rest = data.get(start..)?;
-    let length = u32::from_be_bytes(*rest.first_chunk::<LENGTH_BYTES>()?) as usize;
-    rest.get(LENGTH_BYTES..LENGTH_BYTES.checked_add(length)?)
+    unit_with_length_of(LENGTH_BYTES, data, start)
+}
+
+/// The unit at `start` behind a length field of up to four bytes.
+pub fn unit_with_length_of(bytes: usize, data: &[u8], start: usize) -> Option<&[u8]> {
+    let (length, rest) = data.get(start..)?.split_at_checked(bytes)?;
+    let length = length.iter().fold(0, |length, &byte| length << 8 | usize::from(byte));
+    rest.get(..length)
 }
 
 /// A unit without the zeros that some cameras fill it up with, although only the padding of a byte stream may have them. `None`

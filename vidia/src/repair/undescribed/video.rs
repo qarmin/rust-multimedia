@@ -4,7 +4,7 @@ use super::step;
 use crate::{
     codecs::{self, parameters, samples},
     containers::undescribed::{Description, MOST_BYTES},
-    decoders::common::stream_units::{LENGTH_BYTES, unit_at},
+    decoders::common::stream_units::{LENGTH_BYTES, unit_with_length_of},
     error::Result,
     media::{Orientation, Packet, Track, TrackKind, VideoCodec, VideoTrack},
     repair::{RepairOptions, bare},
@@ -16,6 +16,8 @@ const PROBE: usize = 50;
 const LEAST_RIGHT: usize = 80;
 /// Key pictures that are decoded for the size, in case that the first one is damaged.
 const TRIALS: usize = 4;
+/// Sizes of the length fields of units, the usual one first.
+const LENGTHS: [usize; 4] = [LENGTH_BYTES, 2, 1, 3];
 /// Codecs whose key pictures bring all that a decoder needs, those with the clearest marks first.
 const COMPLETE: [VideoCodec; 9] = [
     VideoCodec::Dv,
@@ -36,16 +38,13 @@ pub(super) fn describe(
     packets: &[&Packet<'_>],
     options: &RepairOptions,
 ) -> Result<Option<(Description, bool)>> {
-    if share(packets, consists_of_units) >= LEAST_RIGHT {
-        let mut stream = Vec::new();
-        for packet in packets {
-            if stream.len() + packet.data.len() > MOST_BYTES {
-                break;
-            }
-            stream.extend_from_slice(&packet.data);
-        }
-        let settings = bare::settings(data, &stream, options)?;
-        return Ok(settings.map(|settings| {
+    let length_bytes = LENGTHS
+        .into_iter()
+        .find(|&bytes| share(packets, |data| units(bytes, data).is_some()) >= LEAST_RIGHT);
+    if let Some(length_bytes) = length_bytes {
+        let settings = bare::settings(data, &stream_of(length_bytes, packets), options)?;
+        return Ok(settings.map(|mut settings| {
+            set_length_bytes(settings.codec, &mut settings.config, length_bytes);
             let video = description(track, packets, settings.codec, settings.config, settings.size);
             (video, settings.are_guessed)
         }));
@@ -73,16 +72,44 @@ fn share(packets: &[&Packet<'_>], is_right: impl Fn(&[u8]) -> bool) -> usize {
     right.count() * HUNDRED / count.max(1)
 }
 
-/// Units of H.264 or HEVC with their lengths in front, up to the end of the packet.
-fn consists_of_units(data: &[u8]) -> bool {
+/// Units of H.264 or HEVC with their lengths of so many bytes in front, up to the end of the packet.
+fn units(length_bytes: usize, data: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut units = Vec::new();
     let mut at = 0;
     while at < data.len() {
-        match unit_at(data, at) {
-            Some(unit) if !unit.is_empty() => at += LENGTH_BYTES + unit.len(),
-            _ => return false,
+        let unit = unit_with_length_of(length_bytes, data, at).filter(|unit| !unit.is_empty())?;
+        at += length_bytes + unit.len();
+        units.push(unit);
+    }
+    (!units.is_empty()).then_some(units)
+}
+
+/// The packets one behind another, with the usual lengths.
+fn stream_of(length_bytes: usize, packets: &[&Packet<'_>]) -> Vec<u8> {
+    let mut stream = Vec::new();
+    for packet in packets {
+        if stream.len() + packet.data.len() > MOST_BYTES {
+            break;
+        }
+        if length_bytes == LENGTH_BYTES {
+            stream.extend_from_slice(&packet.data);
+            continue;
+        }
+        for unit in units(length_bytes, &packet.data).into_iter().flatten() {
+            stream.extend((unit.len() as u32).to_be_bytes());
+            stream.extend_from_slice(unit);
         }
     }
-    at > 0
+    stream
+}
+
+/// Writes the size of the length fields into `avcC` or `hvcC`.
+fn set_length_bytes(codec: VideoCodec, config: &mut [u8], length_bytes: usize) {
+    const MASK: u8 = 3;
+    let place = if codec == VideoCodec::H264 { 4 } else { 21 };
+    if let Some(field) = config.get_mut(place) {
+        *field = *field & !MASK | (length_bytes as u8 - 1);
+    }
 }
 
 /// Type of the first unit of H.264 or HEVC behind a start code, when it is one that begins a packet.
