@@ -59,12 +59,36 @@ pub(crate) struct Args {
     /// of the video: nothing is encoded, the rest stays hidden in the file. Only H.264 and HEVC into MP4 and Matroska
     #[arg(long, value_parser = parse_cropping)]
     crop: Option<Cropping>,
+    /// Pictures a second of a bare stream (H.264, HEVC, MPEG-1, MPEG-2, MPEG-4, VC-1, AV1), as 30, 29.97 or 30000/1001, instead of what it
+    /// tells; 25 when it tells nothing
+    #[arg(long, value_name = "RATE", value_parser = parse_frame_rate)]
+    frame_rate: Option<(u32, u32)>,
     #[command(flatten)]
     threads: ThreadArgs,
     #[command(flatten)]
     replace: ReplaceArgs,
     #[arg(long)]
     json: bool,
+}
+
+/// A number, or two with a slash between them. Rates such as 29.97 stand for the ones of television.
+fn parse_frame_rate(text: &str) -> Result<(u32, u32), String> {
+    const TELEVISION: u32 = 1001;
+    const THOUSAND: u32 = 1000;
+    const CLOSE: f64 = 0.005;
+    let wrong = || format!("`{text}` is not a rate such as 25, 29.97 or 30000/1001");
+    if let Some((pictures, seconds)) = text.split_once('/') {
+        return pictures.parse().ok().zip(seconds.parse().ok()).ok_or_else(wrong);
+    }
+    let rate: f64 = text.parse().map_err(|_| wrong())?;
+    if !(0.0..=f64::from(THOUSAND)).contains(&rate) {
+        return Err(wrong());
+    }
+    let near = rate.ceil() as u32 * THOUSAND;
+    if rate.fract() > 0.0 && (f64::from(near) / f64::from(TELEVISION) - rate).abs() < CLOSE {
+        return Ok((near, TELEVISION));
+    }
+    Ok(((rate * f64::from(THOUSAND)).round() as u32, THOUSAND))
 }
 
 impl Args {
@@ -86,6 +110,7 @@ impl Args {
             control: watch.control.part(READ_SHARE),
             threads,
             quality: self.quality,
+            frame_rate: self.frame_rate,
             ..TrimOptions::default()
         })
     }
@@ -136,4 +161,25 @@ pub(crate) fn run(args: &Args) -> Result<ExitCode, Box<dyn Error>> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rates_are_read_as_people_write_them() {
+        for (text, rate) in [
+            ("25", (25_000, 1000)),
+            ("29.97", (30_000, 1001)),
+            ("23.976", (24_000, 1001)),
+            ("12.5", (12_500, 1000)),
+            ("30000/1001", (30_000, 1001)),
+        ] {
+            assert_eq!(parse_frame_rate(text), Ok(rate), "{text}");
+        }
+        for text in ["", "a", "-1", "1e9", "1/2/3", "NaN"] {
+            assert!(parse_frame_rate(text).is_err(), "{text}");
+        }
+    }
 }

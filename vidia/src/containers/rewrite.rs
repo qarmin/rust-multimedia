@@ -340,6 +340,14 @@ pub(crate) fn check_is_written(data: &[u8]) -> Result<()> {
 }
 
 pub(crate) trait Rewrite<'a>: Demuxer<'a> {
+    /// Sets how many pictures there are in how many seconds, which only streams without times allow.
+    #[cfg(feature = "edit")]
+    fn set_frame_rate(&mut self, _rate: (u32, u32)) -> Result<()> {
+        Err(Error::Unsupported(
+            "another frame rate for a file that has times".to_owned(),
+        ))
+    }
+
     /// A new file with everything that the container knows about the tracks of this one.
     fn writer(&self, _changes: &Changes) -> Result<BoxedWriter<'a>> {
         Err(Error::Unsupported("new packets in a file of this container".to_owned()))
@@ -567,6 +575,21 @@ pub(crate) fn open<'a>(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Resul
         )]
         format => Err(Error::Unsupported(format!("container {format}"))),
     }
+}
+
+/// The same at a rate that replaces the one a bare stream tells or lacks.
+#[cfg(feature = "edit")]
+pub(crate) fn open_at_rate<'a>(
+    data: &'a [u8],
+    limits: Limits,
+    rate: Option<(u32, u32)>,
+    cancel: &Cancel,
+) -> Result<BoxedRewrite<'a>> {
+    let mut demuxer = open(data, limits, cancel)?;
+    if let Some(rate) = rate {
+        demuxer.set_frame_rate(rate)?;
+    }
+    Ok(demuxer)
 }
 
 /// Searches the whole file for the structures that describe it, for files whose beginning is lost.

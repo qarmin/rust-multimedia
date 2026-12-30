@@ -247,7 +247,7 @@ impl SmartCut {
             .as_ref()
             .map(|conversion| conversion.empty_file(description, &plan.changes));
         let empty = empty.transpose()?.unwrap_or_default();
-        let mut demuxer = rewrite::open(trimmed.data, trimmed.limits, control.flag())?;
+        let mut demuxer = trimmed.open(control)?;
         let writer = match &self.conversion {
             Some(conversion) => conversion.writer(&empty, &plan.changes, description, None)?,
             None => demuxer.writer_with(&plan.changes, description)?,
