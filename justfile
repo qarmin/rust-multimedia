@@ -118,15 +118,10 @@ _binaries:
 
 ## install
 
-# programs of the given projects (all by default, with `mmfix`) into ~/.cargo/bin; `fixer` alone installs `mmfix`
+# programs of the given projects (audia imagia vidia fixer, all by default; `fixer` is `mmfix`): one `cargo build --release` first, then a copy into ~/.cargo/bin; another folder: `INSTALL_DIR=~/.local/bin just install`
 [group('install')]
 install *projects:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    for project in ${projects:-${PROJECTS} fixer}; do
-        if [[ "${project}" == fixer ]]; then path=fixer; else path="${project}/cli"; fi
-        cargo install --locked --force --path "${path}"
-    done
+    "{{ timed }}" install scripts/install.sh {{ projects }}
 
 # `mmfix`: damages audio, image and video files and repairs them with all three libraries, e.g. `just mmfix check video.mp4`
 [group('run')]
