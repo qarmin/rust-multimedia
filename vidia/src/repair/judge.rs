@@ -9,6 +9,7 @@ use std::{
 
 use super::{
     RepairOptions,
+    losses::Doubts,
     salvage::{Beginning, Judgement, name},
 };
 use crate::{
@@ -59,7 +60,7 @@ impl Suspicions {
 pub(super) fn judge(
     track: &Track,
     packets: &[Packet<'_>],
-    damaged: &HashSet<u64>,
+    doubts: &Doubts,
     report: Option<&Report>,
     options: &RepairOptions,
     share: f64,
@@ -76,7 +77,7 @@ pub(super) fn judge(
         Err(Error::Unsupported(_) | Error::LimitExceeded { .. }) => return Ok(keep_all(false)),
         Err(error) => return Err(error),
     }
-    let segments = segments(track, packets, damaged, report);
+    let segments = segments(track, packets, doubts, report);
     let suspicious = segments.iter().filter(|segment| segment.is_suspicious);
     let total = suspicious.map(|segment| segment.packets.len() as u64).sum();
     let meter = options.control.stage(Stage::Decoding, Unit::Pictures, total, share);
@@ -86,7 +87,7 @@ pub(super) fn judge(
         while let Some(segment) = segments.get(next.fetch_add(1, Ordering::Relaxed)) {
             let packets = packets.get(segment.packets.clone()).unwrap_or_default();
             let bad = if segment.is_suspicious {
-                let bad = bad_packets(track, packets, damaged, segment, options)?;
+                let bad = bad_packets(track, packets, doubts, segment, options)?;
                 meter.add(packets.len() as u64);
                 bad
             } else {
@@ -190,7 +191,7 @@ fn beginning(track: &Track, packets: &[Packet<'_>], judgement: &Judgement) -> Op
     None
 }
 
-fn segments(track: &Track, packets: &[Packet<'_>], damaged: &HashSet<u64>, report: Option<&Report>) -> Vec<Segment> {
+fn segments(track: &Track, packets: &[Packet<'_>], doubts: &Doubts, report: Option<&Report>) -> Vec<Segment> {
     let suspicions = report.map(|report| Suspicions::new(track, report)).unwrap_or_default();
     let mut segmenter = Segmenter::new(track);
     let mut segments: Vec<Segment> = Vec::new();
@@ -208,7 +209,7 @@ fn segments(track: &Track, packets: &[Packet<'_>], damaged: &HashSet<u64>, repor
             segment.packets.end = index + 1;
             let problems = suspicions.count_in(packet);
             explained += problems;
-            segment.is_suspicious |= problems > 0 || damaged.contains(&packet.offset);
+            segment.is_suspicious |= problems > 0 || doubts.contains(packet.offset);
         }
     }
     // a problem outside all packets leaves every segment in doubt, as does a check that gave up
@@ -330,11 +331,11 @@ struct Bad {
 fn bad_packets(
     track: &Track,
     packets: &[Packet<'_>],
-    damaged: &HashSet<u64>,
+    doubts: &Doubts,
     segment: &Segment,
     options: &RepairOptions,
 ) -> Result<Option<Bad>> {
-    let find = |resumption| settle(track, packets, damaged, segment, (options, resumption));
+    let find = |resumption| settle(track, packets, doubts, segment, (options, resumption));
     let Some(bad) = find(Resumption::Everywhere)? else {
         return Ok(None);
     };
@@ -378,18 +379,18 @@ enum Resumption {
 fn settle(
     track: &Track,
     packets: &[Packet<'_>],
-    damaged: &HashSet<u64>,
+    doubts: &Doubts,
     segment: &Segment,
     (options, resumption): (&RepairOptions, Resumption),
 ) -> Result<Option<Bad>> {
-    let is_damaged = |(place, packet): (usize, &Packet<'_>)| damaged.contains(&packet.offset).then_some(place);
+    let is_damaged = |(place, packet): (usize, &Packet<'_>)| doubts.damaged.contains(&packet.offset).then_some(place);
     let mut bad = Bad {
         places: packets.iter().enumerate().filter_map(is_damaged).collect(),
         leaves_doubt: false,
     };
     for _ in 0..MAX_ROUNDS {
         let before = bad.places.len();
-        if !find_bad(track, packets, segment, (options, resumption), &mut bad)? {
+        if !find_bad(track, packets, doubts, segment, (options, resumption), &mut bad)? {
             return Ok(None);
         }
         if bad.places.len() == before {
@@ -406,6 +407,7 @@ fn settle(
 fn find_bad(
     track: &Track,
     packets: &[Packet<'_>],
+    doubts: &Doubts,
     segment: &Segment,
     (options, resumption): (&RepairOptions, Resumption),
     bad: &mut Bad,
@@ -434,6 +436,7 @@ fn find_bad(
         segmenter.observe(packet);
         is_behind_key &= segmenter.is_leading(packet);
         let leads = is_behind_key || is_leading(packet, key_time);
+        is_waiting |= doubts.behind_loss.contains(&packet.offset) && (resumes_cleanly(track) || !starts(packet));
         if bad.places.contains(&place) {
             is_waiting |= !segmenter.is_disposable(packet) && !leads;
             continue;

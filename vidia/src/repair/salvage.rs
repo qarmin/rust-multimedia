@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Method, RepairOptions, Repaired, finder::find_pictures, judge};
+use super::{Method, RepairOptions, Repaired, finder::find_pictures, judge, losses::Doubts};
 use crate::{
     check::{CheckOptions, ProblemKind, Report, is_wiped, sound::Sounds},
     codecs::Segmenter,
@@ -68,13 +68,13 @@ pub(super) fn salvage<'a>(
         .iter()
         .filter(|track| track.video().is_some_and(|video| !is_unknown(video.codec)))
     {
-        let (packets, damaged) = read_track(&mut demuxer, track, options)?;
+        let (packets, doubts) = read_track(&mut demuxer, data, track, options)?;
         judged.push((
             track.id,
             judge::judge(
                 track,
                 &packets,
-                &damaged,
+                &doubts,
                 report.filter(|_| !is_relinked),
                 options,
                 share,
@@ -223,34 +223,40 @@ const fn is_unknown(codec: VideoCodec) -> bool {
     matches!(codec, VideoCodec::Other(_) | VideoCodec::Encrypted(_))
 }
 
-/// All readable packets of a track, whose data stays in the file, and the offsets of those the container calls damaged.
+/// All readable packets of a track, whose data stays in the file, and those that are not to be trusted.
 fn read_track<'a>(
     demuxer: &mut BoxedRewrite<'a>,
+    data: &[u8],
     track: &Track,
     options: &RepairOptions,
-) -> Result<(Vec<Packet<'a>>, HashSet<u64>)> {
+) -> Result<(Vec<Packet<'a>>, Doubts)> {
     demuxer.rewind();
     let mut packets = Vec::new();
-    let mut damaged = HashSet::new();
+    let mut doubts = Doubts::default();
+    let mut behind_errors = Vec::new();
     loop {
         options.control.check()?;
         match demuxer.next_packet() {
             Ok(Some(packet)) if packet.track == track.id => {
                 if demuxer.is_last_damaged() {
-                    damaged.insert(packet.offset);
+                    doubts.damaged.insert(packet.offset);
                 }
                 packets.push(packet);
             }
             Ok(None) => break,
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Ok(Some(_)) | Err(_) => {}
+            Ok(Some(_)) => {}
+            Err(_) if behind_errors.last() == Some(&packets.len()) => {}
+            Err(_) => behind_errors.push(packets.len()),
         }
     }
     let mut segmenter = Segmenter::new(track);
     for packet in &mut packets {
         packet.key |= segmenter.observe(packet).is_some();
     }
-    Ok((packets, damaged))
+    doubts.add_losses(track, &packets, &behind_errors, data);
+    doubts.add_wiped(track, &packets, &behind_errors, data);
+    Ok((packets, doubts))
 }
 
 #[cfg(all(test, feature = "theora", feature = "ogg"))]
@@ -282,7 +288,10 @@ mod tests {
         let judgement = judge::judge(
             &track,
             &packets,
-            &HashSet::from([0]),
+            &Doubts {
+                damaged: HashSet::from([0]),
+                ..Doubts::default()
+            },
             None,
             &RepairOptions::default(),
             1.0,

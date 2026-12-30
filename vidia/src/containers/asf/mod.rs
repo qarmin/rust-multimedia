@@ -1,5 +1,6 @@
 //! ASF (Advanced Systems Format, revision 01.20.05), the container of WMV and WMA files.
 
+mod alignment;
 mod header;
 #[cfg(feature = "rewrite")]
 mod index;
@@ -16,6 +17,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
 };
 
+use alignment::Alignment;
 use header::{DATA_BODY, Header};
 use packet::{Payload, read_payloads, send_time};
 
@@ -45,6 +47,7 @@ pub struct AsfDemuxer<'a> {
     header: Header,
     /// Number of the next packet of the file.
     next: usize,
+    alignment: Alignment,
     /// By stream.
     pending: BTreeMap<u32, Option<Pending<'a>>>,
     ready: VecDeque<Result<Packet<'a>>>,
@@ -84,6 +87,7 @@ impl<'a> AsfDemuxer<'a> {
             },
             header,
             next: 0,
+            alignment: Alignment::default(),
             pending: BTreeMap::new(),
             ready: VecDeque::new(),
             payloads: Vec::new(),
@@ -96,16 +100,9 @@ impl<'a> AsfDemuxer<'a> {
         }
     }
 
-    /// Place of a packet, which may lie behind the end of the file.
-    const fn place(&self, number: usize) -> usize {
-        let first = self.header.data_start.saturating_add(DATA_BODY);
-        first.saturating_add(number.saturating_mul(self.header.packet_size))
-    }
-
     /// Packets that lie in the file as a whole.
     fn count(&self) -> usize {
-        let end = self.header.data_end.min(self.data.len());
-        let count = end.saturating_sub(self.place(0)) / self.header.packet_size;
+        let count = self.data_end().saturating_sub(self.place(0)) / self.header.packet_size;
         let stated = self.header.packet_count.and_then(|count| usize::try_from(count).ok());
         stated.map_or(count, |stated| stated.min(count))
     }
@@ -119,6 +116,10 @@ impl<'a> AsfDemuxer<'a> {
 
     /// Reads the next packet of the file, whose finished objects wait to be handed out.
     fn read_packet(&mut self) {
+        if let Some(error) = self.realign() {
+            self.ready.push_back(Err(error));
+            return;
+        }
         let start = self.place(self.next) as u64;
         let mut payloads = std::mem::take(&mut self.payloads);
         payloads.clear();
@@ -270,6 +271,7 @@ impl<'a> Demuxer<'a> for AsfDemuxer<'a> {
 
     fn rewind(&mut self) {
         self.next = 0;
+        self.alignment = Alignment::default();
         self.pending.clear();
         self.ready.clear();
         #[cfg(feature = "rewrite")]

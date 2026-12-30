@@ -22,6 +22,7 @@ mod finder;
 #[cfg(all(feature = "mp4", any(feature = "dnxhd", feature = "mjpeg", feature = "prores")))]
 mod intra;
 mod judge;
+mod losses;
 mod reference;
 mod salvage;
 #[cfg(all(

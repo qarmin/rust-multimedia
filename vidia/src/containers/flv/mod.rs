@@ -84,6 +84,34 @@ impl<'a> FlvDemuxer<'a> {
         let mut header = ByteReader::new(data, 0, "FLV header");
         header.skip(FILE_HEADER - size_of::<u32>())?;
         let first_tag = (header.u32_be()? as usize).saturating_add(TAIL);
+        Self::with_first_tag(data, first_tag, limits, cancel)
+    }
+
+    /// Searches for tags in a file that does not begin with its header. Without the settings of its video another search does better.
+    #[cfg(feature = "repair")]
+    pub(crate) fn recover(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Option<Self> {
+        /// That many in a row are no accident.
+        const TAGS: usize = 4;
+        let next = |start: usize| {
+            let tag = Tag::parse(data, start).filter(|tag| tag.is_confirmed(data))?;
+            Some(tag.end() + TAIL)
+        };
+        let is_row = |start: usize| {
+            std::iter::successors(Some(start), |&start| next(start))
+                .nth(TAGS)
+                .is_some()
+        };
+        let first_tag = first_place(0..data.len(), cancel, is_row)?;
+        let demuxer = Self::with_first_tag(data, first_tag, limits, cancel).ok()?;
+        let is_undescribed = |track: &crate::media::Track| {
+            use crate::media::VideoCodec;
+            let codec = track.video().map(|video| video.codec);
+            matches!(codec, Some(VideoCodec::H264 | VideoCodec::Hevc)) && track.codec_config.is_empty()
+        };
+        (!demuxer.info.tracks.iter().any(is_undescribed)).then_some(demuxer)
+    }
+
+    fn with_first_tag(data: &'a [u8], first_tag: usize, limits: Limits, cancel: &Cancel) -> Result<Self> {
         let mut demuxer = Self {
             data,
             limits,

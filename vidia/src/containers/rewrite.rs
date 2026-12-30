@@ -590,5 +590,9 @@ pub(crate) fn recover<'a>(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Op
     if let Some(demuxer) = IvfDemuxer::recover(data, limits, cancel) {
         return Some(Box::new(demuxer));
     }
+    #[cfg(feature = "flv")]
+    if let Some(demuxer) = FlvDemuxer::recover(data, limits, cancel) {
+        return Some(Box::new(demuxer));
+    }
     None
 }

@@ -100,7 +100,7 @@ if report.verdict == Verdict::Damaged {
 }
 ```
 
-On generated samples with seeded damage, `check` notices far more than `ffmpeg -v error`: see [`docs/results/DETECTION.md`](docs/results/DETECTION.md). What `repair` brings back is measured in [`docs/results/RECOVERY.md`](docs/results/RECOVERY.md).
+On generated samples with seeded damage, `check` notices far more than `ffmpeg -v error`: see [`docs/results/DETECTION.md`](docs/results/DETECTION.md). What `repair` brings back is measured in [`docs/results/RECOVERY.md`](docs/results/RECOVERY.md) and, for whole files with sound, in [`docs/results/DAMAGE.md`](docs/results/DAMAGE.md).
 
 More programs are in [`examples/`](examples).
 
