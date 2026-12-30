@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crate::{
-    containers::{mp4::h263::settings_of_h263, rewrite::BoxedRewrite},
+    containers::{h263::settings_of_h263, rewrite::BoxedRewrite},
     media::{Track, VideoCodec},
 };
 

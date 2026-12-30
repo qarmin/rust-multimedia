@@ -118,6 +118,15 @@ pub(super) mod id {
     /// Those that reading a file has no use for.
     #[cfg(feature = "rewrite")]
     mod of_writers {
+        #[cfg(any(
+            feature = "convert",
+            all(
+                feature = "repair",
+                feature = "mp4",
+                feature = "sound",
+                any(feature = "h264", feature = "hevc")
+            )
+        ))]
         pub(in super::super::super) const TRACK_UID: u32 = 0x73C5;
         pub(in super::super::super) const CODEC_NAME: u32 = 0x25_8688;
         pub(in super::super::super) const SEEK_PRE_ROLL: u32 = 0x56BB;

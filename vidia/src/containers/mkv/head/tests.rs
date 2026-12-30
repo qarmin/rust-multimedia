@@ -83,3 +83,11 @@ fn names_and_sizes_are_corrected_without_a_checksum() {
     }
     assert!(wrong.is_empty(), "{wrong:x?}");
 }
+
+#[test]
+fn elements_that_nobody_knows_belong_nowhere() {
+    const UNKNOWN: u32 = 0x4D90;
+    assert!(belongs(id::DURATION, id::INFO));
+    assert!(!belongs(UNKNOWN, id::INFO));
+    assert!(!belongs(id::DURATION, id::TRACK_ENTRY));
+}

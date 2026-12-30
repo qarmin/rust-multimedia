@@ -210,7 +210,8 @@ const fn name_of(codec: VideoCodec) -> FourCc {
         VideoCodec::Vp9 => *b"VP90",
         VideoCodec::Mpeg1 => *b"MPG1",
         VideoCodec::Mpeg2 => *b"MPG2",
-        VideoCodec::Mpeg4Part2 => *b"XVID",
+        // players take other names as a sign of the rounding of that encoder
+        VideoCodec::Mpeg4Part2 => *b"FMP4",
         _ => *b"MJPG",
     }
 }

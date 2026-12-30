@@ -6,6 +6,8 @@ use std::ops::Range;
 
 pub(crate) use sound::{BareSound, SoundEntry, SoundSample};
 
+#[cfg(feature = "h263")]
+use super::stream::{MPEG4_VIDEO, write_stream};
 use super::{
     assembly::{MediaData, NewTrack, Placed, assemble, put, write_box, write_full_box},
     boxes::{Boxes, FourCc, kind},
@@ -13,10 +15,7 @@ use super::{
     writer::fields_of,
 };
 #[cfg(feature = "h263")]
-use super::{
-    h263::settings_of_h263,
-    stream::{MPEG4_VIDEO, write_stream},
-};
+use crate::containers::h263::settings_of_h263;
 use crate::{
     containers::{
         Demuxer,

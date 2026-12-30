@@ -28,6 +28,8 @@ mod flv;
     feature = "mp4"
 ))]
 mod fourcc;
+#[cfg(any(feature = "convert", all(feature = "repair", feature = "mp4", feature = "h263")))]
+mod h263;
 #[cfg(feature = "ivf")]
 mod ivf;
 #[cfg(feature = "mkv")]
