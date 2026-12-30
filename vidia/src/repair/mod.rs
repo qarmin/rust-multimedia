@@ -43,6 +43,7 @@ mod sound;
 mod start_codes;
 #[cfg(all(feature = "mp4", feature = "av1"))]
 mod temporal_units;
+mod transfer;
 #[cfg(all(
     feature = "mp4",
     feature = "sound",
@@ -56,7 +57,7 @@ use std::{fmt, iter};
 pub use reference::Reference;
 
 use crate::{
-    check::{CheckOptions, Verdict, check},
+    check::{CheckOptions, Report, Verdict, check},
     containers::{Output, rewrite},
     control::{Control, Stage, Unit},
     error::Result,
@@ -111,6 +112,9 @@ pub enum Method {
     /// The description of the tracks is lost, but their packets still have times; what they are was learned from their content. Tracks
     /// whose settings stand nowhere else (Vorbis, Theora, uncompressed sound) are left out.
     DescriptionRebuilt,
+    /// A transfer stored the file with the sizes of its chunks in between, or with a carriage return in front of every line feed. Without
+    /// them it is whole again.
+    TransferUndone,
     /// The index is lost; the pictures were found one by one and have a new one. So was one track of sound between them: AAC, AC-3,
     /// MPEG audio, AMR and samples without compression, others are lost. Rates of the sound and of the pictures that the streams do
     /// not tell are those that fit each other.
@@ -125,6 +129,7 @@ impl fmt::Display for Method {
             Self::DescriptionMended => "description corrected",
             Self::HeadersFound => "headers found",
             Self::DescriptionRebuilt => "description rebuilt",
+            Self::TransferUndone => "transfer undone",
             Self::IndexRebuilt => "index rebuilt",
         })
     }
@@ -167,7 +172,26 @@ pub enum Outcome<'a> {
 
 /// Checks a file and, when it is damaged, puts together a new one from what is left.
 pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>> {
-    let report = check(
+    let report = checked(data, options)?;
+    if report.verdict == Verdict::Intact {
+        options.control.finish();
+        return Ok(Outcome::Intact);
+    }
+    if let Some(outcome) = transfer::undone(data, &options.for_part(1.0 - CHECK_SHARE))? {
+        options.control.finish();
+        return Ok(outcome);
+    }
+    repair_checked(data, &report, options)
+}
+
+/// Without asking again whether a transfer changed the file.
+fn repair_untransferred<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>> {
+    let report = checked(data, options)?;
+    repair_checked(data, &report, options)
+}
+
+fn checked(data: &[u8], options: &RepairOptions) -> Result<Report> {
+    check(
         data,
         &CheckOptions {
             limits: options.limits,
@@ -176,7 +200,10 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
             threads: options.threads.clone(),
             ..CheckOptions::default()
         },
-    )?;
+    )
+}
+
+fn repair_checked<'a>(data: &'a [u8], report: &Report, options: &RepairOptions) -> Result<Outcome<'a>> {
     match report.verdict {
         Verdict::Intact => {
             options.control.finish();
@@ -224,7 +251,7 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
     let searched = searched.map(|demuxer| (Method::HeadersFound, demuxer));
     for (method, demuxer) in attempts.chain(searched) {
         // what the checker read is not what a search for headers finds
-        let report = (method == Method::Rewritten).then_some(&report);
+        let report = (method == Method::Rewritten).then_some(report);
         let share = if method == Method::Rewritten {
             REWRITE_SHARE
         } else {
