@@ -185,6 +185,26 @@ fn streams_without_their_start_are_read_on() {
     }
 }
 
+/// The packets behind the damaged header of the first pack are all there.
+#[cfg(feature = "mpegps")]
+#[test]
+fn a_program_stream_without_its_first_pack_header_loses_nothing() {
+    const HEADER: usize = 32;
+    for name in ["mpegps/mpeg2.vob", "mpegps/mpeg1.mpg"] {
+        let mut data = read(name);
+        let healthy = check(&data, &CheckOptions::default()).unwrap();
+        data[..HEADER].copy_from_slice(&noise(HEADER, 5));
+        let report = check(&data, &CheckOptions::default()).unwrap();
+        assert_eq!(
+            (report.verdict, report.frames),
+            (Verdict::Damaged, healthy.frames),
+            "{name}"
+        );
+        let result = fixed(&data);
+        assert_eq!((result.frames_kept, result.frames_lost), (healthy.frames, 0), "{name}");
+    }
+}
+
 /// Its pictures alone would make a file of another container, without the sound and under the wrong name.
 #[test]
 fn a_cut_off_mxf_is_not_turned_into_another_file() {

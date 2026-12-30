@@ -1,7 +1,10 @@
 //! Program streams of MPEG-2 (ISO/IEC 13818-1, section 2.5) and the system streams of MPEG-1 (ISO/IEC 11172-1), as in
 //! VOB and MPG files.
 
-use std::{collections::BTreeMap, ops::RangeInclusive};
+use std::{
+    collections::BTreeMap,
+    ops::{Range, RangeInclusive},
+};
 
 use super::{
     Layer, Piece,
@@ -12,7 +15,7 @@ use super::{
 use crate::{
     containers::units::START_CODE,
     error::{Error, Result},
-    format::{codec_of_stream, pack_size, program_stream_start},
+    format::{codec_of_stream, pack_size, program_stream_start, program_unit_size},
     limits::Cancel,
     media::{AudioCodec, VideoCodec},
     search::occurrences,
@@ -39,8 +42,14 @@ const MAP_SEARCH: usize = 1 << 20;
 #[derive(Debug, Clone)]
 pub(super) struct ProgramLayer<'a> {
     data: &'a [u8],
-    /// Of the first pack: a recording that was cut may begin anywhere.
+    /// Of the first unit: a recording that was cut may begin anywhere.
     start: usize,
+    /// Whether the first pack has no header any more, and whether that is still to be told.
+    lacks_pack: bool,
+    tells_lost_pack: bool,
+    /// Video between damaged headers, whose packet cannot be read.
+    headless: Option<Range<usize>>,
+    last_video: Option<u8>,
     position: usize,
     kinds: BTreeMap<u32, Kind>,
     order: Vec<u32>,
@@ -55,6 +64,10 @@ impl<'a> ProgramLayer<'a> {
         Self {
             data,
             start,
+            lacks_pack: has_lost_first_pack(data),
+            tells_lost_pack: false,
+            headless: None,
+            last_video: None,
             position: start,
             kinds: BTreeMap::new(),
             order: Vec::new(),
@@ -71,7 +84,57 @@ impl<'a> ProgramLayer<'a> {
             let code = self.data.get(found + START_CODE.len());
             code.is_some_and(|&code| code == PACK || (FIRST_AUDIO..=LAST_VIDEO).contains(&code) || code == PRIVATE)
         });
-        self.position = next.unwrap_or(self.data.len());
+        let skipped = self.position..next.unwrap_or(self.data.len());
+        self.headless = self.video_in(skipped.clone());
+        self.position = skipped.end;
+    }
+
+    /// The part of these bytes that begins with a start code of coded video.
+    fn video_in(&self, range: Range<usize>) -> Option<Range<usize>> {
+        const PICTURE: u8 = 0;
+        const SEQUENCE: u8 = 0xB3;
+        const GROUP: u8 = 0xB8;
+        let skipped = self.data.get(..range.end)?;
+        let mut codes = occurrences(skipped, range.start, START_CODE, &self.cancel);
+        let is_video = |found: &usize| {
+            let code = skipped.get(found + START_CODE.len());
+            code.is_some_and(|&code| matches!(code, PICTURE | SEQUENCE | GROUP))
+        };
+        codes.find(is_video).map(|start| start..range.end)
+    }
+
+    fn take_headless(&mut self) -> Option<Piece<'a>> {
+        let range = self.headless.take()?;
+        let data = self.data.get(range.clone())?;
+        let is_mpeg = |kind: &Kind| matches!(kind, Kind::Video(VideoCodec::Mpeg1 | VideoCodec::Mpeg2));
+        let id = if let Some(id) = self.last_video {
+            u32::from(id)
+        } else {
+            let codec = codec_of_stream(data)?;
+            let id = u32::from(self.next_video(range.end)?);
+            self.register(id, || Kind::Video(codec));
+            id
+        };
+        self.kinds.get(&id).filter(|kind| is_mpeg(kind))?;
+        Some(Piece {
+            stream: id,
+            is_start: false,
+            data,
+            offset: range.start as u64,
+            restart: range.start as u64,
+            follows_gap: false,
+            is_headless: true,
+        })
+    }
+
+    /// Number of the stream that the first packet of video behind this position belongs to.
+    fn next_video(&self, position: usize) -> Option<u8> {
+        let searched = self.data.get(..self.data.len().min(position + MAP_SEARCH))?;
+        let mut codes = occurrences(searched, position, START_CODE, &self.cancel);
+        codes.find_map(|found| {
+            let code = *self.data.get(found + START_CODE.len())?;
+            (FIRST_VIDEO..=LAST_VIDEO).contains(&code).then_some(code)
+        })
     }
 
     fn register(&mut self, id: u32, kind: impl FnOnce() -> Kind) {
@@ -124,6 +187,15 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
     }
 
     fn next(&mut self) -> Option<Result<Piece<'a>>> {
+        if std::mem::take(&mut self.tells_lost_pack) {
+            return Some(Err(Error::Malformed {
+                what: "program stream: the first pack has no header",
+                offset: 0,
+            }));
+        }
+        if let Some(piece) = self.take_headless() {
+            return Some(Ok(piece));
+        }
         loop {
             let rest = self.data.get(self.position..)?;
             let offset = self.position as u64;
@@ -190,6 +262,7 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
             };
             let id = match code {
                 FIRST_VIDEO..=LAST_VIDEO => {
+                    self.last_video = Some(code);
                     let (data, cancel) = (rest, self.cancel.clone());
                     self.register(u32::from(code), || {
                         let codec = codec_of_stream(payload()).or_else(|| mapped_codec(data, code, &cancel));
@@ -232,6 +305,7 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
                 offset,
                 restart: offset,
                 follows_gap: false,
+                is_headless: false,
             }));
         }
     }
@@ -251,8 +325,15 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
     }
 
     fn go_to(&mut self, position: usize) {
+        self.tells_lost_pack = self.lacks_pack && position == 0;
+        self.last_video = None;
         self.position = position.max(self.start);
         let position = self.position;
+        if position == self.start && self.lacks_pack {
+            self.headless = self.video_in(0..self.start);
+            return;
+        }
+        self.headless = None;
         let is_packet = |rest: &[u8]| matches!(rest, [0, 0, 1, code, ..] if *code >= FIRST_STREAM);
         if !self.data.get(position..).is_some_and(is_packet) {
             self.resync();
@@ -260,9 +341,39 @@ impl<'a> Layer<'a> for ProgramLayer<'a> {
     }
 }
 
+/// Whether a program stream lost the header of its first pack: every sector but the first begins with a unit. In a
+/// stream that was cut anywhere the sectors begin beside the start of the file.
+fn has_lost_first_pack(data: &[u8]) -> bool {
+    /// Of DVDs and files, and of video CDs.
+    const SECTORS: [usize; 2] = [2048, 2324];
+    const SECTORS_REQUIRED: usize = 4;
+    let is_unit = |place: usize| data.get(place..).is_some_and(|rest| program_unit_size(rest).is_some());
+    let fills = |sector: &usize| (1..=SECTORS_REQUIRED).all(|count| is_unit(count * sector));
+    !is_unit(0) && SECTORS.iter().any(fills)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::PACK_START_CODE;
+
+    #[test]
+    fn a_lost_header_of_a_pack_is_told_from_a_cut() {
+        const HEADER: usize = 14;
+        const DISTANCE: usize = 2048;
+        let mut sector = PACK_START_CODE.to_vec();
+        sector.extend([0x44, 0, 4, 0, 4, 1, 0, 0, 3, 0xF8, 0, 0, 1, 0xE0]);
+        let length = DISTANCE - HEADER - 6;
+        sector.extend((length as u16).to_be_bytes());
+        sector.resize(DISTANCE, 0xFF);
+        let mut data = sector.repeat(6);
+        assert!(!has_lost_first_pack(&data));
+        assert_eq!(program_stream_start(&data[1..]), Some(HEADER - 1));
+        assert!(!has_lost_first_pack(&data[1..]));
+        data[..HEADER].fill(9);
+        assert_eq!(program_stream_start(&data), Some(HEADER));
+        assert!(has_lost_first_pack(&data));
+    }
 
     const MAP_OF_MPEG4: [u8; 24] = [
         0, 0, 1, 0xBC, 0, 0x12, 0xE0, 0xFF, 0, 0, 0, 8, 0x10, 0xE0, 0, 0, 3, 0xC0, 0, 0, 0xF7, 0x34, 0xAB, 0x67,

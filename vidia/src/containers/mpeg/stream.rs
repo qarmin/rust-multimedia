@@ -295,6 +295,13 @@ impl Stream {
 
     pub(super) fn add(&mut self, piece: &Piece<'_>, limits: &Limits, out: &mut Output<'_>) {
         let &Piece { data, offset, .. } = piece;
+        if piece.is_headless {
+            self.finish_packet(offset, out);
+            self.has_started = true;
+            self.restart = piece.restart;
+            self.add_payload(data, offset, Times::default(), limits, out);
+            return;
+        }
         if !self.has_started && !piece.is_start {
             return;
         }

@@ -388,6 +388,7 @@ impl<'a> TransportLayer<'a> {
             offset: offset + payload_at as u64,
             restart: offset,
             follows_gap: !is_discontinuous && last.is_some_and(|(last, _)| (last + 1) & 0xF != counter),
+            is_headless: false,
         }))
     }
 }

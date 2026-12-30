@@ -120,7 +120,8 @@ const EBML_MAGIC: &[u8] = &[0x1A, 0x45, 0xDF, 0xA3];
 const ASF_MAGIC: &[u8] = &[0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11];
 /// How the labels of all packs of defined length begin.
 const MXF_SETS: &[u8] = &[0x06, 0x0E, 0x2B, 0x34, 2, 5, 1];
-const PACK_START_CODE: &[u8] = &[0, 0, 1, 0xBA];
+pub(crate) const PACK_START_CODE: &[u8] = &[0, 0, 1, 0xBA];
+const START_CODE: &[u8] = &[0, 0, 1];
 const PACK_MPEG1: usize = 12;
 const PACK_MPEG2: usize = 14;
 /// How far into a file the first packet of a recording is looked for, which may begin anywhere.
@@ -235,37 +236,42 @@ pub(crate) fn pack_size(data: &[u8]) -> Option<usize> {
     }
 }
 
-/// Position of the first pack of a program stream. Behind one that is not at the start of the file more units have to
-/// follow.
+/// Size of the unit of a program stream at the start of `data`, the header of a pack or a packet.
+pub(crate) fn program_unit_size(data: &[u8]) -> Option<usize> {
+    const LENGTH_END: usize = 6;
+    match data {
+        [0, 0, 1, 0xBA, ..] => pack_size(data),
+        [0, 0, 1, 0xBB..=0xEF, high, low, ..] => Some(LENGTH_END + usize::from(u16::from_be_bytes([*high, *low]))),
+        _ => None,
+    }
+}
+
+/// Position of the first unit of a program stream. Behind one that is not a pack at the start of the file more units
+/// have to follow, some of them packs.
 pub(crate) fn program_stream_start(data: &[u8]) -> Option<usize> {
     const UNITS_REQUIRED: usize = 4;
-    const LENGTH_END: usize = 6;
+    /// How many packets may lie in front of the first pack.
+    const MAX_UNITS: usize = 64;
     let is_followed = |start: usize| {
-        let mut position = start;
-        (0..UNITS_REQUIRED).all(|_| {
-            let Some(rest) = data.get(position..) else {
+        let (mut position, mut has_pack) = (start, false);
+        for count in 0..MAX_UNITS {
+            if has_pack && count >= UNITS_REQUIRED {
+                return true;
+            }
+            let rest = data.get(position..).unwrap_or_default();
+            let Some(size) = program_unit_size(rest) else {
                 return false;
             };
-            let size = match rest {
-                [0, 0, 1, 0xBA, ..] => pack_size(rest),
-                [0, 0, 1, 0xBB..=0xEF, high, low, ..] => {
-                    Some(LENGTH_END + usize::from(u16::from_be_bytes([*high, *low])))
-                }
-                _ => None,
-            };
-            position += size.unwrap_or(0);
-            size.is_some()
-        })
+            has_pack |= rest.starts_with(PACK_START_CODE);
+            position += size;
+        }
+        false
     };
     if data.starts_with(PACK_START_CODE) {
         return Some(0);
     }
     let searched = data.get(..MAX_LOST_START.min(data.len()))?;
-    let starts = searched.windows(PACK_START_CODE.len()).enumerate();
-    starts
-        .filter(|(_, window)| *window == PACK_START_CODE)
-        .map(|(start, _)| start)
-        .find(|&start| is_followed(start))
+    memchr::memmem::find_iter(searched, START_CODE).find(|&start| is_followed(start))
 }
 
 /// A delimiter of temporal units and a sequence header, both with their sizes.
