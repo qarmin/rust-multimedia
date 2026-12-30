@@ -35,10 +35,17 @@ struct Scanner<'a> {
     limits: Limits,
     /// Places in ascending order where pictures begin according to something else.
     likely: &'a [usize],
+    /// Places in ascending order of something else, where nothing begins.
+    taken: &'a [Range<usize>],
 }
 
 impl Scanner<'_> {
     fn unit(&self, start: usize) -> Option<Unit> {
+        let before = self.taken.partition_point(|taken| taken.start <= start);
+        let is_taken = before.checked_sub(1).and_then(|last| self.taken.get(last));
+        if is_taken.is_some_and(|taken| taken.contains(&start)) {
+            return None;
+        }
         let unit = unit_at(self.data, start)?;
         if unit.len() as u64 > self.limits.max_packet_bytes {
             return None;
@@ -72,11 +79,12 @@ impl Scanner<'_> {
     }
 }
 
-/// Finds all units of the stream and groups them into pictures. Between them lies the data of other tracks.
+/// Finds all units of the stream and groups them into pictures. Between them lies the data of other tracks. Pictures begin at
+/// `likely` places without another proof, and never in `taken` ones.
 pub(super) fn pictures(
     data: &[u8],
     recognizer: &Recognizer,
-    likely: &[usize],
+    (likely, taken): (&[usize], &[Range<usize>]),
     limits: Limits,
     cancel: &Cancel,
 ) -> Result<Vec<Picture>> {
@@ -85,6 +93,7 @@ pub(super) fn pictures(
         recognizer,
         limits,
         likely,
+        taken,
     };
     let mut found = Collector::default();
     let mut position = 0;

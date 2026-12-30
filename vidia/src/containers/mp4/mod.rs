@@ -41,6 +41,8 @@ mod runs;
 mod sample_entry;
 #[cfg(feature = "convert")]
 mod skeleton;
+#[cfg(any(feature = "convert", feature = "repair"))]
+mod stream;
 mod tables;
 mod tree;
 #[cfg(feature = "rewrite")]

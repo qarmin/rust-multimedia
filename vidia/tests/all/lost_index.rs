@@ -2,7 +2,7 @@
 #![cfg(all(feature = "repair", feature = "containers", feature = "codecs", feature = "h264"))]
 
 use vidia::{
-    Cancel, Limits, Threads, VideoReader,
+    Cancel, Limits, Threads, VideoReader, containers,
     media::Frame,
     repair::{Method, Outcome, RepairOptions, Repaired, repair},
 };
@@ -22,15 +22,23 @@ const SAMPLES: [&str; 10] = [
     "h264/zerolatency_refresh.mp4",
 ];
 
+fn find(data: &[u8], text: &[u8]) -> Option<usize> {
+    data.windows(text.len()).position(|bytes| bytes == text)
+}
+
 /// The data of a sample without its index and without the note that x264 leaves about its settings.
 fn without_settings(name: &str) -> Vec<u8> {
     const NOTE: &[u8] = b"x264 - core";
-    const INDEX: &[u8] = b"moov";
-    let mut data = read(name);
-    let find = |data: &[u8], text: &[u8]| data.windows(text.len()).position(|bytes| bytes == text);
+    let mut data = without_index(name);
     if let Some(note) = find(&data, NOTE) {
         data[note..note + NOTE.len()].fill(b'-');
     }
+    data
+}
+
+fn without_index(name: &str) -> Vec<u8> {
+    const INDEX: &[u8] = b"moov";
+    let mut data = read(name);
     let index = find(&data, INDEX).unwrap() - size_of::<u32>();
     let size = u32::from_be_bytes(data[index..index + size_of::<u32>()].try_into().unwrap()) as usize;
     data.drain(index..index + size);
@@ -111,4 +119,43 @@ fn lost_macroblocks_are_counted() {
         lost.first > 0 && lost.count > 0 && lost.first + lost.count <= lost.total,
         "{lost:?}"
     );
+}
+
+/// Data of the packets of the first track that is no video, and the seconds from its start to the start of the last one.
+fn sound(data: &[u8]) -> (Vec<Vec<u8>>, f64) {
+    let mut demuxer = containers::open(data, Limits::default(), &Cancel::default()).unwrap();
+    let track = demuxer.info().tracks.iter().find(|track| track.video().is_none());
+    let track = track.expect("a track of sound").clone();
+    let packets = std::iter::from_fn(|| demuxer.next_packet().unwrap()).filter(|packet| packet.track == track.id);
+    let packets: Vec<_> = packets.collect();
+    let times: Vec<_> = packets.iter().filter_map(|packet| packet.pts).collect();
+    let length = times.iter().max().unwrap() - times.iter().min().unwrap();
+    (
+        packets.into_iter().map(|packet| packet.data.into_owned()).collect(),
+        track.time_base.seconds(length),
+    )
+}
+
+#[test]
+fn sound_comes_back_with_the_pictures() {
+    for name in ["mp4/audio_moov_last.mp4", "mp4/quicktime_pcm.mov"] {
+        let original = read(name);
+        let data = without_index(name);
+        let result = crate::repair::fixed(&data);
+        assert_eq!(result.method, Method::IndexRebuilt, "{name}");
+        assert_faithful(name, &original, &result);
+        let output = result.output.to_bytes();
+        let ((old, old_length), (new, new_length)) = (sound(&original), sound(&output));
+        assert_eq!(new.concat(), old.concat(), "{name}");
+        assert!(
+            (new_length - old_length).abs() < 0.05,
+            "{name}: {new_length} {old_length}"
+        );
+        let last = |data: &[u8]| frames(data).last().unwrap().pts;
+        assert!(last(&output).is_some(), "{name}");
+        assert!(
+            matches!(repair(&output, &options()).unwrap(), Outcome::Intact),
+            "{name}"
+        );
+    }
 }

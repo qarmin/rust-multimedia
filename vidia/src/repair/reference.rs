@@ -1,5 +1,17 @@
 //! What an intact file tells about others of the same origin.
 
+#[cfg(all(
+    feature = "mp4",
+    feature = "sound",
+    any(
+        feature = "h264",
+        feature = "hevc",
+        feature = "dnxhd",
+        feature = "mjpeg",
+        feature = "prores"
+    )
+))]
+use super::sound::ReferenceSound;
 use crate::{
     containers,
     error::{Error, Result},
@@ -10,14 +22,26 @@ use crate::{
 /// Rates such as 29.97 are multiples of 1000/1001.
 const NTSC: (f64, u32) = (1000.0 / 1001.0, 1001);
 const TICKS: u32 = 1000;
-const RATE_TOLERANCE: f64 = 0.002;
+const TOLERANCE: f64 = 0.002;
 
-/// Description of the video of an intact file.
+/// Description of the video of an intact file, and of its sound where that is AAC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     pub(super) codec: VideoCodec,
     pub(super) config: Vec<u8>,
     pub(super) frame_time: TimeBase,
+    #[cfg(all(
+        feature = "mp4",
+        feature = "sound",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores"
+        )
+    ))]
+    pub(super) sound: Option<ReferenceSound>,
 }
 
 impl Reference {
@@ -28,22 +52,66 @@ impl Reference {
             .iter()
             .find_map(|track| track.video().map(|video| (track, video)))
             .ok_or_else(|| Error::Unsupported("a reference without video".to_owned()))?;
+        #[cfg(all(
+            feature = "mp4",
+            feature = "sound",
+            any(
+                feature = "h264",
+                feature = "hevc",
+                feature = "dnxhd",
+                feature = "mjpeg",
+                feature = "prores"
+            )
+        ))]
+        let sound = tracks.iter().find_map(|track| match track.kind {
+            crate::media::TrackKind::Audio { codec, .. } => ReferenceSound::new(&track.codec_config, codec),
+            _ => None,
+        });
         Ok(Self {
+            #[cfg(all(
+                feature = "mp4",
+                feature = "sound",
+                any(
+                    feature = "h264",
+                    feature = "hevc",
+                    feature = "dnxhd",
+                    feature = "mjpeg",
+                    feature = "prores"
+                )
+            ))]
+            sound,
             codec: video.codec,
             config: track.codec_config.clone(),
             frame_time: frame_time(track.frame_rate().unwrap_or(0.0)),
         })
     }
+
+    #[cfg(all(
+        feature = "mp4",
+        feature = "sound",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores"
+        )
+    ))]
+    pub(super) const fn sound(&self) -> Option<&ReferenceSound> {
+        self.sound.as_ref()
+    }
 }
 
-fn frame_time(rate: f64) -> TimeBase {
+/// Of one picture, exact for the usual rates.
+pub(super) fn frame_time(rate: f64) -> TimeBase {
     const DEFAULT: TimeBase = TimeBase::new(1, 25);
-    if !(1.0..=1000.0).contains(&rate) {
+    const PLAUSIBLE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
+    if !PLAUSIBLE.contains(&rate) {
         return DEFAULT;
     }
     let (ratio, ticks) = NTSC;
     let whole = (rate / ratio).round();
-    if (rate - rate.round()).abs() > RATE_TOLERANCE && (rate - whole * ratio).abs() < RATE_TOLERANCE {
+    if (rate - rate.round()).abs() > TOLERANCE && (rate - whole * ratio).abs() < TOLERANCE {
         return TimeBase::new(ticks, whole as u32 * TICKS);
     }
     TimeBase::new(TICKS, (rate * f64::from(TICKS)).round() as u32)

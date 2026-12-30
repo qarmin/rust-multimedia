@@ -24,6 +24,18 @@ mod intra;
 mod judge;
 mod reference;
 mod salvage;
+#[cfg(all(
+    feature = "mp4",
+    feature = "sound",
+    any(
+        feature = "h264",
+        feature = "hevc",
+        feature = "dnxhd",
+        feature = "mjpeg",
+        feature = "prores"
+    )
+))]
+mod sound;
 
 use std::{fmt, iter};
 
@@ -82,8 +94,9 @@ pub enum Method {
     DescriptionMended,
     /// The beginning of the file is damaged, the description of the tracks was found by searching the whole file.
     HeadersFound,
-    /// The index is lost; the pictures were found one by one and have a new one. The sound is lost, and the frame rate is
-    /// a guess where the stream does not tell.
+    /// The index is lost; the pictures were found one by one and have a new one. So was one track of sound between them: AAC, AC-3,
+    /// MPEG audio, AMR and samples without compression, others are lost. Rates of the sound and of the pictures that the streams do
+    /// not tell are those that fit each other.
     IndexRebuilt,
 }
 
@@ -109,8 +122,8 @@ pub struct Repaired<'a> {
     pub frames_lost: u64,
     /// Packets of sound and other tracks in the new file.
     pub other_packets: u64,
-    /// Packets of sound that were readable but broken, and left out. `None` when nothing tells whether there was any: sound is not
-    /// found without its index, which is the case for [`Method::IndexRebuilt`] and for an index that is cut in front of it.
+    /// Packets of sound that were readable but broken, and left out. `None` when nothing tells how much there was: without an
+    /// index only what can be read is found, which is the case for [`Method::IndexRebuilt`] and for an index that is cut in front of it.
     pub sound_lost: Option<u64>,
     /// Every picture of the new file decodes without an error.
     pub verified: bool,
@@ -314,19 +327,25 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
             feature = "prores"
         )
     ))]
-    let rebuilt = |demuxer: crate::containers::mp4::bare::BareDemuxer<'a>| {
+    #[cfg_attr(
+        not(feature = "sound"),
+        expect(unused_mut, unused_variables, reason = "no sound is searched for")
+    )]
+    let rebuilt = |mut demuxer: crate::containers::mp4::bare::BareDemuxer<'a>, is_rate_known: bool| {
         let options = options.for_part(SEARCH_SHARE);
+        #[cfg(feature = "sound")]
+        sound::add(data, &mut demuxer, is_rate_known, &options)?;
         salvage::salvage(Box::new(demuxer), data, Method::IndexRebuilt, None, &options)
     };
     #[cfg(all(feature = "mp4", any(feature = "dnxhd", feature = "mjpeg", feature = "prores")))]
-    if let Some(demuxer) = intra::open(data, options)?
-        && let Some(result) = rebuilt(demuxer)?
+    if let Some((demuxer, is_rate_known)) = intra::open(data, options)?
+        && let Some(result) = rebuilt(demuxer, is_rate_known)?
     {
         return Ok(Some(result));
     }
     #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
     if let Some(found) = bare::open(data, &options.for_part(SEARCH_SHARE))?
-        && let Some(result) = rebuilt(found.demuxer)?
+        && let Some(result) = rebuilt(found.demuxer, found.is_rate_known)?
     {
         return Ok(Some(Repaired {
             has_guessed_settings: found.has_guessed_settings,

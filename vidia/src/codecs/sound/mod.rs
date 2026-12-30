@@ -22,6 +22,19 @@ mod frames;
 pub(crate) mod headers;
 #[cfg(all(feature = "check", feature = "sound"))]
 mod mpeg;
+#[cfg(all(
+    feature = "repair",
+    feature = "sound",
+    feature = "mp4",
+    any(
+        feature = "h264",
+        feature = "hevc",
+        feature = "dnxhd",
+        feature = "mjpeg",
+        feature = "prores"
+    )
+))]
+pub(crate) mod search;
 #[cfg(all(feature = "check", feature = "sound"))]
 mod stream;
 #[cfg(feature = "convert")]

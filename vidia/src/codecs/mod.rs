@@ -1,6 +1,23 @@
 //! Video decoders behind one push and pull interface.
 
-#[cfg(any(feature = "flv", feature = "mpegts", feature = "mpegps", feature = "convert"))]
+#[cfg(any(
+    feature = "flv",
+    feature = "mpegts",
+    feature = "mpegps",
+    feature = "convert",
+    all(
+        feature = "repair",
+        feature = "sound",
+        feature = "mp4",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores"
+        )
+    )
+))]
 pub(crate) mod aac;
 #[cfg(feature = "av1")]
 #[cfg_attr(

@@ -10,7 +10,7 @@ Every line is a cargo feature. All of them are on by default, `containers` and `
 
 | container | files | check | repair |
 |---|---|---|---|
-| `mp4` | MP4, MOV, M4V, 3GP, also fragmented | yes | yes, also without an index (H.264 and HEVC, without sound) |
+| `mp4` | MP4, MOV, M4V, 3GP, also fragmented | yes | yes, also without an index (H.264 and HEVC with their sound) |
 | `mkv` | Matroska, WebM | yes, with checksums | yes |
 | `avi` | AVI, OpenDML | yes | yes |
 | `flv` | FLV with Enhanced RTMP | yes | yes |

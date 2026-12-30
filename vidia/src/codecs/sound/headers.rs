@@ -2,7 +2,8 @@
 
 #[cfg(any(
     feature = "convert",
-    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps")),
+    all(feature = "repair", feature = "sound", feature = "mp4")
 ))]
 use super::ac3;
 
@@ -91,7 +92,8 @@ pub(crate) fn adts_frame(data: &[u8]) -> Option<Frame> {
 /// not taken apart.
 #[cfg(any(
     feature = "convert",
-    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps"))
+    all(feature = "rewrite", any(feature = "mpegts", feature = "mpegps")),
+    all(feature = "repair", feature = "sound", feature = "mp4")
 ))]
 pub(crate) fn ac3_frame(data: &[u8]) -> Option<Frame> {
     const BLOCK: u32 = 256;
