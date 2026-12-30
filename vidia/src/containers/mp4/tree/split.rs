@@ -28,7 +28,7 @@ fn header(region: &[u8], at: usize) -> Option<Header> {
         }
         size => (HEADER, size as usize),
     };
-    (front..=rest.len()).contains(&size).then_some(Header {
+    (front..=rest.len()).contains(&size).then(|| Header {
         name,
         start: at + front,
         end: at + size,
@@ -169,4 +169,19 @@ pub(super) fn split<'a>(level: Level, region: &'a [u8], damage: &mut Damage) -> 
         at = found.end;
     }
     boxes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_beyond_every_address_is_no_box() {
+        let mut region = vec![0; 8];
+        region.extend(1_u32.to_be_bytes());
+        region.extend(b"free");
+        region.extend(u64::MAX.to_be_bytes());
+        assert!(header(&region, 8).is_none());
+        assert!(!tiles(&region[8..]));
+    }
 }
