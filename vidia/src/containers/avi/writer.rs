@@ -7,7 +7,7 @@ use super::{
     chunk::{FourCc, LIST, RIFF},
     lost::silence,
     open_dml::{IndexEntry, Place, index_of_indexes, index_of_list},
-    stream::{LENGTH_AT, RATE_AT, SAMPLE_SIZE_AT, SCALE_AT, START_AT, Stream},
+    stream::{BLOCK_AT, LENGTH_AT, RATE_AT, SAMPLE_SIZE_AT, SCALE_AT, START_AT, Stream},
 };
 use crate::{
     containers::{
@@ -68,7 +68,6 @@ pub(super) fn set(payload: &mut [u8], at: usize, value: u32) {
 /// Tells how fast sound is played whose program had not written it yet.
 fn set_speed(stream: &Stream, new: &NewStream, id: FourCc, payload: &mut [u8]) {
     const BYTES_PER_SECOND_AT: usize = 8;
-    const BLOCK_AT: usize = 12;
     let base = stream.track.time_base;
     if id == STRH {
         set(payload, SCALE_AT, base.numerator);
@@ -95,8 +94,8 @@ impl AviDemuxer<'_> {
     fn main_header(&self, frames: u32, streams: &[NewStream]) -> Vec<u8> {
         let stored = self
             .header
-            .child(self.head, AVIH)
-            .map(|main| main.payload(self.head).to_vec());
+            .child(&self.head, AVIH)
+            .map(|main| main.payload(&self.head).to_vec());
         let mut main = stored.filter(|main| main.len() >= MAIN_HEADER).unwrap_or_else(|| {
             const SIZE_AT: usize = 32;
             let mut main = vec![0; MAIN_HEADER];
@@ -128,12 +127,15 @@ impl AviDemuxer<'_> {
         let first_frames = indexes.map_or(frames, |indexes| indexes.first_frames);
         let mut header = Vec::new();
         write_chunk(&mut header, AVIH, &self.main_header(first_frames, streams));
-        let lists = self.header.children(self.head).filter(|chunk| chunk.list == Some(STRL));
+        let lists = self
+            .header
+            .children(&self.head)
+            .filter(|chunk| chunk.list == Some(STRL));
         let lists = lists.zip(&self.streams).zip(streams);
         for ((list, old), new) in lists.filter(|(_, new)| new.number.is_some()) {
             let mut stream = Vec::new();
-            for child in list.children(self.head).filter(|child| child.id != INDX) {
-                let mut payload = child.payload(self.head).to_vec();
+            for child in list.children(&self.head).filter(|child| child.id != INDX) {
+                let mut payload = child.payload(&self.head).to_vec();
                 if child.id == STRH {
                     set(&mut payload, START_AT, new.start as u32);
                     set(&mut payload, LENGTH_AT, new.ticks as u32);

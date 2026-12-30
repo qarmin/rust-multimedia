@@ -93,7 +93,8 @@ pub(super) fn mend(data: &[u8], cancel: &Cancel) -> Option<MendedHead> {
     let segment = walk.segment?;
     let ends_too_early = segment.end.is_some_and(|stated| is_inside(data, stated, end));
     let number = wrong_number(data, end, &walk);
-    if damage.is_empty() && !ends_too_early && number.is_none() {
+    let codec = wrong_codec(data, end, &walk);
+    if damage.is_empty() && !ends_too_early && number.is_none() && codec.is_none() {
         return None;
     }
     if bytes.is_empty() {
@@ -103,6 +104,10 @@ pub(super) fn mend(data: &[u8], cancel: &Cancel) -> Option<MendedHead> {
     if let Some(patch) = number {
         *bytes.get_mut(patch.offset)? = patch.value;
         damage.push(("number of a Matroska track", patch.offset));
+    }
+    if let Some(patch) = codec {
+        *bytes.get_mut(patch.offset)? = patch.value;
+        damage.push(("codec of a Matroska track", patch.offset));
     }
     if ends_too_early {
         forget_size(bytes.get_mut(segment.offset + size_of::<u32>()..segment.start)?);
@@ -249,11 +254,11 @@ fn sizes(bytes: &[u8], place: &walk::Place, patches: &mut Vec<Patch>) {
     }
 }
 
-/// The number of the only track without blocks, when the blocks name another one.
-fn wrong_number(data: &[u8], first_cluster: usize, walk: &Walk) -> Option<Patch> {
-    let mut used = Vec::new();
+/// The tracks of the first blocks, as many as are looked at, and the first frame of each.
+fn first_blocks(data: &[u8], first_cluster: usize) -> Vec<(u64, &[u8])> {
+    let mut found = Vec::new();
     let mut position = first_cluster;
-    while used.len() < MOST_BLOCKS
+    while found.len() < MOST_BLOCKS
         && let Ok(cluster) = Element::read(data, position)
         && cluster.id == id::CLUSTER
     {
@@ -263,11 +268,51 @@ fn wrong_number(data: &[u8], first_cluster: usize, walk: &Walk) -> Option<Patch>
             id::BLOCK_GROUP => child.child(data, id::BLOCK),
             _ => None,
         });
-        let numbers = blocks.filter_map(|block| Some(Block::parse(block.payload(data))?.track));
-        used.extend(numbers.take(MOST_BLOCKS));
+        let first_frames = blocks.filter_map(|block| {
+            let payload = block.payload(data);
+            let block = Block::parse(payload)?;
+            let &(start, end) = block.frames.first()?;
+            Some((block.track, payload.get(start..end)?))
+        });
+        found.extend(first_frames.take(MOST_BLOCKS));
         let Some(end) = cluster.end else { break };
         position = end;
     }
+    found
+}
+
+/// The last byte of the name of VP8 or VP9, when the key pictures are of the other one.
+fn wrong_codec(data: &[u8], first_cluster: usize, walk: &Walk) -> Option<Patch> {
+    if walk.vpx.is_empty() {
+        return None;
+    }
+    let blocks = first_blocks(data, first_cluster);
+    walk.vpx.iter().find_map(|&(track, name)| {
+        let frames = || {
+            blocks
+                .iter()
+                .filter(|(found, _)| *found == track)
+                .map(|&(_, frame)| frame)
+        };
+        let is_vp8 = |frame: &[u8]| frame.get(3..6) == Some(&[0x9D, 0x01, 0x2A]);
+        let is_vp9 = |frame: &[u8]| {
+            frame.first().is_some_and(|first| first >> 6 == 2) && frame.get(1..4) == Some(&[0x49, 0x83, 0x42])
+        };
+        let value = match (frames().any(is_vp8), frames().any(is_vp9)) {
+            (true, false) => b'8',
+            (false, true) => b'9',
+            _ => return None,
+        };
+        (value != name.value).then_some(Patch { value, ..name })
+    })
+}
+
+/// The number of the only track without blocks, when the blocks name another one.
+fn wrong_number(data: &[u8], first_cluster: usize, walk: &Walk) -> Option<Patch> {
+    let used: Vec<u64> = first_blocks(data, first_cluster)
+        .iter()
+        .map(|(track, _)| *track)
+        .collect();
     let is_described = |number: &u64| walk.tracks.iter().any(|track| track.value == *number);
     let mut lost = used.iter().filter(|number| !is_described(number));
     let &number = lost.next()?;

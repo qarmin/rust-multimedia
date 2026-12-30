@@ -1,5 +1,7 @@
 //! Chunks of a file that lost the list which describes its streams.
 
+use std::borrow::Cow;
+
 use super::{
     AviDemuxer, HDRL, STRF, STRH, STRL,
     chunk::{Chunk, FourCc, LIST},
@@ -123,7 +125,7 @@ impl<'a> AviDemuxer<'a> {
         cancel: &Cancel,
     ) -> Result<Self> {
         let mut demuxer = Self::empty(data, limits, cancel);
-        demuxer.head = head;
+        demuxer.head = Cow::Borrowed(head);
         let header = Chunk::read(head, 0)?;
         demuxer.header = header;
         demuxer.read_header(&header)?;

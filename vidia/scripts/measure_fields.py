@@ -41,6 +41,8 @@ TIMEOUT_SECONDS = 600
 VIDEO, SOUND = 0, 1
 MATROSKA = (".mkv", ".webm")
 BLOCK_HEADER = 4
+FLASH = ".flv"
+FLASH_HEADER = 11
 INTRODUCTION = (
     "Written by `scripts/measure_fields.py`: every byte of a sample that is not data of a picture or of sound is damaged once, by "
     "flipping the lowest bit, the highest or all of them, and the file is repaired. The shares are means over all these files: "
@@ -76,6 +78,13 @@ def data_ranges(path: Path) -> list[tuple[int, int]]:
     # in Matroska it is the place of the block, which begins with track, time and flags
     header = BLOCK_HEADER if path.suffix in MATROSKA else 0
     starts = [(int(p["pos"]) + header, int(p["size"])) for p in found if "pos" in p]
+    if path.suffix == FLASH:
+        data = path.read_bytes()
+        # it is the place of the tag, whose data ends with the packet
+        ends = [
+            (place + FLASH_HEADER + int.from_bytes(data[place + 1 : place + 4], "big"), size) for place, size in starts
+        ]
+        return [(end - size, end) for end, size in ends]
     return [(start, start + size) for start, size in starts]
 
 

@@ -16,13 +16,14 @@ use crate::containers::{
     Demuxer,
     undescribed::{MOST_BYTES, MOST_PACKETS},
 };
+#[cfg(feature = "flv")]
+use crate::media::{MediaInfo, VideoCodec};
 use crate::{
     containers::undescribed::{Description, Remains},
     error::Result,
+    format::ContainerFormat,
     media::{Packet, Track, TrackKind},
 };
-#[cfg(feature = "flv")]
-use crate::{format::ContainerFormat, media::MediaInfo};
 
 /// Fewer packets of a track say too little about it.
 const LEAST_PACKETS: usize = 5;
@@ -45,10 +46,35 @@ pub(super) fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Opti
         return Ok(Some(result));
     }
     #[cfg(feature = "flv")]
-    if let Some(result) = flash(data, options)? {
+    if let Some(result) = flash(data, Wanted::AllPictures, options)? {
         return Ok(Some(result));
     }
     Ok(None)
+}
+
+/// For files whose settings of H.264 or HEVC are damaged, so that good pictures do not decode. `None` when others are no better.
+pub(super) fn with_new_settings<'a>(
+    data: &'a [u8],
+    known: &Repaired<'_>,
+    options: &RepairOptions,
+) -> Result<Option<Repaired<'a>>> {
+    const LEAST_LOST: u64 = 5;
+    /// With wrong settings few pictures decode, or only some of each group.
+    const SHARE: u64 = 3;
+    let is_strange = known.frames_lost >= LEAST_LOST && known.frames_lost * SHARE > known.frames_kept;
+    if !is_strange || options.only_known_settings || options.keep_damaged {
+        return Ok(None);
+    }
+    let result = match ContainerFormat::detect(data) {
+        #[cfg(feature = "flv")]
+        Some(ContainerFormat::Flv) => flash(data, Wanted::AllPictures, options)?,
+        #[cfg(feature = "mkv")]
+        Some(ContainerFormat::Matroska) => matroska(data, options)?,
+        _ => None,
+    };
+    let is_better =
+        |new: &Repaired<'_>| new.frames_kept > known.frames_kept && new.other_packets >= known.other_packets;
+    Ok(result.filter(is_better))
 }
 
 #[cfg(feature = "mkv")]
@@ -83,18 +109,31 @@ fn matroska<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repair
 pub(super) fn of_opened<'a>(data: &'a [u8], info: &MediaInfo, options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
     let is_flash = ContainerFormat::detect(data) == Some(ContainerFormat::Flv);
     if is_flash && info.tracks.iter().any(FlvDemuxer::is_undescribed) {
-        return flash(data, options);
+        return flash(data, Wanted::Undescribed, options);
     }
     Ok(None)
 }
 
+/// Tracks that are described anew.
 #[cfg(feature = "flv")]
-fn flash<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Undescribed,
+    /// Also H.264 and HEVC with settings, which are damaged.
+    AllPictures,
+}
+
+#[cfg(feature = "flv")]
+fn flash<'a>(data: &'a [u8], wanted: Wanted, options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
     let Some(mut demuxer) = FlvDemuxer::recover(data, options.limits, options.control.flag()) else {
         return Ok(None);
     };
     let mut tracks = demuxer.info().tracks.clone();
-    tracks.retain(FlvDemuxer::is_undescribed);
+    let has_units = |track: &Track| {
+        let video = track.video();
+        video.is_some_and(|video| matches!(video.codec, VideoCodec::H264 | VideoCodec::Hevc))
+    };
+    tracks.retain(|track| FlvDemuxer::is_undescribed(track) || wanted == Wanted::AllPictures && has_units(track));
     let mut packets: Vec<Packet<'_>> = Vec::new();
     let mut bytes = 0;
     while packets.len() < MOST_PACKETS && bytes < MOST_BYTES {

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "asf")]
 pub(crate) mod asf;
+#[cfg(any(feature = "flv", feature = "mkv"))]
+mod avc_record;
 #[cfg(feature = "avi")]
 mod avi;
 #[cfg(feature = "convert")]

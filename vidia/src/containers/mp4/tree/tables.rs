@@ -57,7 +57,7 @@ fn mend_count(table: &mut Node<'_>, (front, record): (usize, usize), damage: &mu
             .is_some_and(|name| UNUSED.iter().any(|unused| unused == name));
         !is_reserved && surplus.iter().any(|&byte| byte != 0)
     };
-    if held > 0 && differs_in_a_byte(count, held) && (count > held || is_surplus_used()) {
+    if (held > 0 || room == 0) && differs_in_a_byte(count, held) && (count > held || is_surplus_used()) {
         table.set(count_at, &held.to_be_bytes());
         damage.note(WRONG_COUNT);
     }

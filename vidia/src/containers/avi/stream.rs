@@ -17,8 +17,8 @@ use crate::{
 pub(super) const TYPE_UNKNOWN: FourCc = *b"none";
 pub(super) const TYPE_VIDEO: FourCc = *b"vids";
 /// Frames of DV together with the sound in them.
-const TYPE_INTERLEAVED: FourCc = *b"iavs";
-const VPRP: FourCc = *b"vprp";
+pub(super) const TYPE_INTERLEAVED: FourCc = *b"iavs";
+pub(super) const VPRP: FourCc = *b"vprp";
 const HANDLER_AT: usize = 4;
 pub(super) const SCALE_AT: usize = 20;
 pub(super) const RATE_AT: usize = 24;
@@ -32,7 +32,6 @@ pub(super) const FORMAT_AC3: [u8; 2] = 0x2000_u16.to_le_bytes();
 pub(super) const FORMAT_DTS: [u8; 2] = 0x2001_u16.to_le_bytes();
 pub(super) const FORMAT_MPEG: [u8; 2] = 0x50_u16.to_le_bytes();
 pub(super) const FORMAT_MP3: [u8; 2] = 0x55_u16.to_le_bytes();
-#[cfg(feature = "rewrite")]
 pub(super) const FORMAT_PCM: [u8; 2] = 1_u16.to_le_bytes();
 #[cfg(feature = "rewrite")]
 const FORMAT_FLOAT: [u8; 2] = 3_u16.to_le_bytes();
@@ -43,6 +42,8 @@ const BITS_AT: usize = 14;
 const UNSIGNED_BITS: [u8; 2] = 8_u16.to_le_bytes();
 #[cfg(feature = "rewrite")]
 const UNSIGNED_SILENCE: u8 = 0x80;
+/// Bytes of a sample of all channels.
+pub(super) const BLOCK_AT: usize = 12;
 /// The format is in a longer structure.
 const FORMAT_EXTENSIBLE: [u8; 2] = 0xFFFE_u16.to_le_bytes();
 /// Bytes of a `WAVEFORMATEX` in front of what a codec adds.

@@ -17,6 +17,7 @@ pub(super) const UNUSED: [FourCc; 3] = [*b"free", *b"skip", *b"wide"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Level {
     Movie,
+    Fragments,
     Track,
     Edits,
     Media,
@@ -32,6 +33,7 @@ impl Level {
     pub(super) const fn of(parent: Self, child: FourCc) -> Option<Self> {
         match (parent, child) {
             (Self::Movie, kind::TRAK) => Some(Self::Track),
+            (Self::Movie, kind::MVEX) => Some(Self::Fragments),
             (Self::Track, kind::EDTS) => Some(Self::Edits),
             (Self::Track, kind::MDIA) => Some(Self::Media),
             (Self::Media, kind::MINF) => Some(Self::Information),
@@ -55,6 +57,13 @@ pub(super) const fn legal(level: Level) -> &'static [FourCc] {
                 &[
                     *b"mvhd", *b"trak", *b"mvex", *b"udta", *b"meta", *b"iods", *b"cmov", *b"ctab", *b"clip", *b"prfl",
                     *b"pssh", *b"rmra", *b"uuid", *b"free", *b"skip", *b"wide",
+                ]
+            }
+        }
+        Level::Fragments => {
+            const {
+                &[
+                    *b"mehd", *b"trex", *b"leva", *b"trep", *b"uuid", *b"free", *b"skip", *b"wide",
                 ]
             }
         }
@@ -114,8 +123,9 @@ pub(super) const fn legal(level: Level) -> &'static [FourCc] {
 
 /// Whether the box holds the tracks or their tables, so that it has no place on another level.
 pub(super) fn is_structure(name: FourCc) -> bool {
-    const LEVELS: [Level; 7] = [
+    const LEVELS: [Level; 8] = [
         Level::Movie,
+        Level::Fragments,
         Level::Track,
         Level::Edits,
         Level::Media,
@@ -133,6 +143,7 @@ pub(super) fn is_structure(name: FourCc) -> bool {
 pub(super) const fn needed(level: Level) -> (&'static [&'static [FourCc]], &'static [FourCc]) {
     match level {
         Level::Movie => const { (&[&[kind::MVHD], &[kind::TRAK]], &[kind::MVEX]) },
+        Level::Fragments => const { (&[&[kind::TREX]], &[]) },
         Level::Track => const { (&[&[kind::TKHD], &[kind::MDIA]], &[kind::EDTS]) },
         Level::Edits => const { (&[&[kind::ELST]], &[]) },
         Level::Media => const { (&[&[kind::MDHD], &[kind::HDLR], &[kind::MINF]], &[]) },
@@ -227,6 +238,7 @@ pub(super) fn fits(name: FourCc, payload: &[u8]) -> bool {
                     .iter()
                     .any(|record| Some(length - 8) == count.checked_mul(*record))
         }
+        b"trex" => length == 24,
         b"dref" => length >= 20,
         b"vmhd" => length == 12,
         b"smhd" => length == 8,

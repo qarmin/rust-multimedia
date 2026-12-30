@@ -4,6 +4,7 @@
 //! A movie box in which all boxes follow each other and all needed ones are there is never touched. What is corrected is written into a new
 //! movie box, which takes the place of the old one.
 
+mod defaults;
 mod entries;
 mod names;
 mod split;
@@ -175,6 +176,7 @@ pub(super) fn mend(data: &[u8], moov: &Mp4Box<'_>) -> Option<MendedMovie> {
     for track in movie.children_mut().iter_mut().filter(|node| node.kind == kind::TRAK) {
         entries::mend_track(track, &mut damage);
     }
+    defaults::mend(&mut movie, &mut damage);
     tables::mend_chunks(&mut movie, &mut damage);
     times::mend(&mut movie, &mut damage);
     if damage.0.is_empty() || movie.child(kind::TRAK).is_none() {
@@ -239,8 +241,9 @@ fn give_names(level: Level, boxes: &mut [(FourCc, &[u8])], damage: &mut Damage) 
     if boxes.iter().all(|&(name, _)| is_legal(name)) {
         return;
     }
+    let is_repeated = |choices: &[FourCc]| matches!(*choices, [kind::TRAK | kind::TREX]);
     let mut rename = |choices: &[FourCc], may_be: &dyn Fn(FourCc, FourCc) -> bool| {
-        if boxes.iter().any(|(name, _)| choices.contains(name)) && choices != [kind::TRAK] {
+        if boxes.iter().any(|(name, _)| choices.contains(name)) && !is_repeated(choices) {
             return;
         }
         loop {
@@ -256,7 +259,7 @@ fn give_names(level: Level, boxes: &mut [(FourCc, &[u8])], damage: &mut Damage) 
                 *name = right;
                 damage.note("moov box: a box with a damaged name");
             }
-            if choices != [kind::TRAK] {
+            if !is_repeated(choices) {
                 break;
             }
         }

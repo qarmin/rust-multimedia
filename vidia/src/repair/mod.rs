@@ -207,8 +207,9 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
     let mended = with_mended_description(data, options)?;
     let is_misdescribed = matches!(mended, Mended::Useless);
     if let Mended::Repaired(result) = mended {
+        let result = with_best_settings(data, *result, options)?;
         options.control.finish();
-        return Ok(Outcome::Repaired(result));
+        return Ok(Outcome::Repaired(Box::new(result)));
     }
     let attempts = opened.map(|demuxer| (Method::Rewritten, demuxer)).into_iter();
     let search = || {
@@ -236,6 +237,7 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
                 "no picture could be decoded".clone_into(&mut reason);
             }
             Ok(Some(result)) => {
+                let result = with_best_settings(data, result, options)?;
                 options.control.finish();
                 return Ok(Outcome::Repaired(Box::new(result)));
             }
@@ -260,6 +262,29 @@ pub fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Outcome<'a>
     options.control.check()?;
     options.control.finish();
     Ok(Outcome::Unrecoverable(reason))
+}
+
+/// The same with settings found by trying them out, when those of the file are damaged.
+#[cfg_attr(
+    not(all(
+        feature = "mp4",
+        feature = "sound",
+        any(feature = "mkv", feature = "flv", feature = "avi"),
+        any(feature = "h264", feature = "hevc")
+    )),
+    expect(unused_variables, clippy::unnecessary_wraps, reason = "no settings can be found")
+)]
+fn with_best_settings<'a>(data: &'a [u8], result: Repaired<'a>, options: &RepairOptions) -> Result<Repaired<'a>> {
+    #[cfg(all(
+        feature = "mp4",
+        feature = "sound",
+        any(feature = "mkv", feature = "flv", feature = "avi"),
+        any(feature = "h264", feature = "hevc")
+    ))]
+    if let Some(better) = undescribed::with_new_settings(data, &result, options)? {
+        return Ok(better);
+    }
+    Ok(result)
 }
 
 /// What a file with corrected descriptions of its tracks gives.

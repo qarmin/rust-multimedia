@@ -11,6 +11,7 @@ use super::{
         CODECS, Count, DOC_READ_VERSION, DOC_TYPE, DOC_VERSION, MAX_ID_LENGTH, MAX_SIZE_LENGTH, READ_VERSION, children,
     },
 };
+use crate::{containers::avc_record, search::only_difference};
 
 const DOC_TYPES: [&[u8]; 2] = [b"matroska", b"webm"];
 const TYPE_SUBTITLE: u8 = 0x11;
@@ -54,23 +55,24 @@ pub(super) struct Walk {
     /// Values that something else in the file tells to be wrong.
     pub(super) patches: Vec<Patch>,
     pub(super) tracks: Vec<TrackNumber>,
+    /// Tracks of VP8 and VP9, whose names differ in the last byte only, and where that is.
+    pub(super) vpx: Vec<(u64, Patch)>,
     pub(super) segment: Option<Element>,
     /// Where the first cluster begins.
     pub(super) cluster: Option<usize>,
 }
 
-/// The only byte in which two strings of the same length differ.
-fn only_difference(right: &[u8], found: &[u8]) -> Option<(usize, u8)> {
-    if right.len() != found.len() {
-        return None;
+/// The wrong byte in `avcC` or `hvcC`. Early files with HEVC have a zero for a version.
+fn wrong_byte_of_settings(codec: &[u8], settings: &[u8]) -> Option<(usize, u8)> {
+    const VERSION: u8 = 1;
+    match codec {
+        b"V_MPEG4/ISO/AVC" => avc_record::wrong_byte(settings),
+        b"V_MPEGH/ISO/HEVC" => settings
+            .first()
+            .filter(|&&version| version > VERSION)
+            .map(|_| (0, VERSION)),
+        _ => None,
     }
-    let mut different = right
-        .iter()
-        .zip(found)
-        .enumerate()
-        .filter(|(_, (right, found))| right != found);
-    let (at, (&right, _)) = different.next()?;
-    different.next().is_none().then_some((at, right))
 }
 
 fn is_odd(element: &Element, end: usize) -> bool {
@@ -260,14 +262,30 @@ impl Walk {
         };
         let name = codec.string(data);
         if !CODECS.contains(&name) {
-            let near = |known: &&[u8]| only_difference(known, name).is_some();
-            let mut known = CODECS.into_iter().filter(near);
-            if let Some(first) = known.next() {
+            const VP8: &[u8] = b"V_VP8";
+            let is_near = |known: &&[u8]| only_difference(known, name).is_some();
+            let known: Vec<&[u8]> = CODECS.into_iter().filter(is_near).collect();
+            if !known.is_empty() {
                 self.problem("codec of a Matroska track");
-                for known in std::iter::once(first).chain(known) {
-                    self.suggest(known, name, codec.start);
-                }
             }
+            // the first pictures tell VP8 and VP9 apart
+            let is_last_letter = known.contains(&VP8) && known.len() > 1;
+            for known in known.into_iter().filter(|known| !is_last_letter || *known == VP8) {
+                self.suggest(known, name, codec.start);
+            }
+        }
+        if let (b"V_VP8" | b"V_VP9", Some(number), Some(&value)) = (name, self.tracks.last(), name.last()) {
+            let offset = codec.start + name.len() - 1;
+            self.vpx.push((number.value, Patch { offset, value }));
+        }
+        if let Some(settings) = child(id::CODEC_PRIVATE)
+            && let Some((at, value)) = wrong_byte_of_settings(name, settings.payload(data))
+        {
+            self.problem("settings of a Matroska track");
+            self.patches.push(Patch {
+                offset: settings.start + at,
+                value,
+            });
         }
         let by_name = match name.first_chunk() {
             Some(b"V_") => TYPE_VIDEO as u8,

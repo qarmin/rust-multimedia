@@ -110,3 +110,24 @@ fn fields_that_the_rest_tells_come_back() {
         );
     }
 }
+
+#[test]
+fn what_leads_to_fragments_comes_back() {
+    const FIRST: &[FourCc] = &[kind::MVEX, kind::TREX];
+    const TIMES: &[FourCc] = &[kind::TRAK, kind::MDIA, kind::MINF, kind::STBL, kind::STTS];
+    let data = sample("mp4/fragmented.mp4");
+    let mut failed = Vec::new();
+    // sizes and names, the track, its description and the number of entries of an empty table
+    let places = (0..8)
+        .map(|at| (&FIRST[..1], at))
+        .chain((0..8).chain(12..20).map(|at| (FIRST, at)))
+        .chain((12..16).map(|at| (TIMES, at)));
+    for (path, at) in places {
+        for mask in [0x01, 0x80, 0xFF] {
+            if !is_undone(&data, path, at, mask) {
+                failed.push((path.len(), at, mask));
+            }
+        }
+    }
+    assert_eq!(failed, []);
+}

@@ -6,7 +6,7 @@ use super::{
     index::{is_packet, stream_of},
     is_auxiliary, is_chunk_with_data,
 };
-use crate::media::TrackKind;
+use crate::{media::TrackKind, search::only_difference};
 
 impl AviDemuxer<'_> {
     /// The chunk at this place as the index has it, when either the name or the size in its header is damaged. With both
@@ -22,14 +22,15 @@ impl AviDemuxer<'_> {
         let id: FourCc = *self.data.get(offset..)?.first_chunk()?;
         let own_size = u32::from_le_bytes(*self.data.get(offset + id.len()..)?.first_chunk()?);
         let is_of_stream = stream_of(id) == Some(stream);
-        let is_named = is_of_stream && is_chunk_with_data(id) && is_packet(id);
+        let is_named = is_of_stream && is_chunk_with_data(id) && is_packet(id) && !self.is_misnamed(id);
         if is_named == (own_size == entry.size) {
             return None;
         }
         let is_damaged = if is_named {
             !self.leads_on(self.behind(&Chunk::of_size(offset, own_size as usize)))
         } else {
-            !is_auxiliary(id) && stream_of(id).is_none_or(|stream| stream >= self.streams.len())
+            !is_auxiliary(id)
+                && (stream_of(id).is_none_or(|stream| stream >= self.streams.len()) || self.is_misnamed(id))
         };
         let next = self.behind(&Chunk::of_size(offset, size));
         let is_whole = next >= self.data.len() || self.is_believable(next);
@@ -48,6 +49,23 @@ impl AviDemuxer<'_> {
             start,
             end: start + size,
         })
+    }
+
+    /// Whether the letters of a chunk are those of another kind of stream than its number, or nearly those of its own.
+    fn is_misnamed(&self, id: FourCc) -> bool {
+        const PICTURES: [&[u8]; 2] = [b"dc", b"db"];
+        const SOUND: &[u8] = b"wb";
+        let [_, _, letters @ ..] = &id;
+        let Some(stream) = stream_of(id).and_then(|stream| self.streams.get(stream)) else {
+            return false;
+        };
+        let is_near = |right: &[u8]| only_difference(right, letters).is_some();
+        let is_of_pictures = PICTURES.contains(&letters.as_slice());
+        match stream.track.kind {
+            TrackKind::Video(_) => !is_of_pictures && (letters == SOUND || PICTURES.into_iter().any(is_near)),
+            TrackKind::Audio { .. } => is_of_pictures || is_near(SOUND),
+            TrackKind::Other => false,
+        }
     }
 
     /// Whether a chunk may end here: in front of another one, of zeros that fill the file up, or at the end of the file.

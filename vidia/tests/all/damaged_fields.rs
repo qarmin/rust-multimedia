@@ -27,7 +27,9 @@ fn costs_nothing(data: &[u8], pictures: u64, fields: &[(&str, usize)]) {
         for mask in MASKS {
             let mut broken = data.to_vec();
             broken[at] ^= mask;
-            let result = fixed(&broken);
+            let Outcome::Repaired(result) = repair(&broken, &RepairOptions::default()).unwrap() else {
+                panic!("{name} {mask:#x}");
+            };
             assert_eq!(
                 (result.frames_kept, result.sound_lost),
                 (pictures, Some(0)),
@@ -96,8 +98,109 @@ fn of_matroska_without_checksums() {
         ("name of a block", block),
         ("size of a block", block + 1),
         ("track of a block", block + 3),
+        ("name of VP9 that becomes VP8", place(&data, b"V_VP9") + 4),
     ];
     costs_nothing(&data, 30, &fields);
+}
+
+#[test]
+fn of_avi() {
+    let data = read("avi/audio_mp3.avi");
+    let place = |name| place(&data, name);
+    let (pictures, sound) = (place(b"strl"), place(b"auds") - 20);
+    let format = place(b"strf");
+    let index = place(b"idx1") + 8;
+    let chunk = |name: &[u8]| {
+        let movi = data.len() / 2;
+        movi + data[movi..].windows(4).position(|found| found == name).unwrap()
+    };
+    let fields = [
+        ("name of the header", place(b"hdrl")),
+        ("size of the header", 16),
+        ("name of the first list of a stream", pictures - 8),
+        ("size of the first list of a stream", pictures - 4),
+        ("kind of the first list of a stream", pictures),
+        ("name of the header of a stream", pictures + 4),
+        ("size of the header of a stream", pictures + 8),
+        ("type of a stream", pictures + 12),
+        ("name of the format", format),
+        ("size of the format", format + 4),
+        ("size in the format", format + 8),
+        ("codec", format + 24),
+        ("size of the room for an index", place(b"JUNK") + 5),
+        ("name of the second list of a stream", sound),
+        ("size of the second list of a stream", sound + 5),
+        ("format of the sound", sound + 84),
+        ("stream of a picture", chunk(b"00dc") + 1),
+        ("letters of a picture", chunk(b"00dc") + 2),
+        ("letters of a chunk of sound", chunk(b"01wb") + 3),
+        ("size of a picture", chunk(b"00dc") + 5),
+        ("place of the first chunk in the index", index + 8),
+        ("stream of an entry of the index", index + 16 * 9 + 1),
+        ("size of an entry of the index", index + 16 * 20 + 13),
+        ("size of the last entry of the index", data.len() - 3),
+    ];
+    costs_nothing(&data, 25, &fields);
+}
+
+/// Where the tags of a kind begin.
+fn tags(data: &[u8], kind: u8) -> Vec<usize> {
+    const FILE_HEADER: usize = 13;
+    const HEADER: usize = 11;
+    const TAIL: usize = 4;
+    let next = |&start: &usize| {
+        let size = u32::from_be_bytes([0, data[start + 1], data[start + 2], data[start + 3]]) as usize;
+        Some(start + HEADER + size + TAIL).filter(|&next| next < data.len())
+    };
+    let starts = std::iter::successors(Some(FILE_HEADER), next);
+    starts.filter(|&start| data[start] == kind).collect()
+}
+
+#[test]
+fn of_flash() {
+    let data = read("flv/audio_aac.flv");
+    let (sound, video) = (tags(&data, 8), tags(&data, 9));
+    let fields = [
+        ("place of the first tag", 7),
+        ("kind of the settings of the pictures", video[0]),
+        ("codec of the settings of the pictures", video[0] + 11),
+        ("settings that become a picture", video[0] + 12),
+        ("version of the settings", video[0] + 16),
+        ("length in the settings", video[0] + 22),
+        ("mark of the settings of the sound", sound[0] + 11),
+        ("kind of a packet of sound", sound[5]),
+        ("size of a packet of sound", sound[5] + 3),
+        ("stream of a packet of sound", sound[5] + 9),
+        ("mark of a packet of sound", sound[5] + 11),
+        ("sound that becomes settings", sound[1] + 12),
+        ("mark of the last packet of sound", sound[sound.len() - 1] + 11),
+        ("size behind a picture", video[7] - 2),
+        ("kind of a picture", video[6]),
+        ("size of a picture", video[6] + 2),
+        ("codec of a picture", video[6] + 11),
+        ("picture that becomes settings", video[6] + 12),
+    ];
+    costs_nothing(&data, 25, &fields);
+}
+
+#[test]
+fn times_of_flash_are_those_of_the_neighbours() {
+    let times = |data: &[u8]| {
+        let mut demuxer = vidia::containers::open(data, Limits::default(), &Cancel::default()).unwrap();
+        let packets = std::iter::from_fn(|| demuxer.next_packet().unwrap());
+        packets.map(|packet| (packet.track, packet.pts)).collect::<Vec<_>>()
+    };
+    let data = read("flv/audio_aac.flv");
+    let whole = times(&data);
+    for tag in [tags(&data, 8)[9], tags(&data, 9)[9]] {
+        for (field, mask) in [(5, 0x01), (5, 0xFF), (4, 0x01), (7, 0x80), (7, 0xFF)] {
+            let mut broken = data.clone();
+            broken[tag + field] ^= mask;
+            let verdict = check(&broken, &CheckOptions::default()).unwrap().verdict;
+            assert_eq!(verdict, Verdict::Damaged, "{field} {mask:#x}");
+            assert!(times(&fixed(&broken).output.to_bytes()) == whole, "{field} {mask:#x}");
+        }
+    }
 }
 
 /// The few pictures that are left of a short file have large gaps between them.
