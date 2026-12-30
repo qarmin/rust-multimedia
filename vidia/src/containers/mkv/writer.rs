@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::{
     MkvDemuxer,
     element::{Children, Element, id},
+    head::belongs,
     tracks::MkvTrack,
 };
 use crate::{
@@ -400,7 +401,8 @@ impl<'a> MkvDemuxer<'a> {
         };
         let mut payload = Vec::new();
         for child in info.children(self.bytes_at(info.offset)).flatten() {
-            if !matches!(child.id, id::DURATION | id::CRC32 | id::VOID) {
+            let is_replaced = matches!(child.id, id::DURATION | id::CRC32 | id::VOID);
+            if !is_replaced && belongs(child.id, id::INFO) {
                 write_element(&mut payload, child.id, child.payload(self.bytes_at(info.offset)));
             }
         }

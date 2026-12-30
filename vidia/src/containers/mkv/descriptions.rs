@@ -7,6 +7,7 @@ use super::skeleton::{chapter_atoms, write_chapters};
 use super::{
     MkvDemuxer,
     element::{Element, id},
+    head::belongs,
     light,
     tracks::{COLOR_CODES, FULL_RANGE, INTERLACED, LIMITED_RANGE, PROGRESSIVE, Packing},
     writer::{write_element, write_unsigned},
@@ -39,7 +40,7 @@ impl MkvDemuxer<'_> {
         let bytes = self.bytes_at(parent.offset);
         for child in parent.children(bytes).map_while(Result::ok) {
             // the checksum is that of the old content
-            if matches!(child.id, id::CRC32 | id::VOID) {
+            if matches!(child.id, id::CRC32 | id::VOID) || !belongs(child.id, parent.id) {
                 continue;
             }
             match replace(&child, bytes) {

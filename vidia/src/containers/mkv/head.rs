@@ -18,6 +18,12 @@ use super::{
 };
 use crate::{Cancel, search::occurrences};
 
+/// Whether an element may lie in another one. True where nothing is known about the content of that.
+#[cfg(feature = "rewrite")]
+pub(super) fn belongs(element: u32, parent: u32) -> bool {
+    grammar::children(Some(parent)).is_none_or(|legal| legal.iter().any(|&(id, _)| id == element))
+}
+
 /// Damaged bytes looked for in one file.
 const MOST_PATCHES: usize = 16;
 /// Places in front of a contradiction where its reason is looked for.
