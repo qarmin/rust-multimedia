@@ -59,6 +59,7 @@ impl<'a> MkvDemuxer<'a> {
                 start: 0,
                 end: None,
             },
+            longer_end: None,
             segment_info,
             errors: Vec::new(),
             cursor: super::Cursor::default(),

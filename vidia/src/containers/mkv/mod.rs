@@ -97,6 +97,8 @@ pub struct MkvDemuxer<'a> {
     info: MediaInfo,
     tracks: Vec<MkvTrack<'a>>,
     segment: Element,
+    /// Where the content ends that goes on behind the stated end of the segment, once it was seen to do so.
+    longer_end: Option<usize>,
     segment_info: SegmentInfo,
     errors: Vec<Error>,
     cursor: Cursor,
@@ -168,6 +170,7 @@ impl<'a> MkvDemuxer<'a> {
             info: MediaInfo::default(),
             tracks: Vec::new(),
             segment,
+            longer_end: None,
             segment_info: SegmentInfo::default(),
             errors: Vec::new(),
             cursor: Cursor::default(),
@@ -299,6 +302,22 @@ impl<'a> MkvDemuxer<'a> {
             Element::read(self.data, offset)
                 .and_then(|cluster| Element::read(self.data, cluster.start))
                 .is_ok_and(|child| matches!(child.id, id::TIMESTAMP | id::CRC32 | id::VOID))
+        })
+    }
+
+    /// The end of the segment. What reaches over the stated one shows that bytes were added in front of it, and everything up to
+    /// the start of another file belongs to it.
+    fn end(&mut self) -> usize {
+        let length = self.data.len();
+        let stated = self.segment.end.map_or(length, |end| end.min(length));
+        if self.cursor.position <= stated {
+            return stated;
+        }
+        let (data, cancel) = (self.data, &self.cancel);
+        *self.longer_end.get_or_insert_with(|| {
+            let another_file = id::EBML.to_be_bytes();
+            let mut others = occurrences(data, stated, &another_file, cancel);
+            others.next().unwrap_or(length)
         })
     }
 
@@ -504,7 +523,6 @@ impl<'a> Demuxer<'a> for MkvDemuxer<'a> {
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet<'a>>> {
-        let end = self.segment.end.unwrap_or(self.data.len()).min(self.data.len());
         loop {
             self.cancel.check()?;
             if let Some(frame) = self.cursor.frames.pop_front() {
@@ -517,7 +535,7 @@ impl<'a> Demuxer<'a> for MkvDemuxer<'a> {
                     self.notice_gap(frame.track, &packet);
                     return Ok(Some(packet));
                 }
-            } else if self.cursor.position >= end {
+            } else if self.cursor.position >= self.end() {
                 return Ok(None);
             } else if let Some(cluster) = self.cursor.cluster {
                 self.step_cluster(cluster)?;
