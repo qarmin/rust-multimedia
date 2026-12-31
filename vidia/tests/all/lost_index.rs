@@ -1,6 +1,8 @@
 //! MP4 files without an index or with a wrong one, also those whose video says nothing about itself, as of phones and cameras.
 #![cfg(all(feature = "repair", feature = "containers", feature = "codecs", feature = "h264"))]
 
+use std::ops::Range;
+
 use vidia::{
     Cancel, Limits, Threads, VideoReader, containers,
     media::Frame,
@@ -410,4 +412,33 @@ fn a_fragmented_file_without_its_start_is_not_taken_for_another_codec() {
     assert_eq!((result.method, result.frames_lost), (Method::IndexRebuilt, 0));
     assert!(result.verified);
     assert_faithful(NAME, &original, &result);
+}
+
+/// The start of a file with only these pictures, with something else behind each of them.
+fn scattered(pictures: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
+    const OTHER: [u8; 64] = [0x55; 64];
+    let content: Vec<u8> = pictures
+        .flat_map(|picture| [picture, OTHER.to_vec()].concat())
+        .collect();
+    let size = u32::try_from(content.len() + 8).unwrap().to_be_bytes();
+    [size.as_slice(), b"mdat", &content].concat()
+}
+
+/// The numbers begin again with every key picture, so one of the pictures behind a lost one has the number that is expected.
+#[test]
+fn pictures_behind_a_long_loss_do_not_go_on_from_those_before_it() {
+    /// With the second key picture of the file.
+    const LOST: Range<usize> = 13..34;
+    let original = read("h264/many_references.mp4");
+    let pictures = packets(&original, true);
+    let left = pictures.iter().enumerate().filter(|(place, _)| !LOST.contains(place));
+    let data = scattered(left.map(|(_, picture)| picture.clone()));
+    let options = RepairOptions {
+        reference: Some(Reference::new(&original, Limits::default()).unwrap()),
+        ..options()
+    };
+    let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {
+        panic!("nothing is repaired");
+    };
+    assert!(packets(&result.output.to_bytes(), true) == pictures[..LOST.start]);
 }

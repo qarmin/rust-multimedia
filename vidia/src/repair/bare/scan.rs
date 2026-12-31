@@ -57,11 +57,12 @@ impl Scanner<'_> {
         })
     }
 
+    fn is_likely(&self, unit: &Unit) -> bool {
+        self.likely.binary_search(&unit.range.start).is_ok()
+    }
+
     /// A unit found by searching could be an accident: something has to speak for it.
     fn confirmed(&self, unit: &Unit, last: Option<&Slice>) -> bool {
-        if self.likely.binary_search(&unit.range.start).is_ok() {
-            return true;
-        }
         let next = self.unit(unit.range.end);
         match (unit.kind, last) {
             (UnitKind::Slice(slice), Some(last)) => slice.continues(last) || next.is_some(),
@@ -76,6 +77,31 @@ impl Scanner<'_> {
     fn next_start(&self, from: usize) -> Option<usize> {
         // units are shorter than 16 MB, so the length starts with a zero
         memchr(0, self.data.get(from..)?).map(|zeros| from + zeros)
+    }
+}
+
+/// Slices in a row whose numbers do not go on from the last picture: where so much is lost that the numbers begin again, one of those
+/// behind it fits by chance, and would show the picture before the loss with the changes of another scene.
+#[derive(Default)]
+struct Refused {
+    last: Option<Slice>,
+    has_several: bool,
+}
+
+impl Refused {
+    /// For a slice that belongs to those that were refused, although its number may fit, whether decoding can go on with it.
+    fn accepts(&self, unit: &Unit) -> Option<bool> {
+        let (UnitKind::Slice(slice), Some(last)) = (unit.kind, self.last.filter(|_| self.has_several)) else {
+            return None;
+        };
+        slice.continues(&last).then_some(slice.is_key || slice.restarts)
+    }
+
+    fn add(&mut self, unit: &Unit) {
+        if let UnitKind::Slice(slice) = unit.kind {
+            self.has_several = self.last.is_some_and(|last| slice.continues(&last));
+            self.last = Some(slice);
+        }
     }
 }
 
@@ -96,6 +122,7 @@ pub(super) fn pictures(
         taken,
     };
     let mut found = Collector::default();
+    let mut refused = Refused::default();
     let mut position = 0;
     let mut is_connected = false;
     let mut steps = 0_usize;
@@ -108,10 +135,17 @@ pub(super) fn pictures(
         if steps.is_multiple_of(CANCEL_INTERVAL) {
             cancel.check()?;
         }
-        let unit = scanner
-            .unit(start)
-            .filter(|unit| is_connected || scanner.confirmed(unit, found.last_slice.as_ref()));
+        let unit = scanner.unit(start).filter(|unit| {
+            let is_wanted = is_connected
+                || scanner.is_likely(unit)
+                || (refused.accepts(unit)).unwrap_or_else(|| scanner.confirmed(unit, found.last_slice.as_ref()));
+            if !is_wanted {
+                refused.add(unit);
+            }
+            is_wanted
+        });
         if let Some(unit) = unit {
+            refused = Refused::default();
             position = unit.range.end;
             is_connected = true;
             found.add(&unit);
