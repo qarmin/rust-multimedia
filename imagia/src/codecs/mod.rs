@@ -101,7 +101,7 @@ mod qoi;
 mod quantize;
 #[cfg(feature = "raw")]
 pub mod raw_own;
-#[cfg(any(feature = "gif", feature = "qoi"))]
+#[cfg(any(feature = "tiff", feature = "gif", feature = "qoi"))]
 mod realign;
 #[cfg(feature = "rle")]
 pub(crate) mod rle;
@@ -111,7 +111,7 @@ mod target_size;
 #[cfg(feature = "tga")]
 mod tga;
 #[cfg(feature = "tiff")]
-mod tiff;
+pub(crate) mod tiff;
 #[cfg(feature = "webp")]
 mod vp8l;
 #[cfg(feature = "webp")]

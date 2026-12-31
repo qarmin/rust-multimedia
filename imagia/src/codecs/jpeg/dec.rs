@@ -13,6 +13,7 @@ use core::{cell::Cell, num::Wrapping};
 use crate::prelude::*;
 
 mod output;
+pub(super) mod resume;
 
 use output::{CmykLayout, Output};
 pub(crate) use output::{Decoded, PlaneRect, Target};
@@ -470,12 +471,18 @@ impl Stream {
 }
 
 impl Stream {
-    /// A damaged or cut-away DQT leaves a table zero; the Annex K.1 tables (quality 50) are the best guess.
+    /// A damaged or cut-away DQT leaves a table zero; the best guess are the Annex K.1 tables, with the quality of the table that is left or else 50.
     fn default_missing_quant(&mut self, frame: &Frame) {
+        const MISSING_QUALITY: u8 = 50;
+        let quality = frame
+            .comps
+            .iter()
+            .find_map(|c| enc::quality_of(&self.qt[c.tq]))
+            .unwrap_or(MISSING_QUALITY);
         for c in &frame.comps {
             let table = &mut self.qt[c.tq];
             if table.iter().all(|&q| q == 0) {
-                *table = if c.tq == 0 { enc::LUMA_QUANT } else { enc::CHROMA_QUANT };
+                *table = enc::quant_table(c.tq > 0, quality);
             }
         }
     }
@@ -853,6 +860,10 @@ fn read_header(data: &[u8], partial: bool, assumed: Option<Assumed>) -> Result<(
     if partial {
         parser.stream.default_missing_quant(&frame);
     }
+    let is_missing = |&ci: &usize| parser.stream.qt[frame.comps[ci].tq] == [0; 64];
+    if !partial && scan.comps.iter().any(is_missing) {
+        return Err(corrupt("missing quantisation table"));
+    }
     check_layout(&frame, &parser.stream)?;
     Ok((frame, parser, scan))
 }
@@ -1194,7 +1205,7 @@ pub(super) fn read_coefficients(data: &[u8], limits: &Limits) -> Result<Coeffici
 }
 
 pub(super) fn read_coefficients_with(data: &[u8], limits: &Limits, damage: Damage) -> Result<Coefficients> {
-    let (frame, mut parser, first) = read_header(data, false, None)?;
+    let (frame, mut parser, first) = read_header(data, damage.keeps(), None)?;
     limits.check(frame.width as u32, frame.height as u32, frame.comps.len(), 2)?;
     let gray = frame.comps.len() == 1;
     let max_h = frame.comps.iter().map(|c| c.h).max().unwrap_or(1);

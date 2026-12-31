@@ -131,17 +131,28 @@ fn metadata_of(bytes: &[u8], format: Format, image: &Image) -> Option<Metadata> 
 }
 
 impl Decode<'_> {
-    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks; GIF, ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. A file with no recoverable picture gives the error of the partial decode.
+    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks; GIF, ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. A file with no recoverable picture gives the error of the partial decode.
     pub fn repair(self, fill: FillMode) -> Result<Repaired> {
         let (bytes, forced) = self.input();
-        let format = forced.or_else(|| Format::detect(bytes)).ok_or(Error::UnknownFormat)?;
-        let mut report = self
+        let Some(format) = forced.or_else(|| Format::detect(bytes)) else {
+            let file = crate::decode::from_picture(&self, bytes).ok_or(Error::UnknownFormat)?;
+            let format = Format::detect(&file).ok_or(Error::UnknownFormat)?;
+            let mut repaired = self.with_input(&file).format(format).repair(fill)?;
+            // samples of a TIFF have no checksum that would tell whether some are lost
+            repaired.verdict = match repaired.verdict {
+                _ if format == Format::Tiff => Verdict::Partial,
+                Verdict::Intact => Verdict::Tolerated,
+                other => other,
+            };
+            return Ok(repaired);
+        };
+        let whole = self
             .format(format)
             .orient(false)
             .to_srgb(false)
             .keep_cmyk(false)
-            .scale(Scale::Full)
-            .run_report();
+            .scale(Scale::Full);
+        let report = whole.clone().run_report();
         let (verdict, extent) = (report.verdict, report.extent);
         if verdict == Verdict::Intact {
             return Ok(Repaired {
@@ -177,29 +188,75 @@ impl Decode<'_> {
                 lossless: true,
             });
         }
-        report.fill_unrecovered(fill);
-        let image = report
-            .image
-            .ok_or_else(|| report.partial_error.unwrap_or(Error::UnknownFormat))?;
-        let (mut encoder, mut lossless) = same_format(format, image.bits());
-        let mut out = match image.encode(encoder) {
-            Err(Error::Unsupported { .. }) if encoder != Encode::Png => {
-                (encoder, lossless) = (Encode::Png, false);
-                image.encode(encoder)?
-            }
-            other => other?,
-        };
-        if let Some(metadata) = metadata_of(bytes, format, &image)
-            && let Ok(with_metadata) = crate::embed_metadata(&out, &metadata)
+        #[cfg(feature = "tiff")]
+        if (format == Format::Tiff || format == Format::Raw && report.image.is_none())
+            && let Some(file) = crate::codecs::tiff::rebase::rebased(bytes)
         {
-            out = with_metadata;
+            // a header that leads to the wrong place can look like that of a camera
+            let format = Format::detect(&file).unwrap_or(format);
+            let moved = whole.with_input(&file).format(format).run_report();
+            if moved.image.is_some() {
+                return written_back(&file, format, moved, fill, Verdict::Partial);
+            }
         }
-        Ok(Repaired {
-            bytes: out,
-            verdict,
-            extent,
-            encoder: Some(encoder),
-            lossless,
-        })
+        written_back(bytes, format, report, fill, verdict)
     }
+}
+
+/// Strips and tiles are read on their own, so there can be good ones behind the first damaged one: the rows in front of those that have only one colour at the end.
+fn rows_before_empty_end(image: &Image) -> usize {
+    fn count<T: PartialEq>(samples: &[T], row_len: usize, channels: usize) -> usize {
+        let last = &samples[samples.len() - row_len..];
+        if last.chunks_exact(channels).any(|pixel| pixel != &last[..channels]) {
+            return samples.len() / row_len;
+        }
+        let empty = samples.rchunks_exact(row_len).take_while(|&row| row == last).count();
+        samples.len() / row_len - empty
+    }
+    let channels = image.channels();
+    let row_len = image.width() as usize * channels;
+    match image.pixels() {
+        crate::Pixels::U8(samples) => count(samples, row_len, channels),
+        crate::Pixels::U16(samples) => count(samples, row_len, channels),
+    }
+}
+
+/// The picture of `report` as a new file of `format`, with the metadata of `bytes`.
+fn written_back(
+    bytes: &[u8],
+    format: Format,
+    mut report: crate::DecodeReport,
+    fill: FillMode,
+    verdict: Verdict,
+) -> Result<Repaired> {
+    let extent = report.extent;
+    if format == Format::Tiff
+        && let (Some(image), Some(extent)) = (&report.image, &mut report.extent)
+    {
+        extent.valid_rows = extent.valid_rows.max(rows_before_empty_end(image));
+    }
+    report.fill_unrecovered(fill);
+    let image = report
+        .image
+        .ok_or_else(|| report.partial_error.unwrap_or(Error::UnknownFormat))?;
+    let (mut encoder, mut lossless) = same_format(format, image.bits());
+    let mut out = match image.encode(encoder) {
+        Err(Error::Unsupported { .. }) if encoder != Encode::Png => {
+            (encoder, lossless) = (Encode::Png, false);
+            image.encode(encoder)?
+        }
+        other => other?,
+    };
+    if let Some(metadata) = metadata_of(bytes, format, &image)
+        && let Ok(with_metadata) = crate::embed_metadata(&out, &metadata)
+    {
+        out = with_metadata;
+    }
+    Ok(Repaired {
+        bytes: out,
+        verdict,
+        extent,
+        encoder: Some(encoder),
+        lossless,
+    })
 }

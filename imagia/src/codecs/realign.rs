@@ -1,9 +1,10 @@
 //! Formats without restart points (QOI, GIF) decode on after a damaged stretch, but with too many or too few pixels: everything behind it is shifted.
 
+#[cfg(any(feature = "gif", feature = "qoi"))]
 use crate::prelude::*;
 
 /// Sum of the differences between two rows of samples.
-#[cfg(feature = "qoi")]
+#[cfg(any(feature = "qoi", feature = "tiff"))]
 pub(super) fn sample_difference(a: &[u8], b: &[u8]) -> u64 {
     a.iter().zip(b).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum()
 }
@@ -11,6 +12,7 @@ pub(super) fn sample_difference(a: &[u8], b: &[u8]) -> u64 {
 /// `height` rows from a stream that holds another number of pixels than the picture: the rows before the damage are counted from the start, those after it from the end.
 ///
 /// The change is made where neighbouring rows fit best. `None` when the stream has too few rows to cover the picture that way.
+#[cfg(any(feature = "gif", feature = "qoi"))]
 pub(super) fn realigned(
     values: &[u8],
     row_len: usize,

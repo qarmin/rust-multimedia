@@ -122,6 +122,7 @@ mod jpeg_lossless_extended;
 #[cfg(feature = "jpeg-ls")]
 mod jpeg_lossless_partial;
 mod jpeg_restart;
+mod jpeg_resume;
 #[cfg(feature = "jpeg")]
 mod jpeg_resync;
 mod jpeg_scale_eighths;
@@ -260,6 +261,8 @@ mod tiff_partial_strips;
 mod tiff_planar_jpeg;
 #[cfg(feature = "tiff")]
 mod tiff_planar_ycbcr;
+#[cfg(feature = "tiff")]
+mod tiff_rebase;
 #[cfg(feature = "tiff")]
 mod tiff_reference_black_white;
 #[cfg(feature = "tiff")]

@@ -19,6 +19,7 @@ pub enum Scale {
 
 const FULL_EIGHTHS: u32 = 8;
 mod carve;
+pub(crate) use carve::from_picture;
 #[cfg(feature = "svg")]
 mod svg_frames;
 #[cfg(feature = "svg")]
@@ -357,6 +358,16 @@ impl<'a> Decode<'a> {
 
     pub(crate) fn input(&self) -> (&'a [u8], Option<Format>) {
         (self.bytes, self.format)
+    }
+
+    /// The same settings for another file.
+    pub(crate) fn with_input<'b>(&self, bytes: &'b [u8]) -> Decode<'b>
+    where
+        'a: 'b,
+    {
+        let mut other: Decode<'b> = self.clone();
+        other.bytes = bytes;
+        other
     }
 
     /// Skips detection; needed for `Format::Raw`.

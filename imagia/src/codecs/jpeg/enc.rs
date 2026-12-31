@@ -57,6 +57,19 @@ pub(super) const AC_CHROMA_VALUES: [u8; 162] = [
     0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa,
 ];
 
+/// The quality whose scaled Annex K table `table` is, for chroma or luma.
+pub(super) fn quality_of(table: &[u16; 64]) -> Option<u8> {
+    (1..=100).rev().find(|&quality| {
+        [false, true]
+            .iter()
+            .any(|&chroma| quant_table(chroma, quality) == *table)
+    })
+}
+
+pub(super) fn quant_table(chroma: bool, quality: u8) -> [u16; 64] {
+    scaled_table(if chroma { &CHROMA_QUANT } else { &LUMA_QUANT }, quality)
+}
+
 /// `jpeg_quality_scaling` + `jpeg_add_quant_table` with `force_baseline`.
 #[inline(always)]
 fn scaled_table(base: &[u16; 64], quality: u8) -> [u16; 64] {

@@ -12,6 +12,7 @@ mod encode;
 mod ifd;
 mod info;
 mod lzw;
+pub(crate) mod rebase;
 mod salvage;
 mod sgilog;
 
