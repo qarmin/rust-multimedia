@@ -3,7 +3,8 @@
 use super::{
     Ending, Extent, SliceHead, USUAL,
     choices::{
-        FORMATS, Rated, WIDTH_STEP, any_sizes, block_settings, common_sizes, is_of_key_picture, predictions, too_tall,
+        FORMATS, Forms, Rated, WIDTH_STEP, any_sizes, block_settings, common_sizes, is_of_key_picture, predictions,
+        too_tall,
     },
     decode, decode_slices, parsed_sets, passes,
     settings::{Blocks, HeaderFields, Prediction, Samples, Settings},
@@ -41,8 +42,8 @@ fn begins_well(settings: &Settings, key: &Picture<'_>) -> bool {
         is_height_known: true,
         ..*settings
     };
-    // with wavefronts the header names every row, so that the picture cannot be taken for a lower one
-    let tried = if settings.header.has_wavefronts { settings } else { &low };
+    // the header names every part, so that the picture cannot be taken for a lower one
+    let tried = if settings.header.has_parts { settings } else { &low };
     match first_slice(tried, key, FIRST_ROWS) {
         Ending::HasMore => true,
         // of a picture whose height is not known, or of its first slice, that may be all
@@ -52,7 +53,7 @@ fn begins_well(settings: &Settings, key: &Picture<'_>) -> bool {
 }
 
 /// Settings for the headers of a key picture that fit, each once for the ways in which its blocks may be read.
-fn readings(key: &Picture<'_>, headers: &[HeaderFields]) -> Vec<Rated<(Settings, Option<usize>)>> {
+fn readings(key: &Picture<'_>, headers: &[HeaderFields], forms: Forms) -> Vec<Rated<(Settings, Option<usize>)>> {
     let Some(head) = SliceHead::new(key) else {
         return Vec::new();
     };
@@ -91,13 +92,17 @@ fn readings(key: &Picture<'_>, headers: &[HeaderFields]) -> Vec<Rated<(Settings,
     let mut rated = Vec::new();
     for (of_format, (chroma_format, depth)) in FORMATS {
         for (rating, &(settings, parts)) in (of_format..).zip(&found) {
-            let settings = Settings {
-                chroma_format,
-                depth,
-                samples: Samples::of_format(chroma_format),
-                ..settings
-            };
-            rated.push((rating, (settings, parts)));
+            for (of_form, (initial_qp, tiles)) in forms.all(depth, settings.header.has_parts) {
+                let settings = Settings {
+                    chroma_format,
+                    depth,
+                    initial_qp,
+                    tiles,
+                    samples: Samples::of_format(chroma_format),
+                    ..settings
+                };
+                rated.push((rating + of_form, (settings, parts)));
+            }
         }
     }
     rated
@@ -107,10 +112,11 @@ fn readings(key: &Picture<'_>, headers: &[HeaderFields]) -> Vec<Rated<(Settings,
 pub(super) fn settings(
     key: &Picture<'_>,
     headers: &[HeaderFields],
+    forms: Forms,
     most: usize,
     (threads, cancel): (usize, &Cancel),
 ) -> Result<Vec<Settings>> {
-    let readings = readings(key, headers);
+    let readings = readings(key, headers, forms);
     let blocks = block_settings();
     let bytes: usize = key.slices.iter().map(|slice| slice.len()).sum();
     let uncommon = any_sizes().filter(|_| bytes >= MIN_BYTES_FOR_ANY_SIZE);
@@ -131,7 +137,11 @@ pub(super) fn settings(
         return Ok(Vec::new());
     };
     // other settings of the blocks may fit as well when the picture does not use what they change
-    let is_same_format = |settings: &Settings| settings.chroma_format == found.chroma_format;
+    let is_same_format = |settings: &Settings| {
+        settings.chroma_format == found.chroma_format
+            && settings.tiles == found.tiles
+            && settings.initial_qp == found.initial_qp
+    };
     let same_size = with_blocks(&readings, &blocks, (found.size, found.alignment), u32::MAX);
     let same_size = same_size.map(|(_, settings)| settings).filter(is_same_format);
     let mut same_size: Vec<_> = same_size.collect();
@@ -157,8 +167,12 @@ fn with_blocks(
                 blocks,
                 ..settings
             };
+            if let Some(columns) = settings.tile_columns() {
+                let is_possible = columns > 1 && parts.is_none_or(|parts| parts + 1 == columns as usize);
+                return is_possible.then_some((of_reading + rating, settings));
+            }
             // with wavefronts every row but the last one has its length in the header, here when there is a single slice
-            if let Some(parts) = parts.filter(|_| settings.header.has_wavefronts) {
+            if let Some(parts) = parts.filter(|_| settings.has_wavefronts()) {
                 let height = u32::try_from(parts + 1).ok()? << blocks.tree;
                 if !settings.is_height_known && height <= too_tall(size.0) {
                     settings.size.1 = height;
@@ -182,7 +196,7 @@ fn with_height(settings: Settings, key: &Picture<'_>) -> Option<Settings> {
         is_height_known: true,
         ..settings
     };
-    if settings.header.has_wavefronts && key.slices.len() == 1 {
+    if settings.has_wavefronts() && key.slices.len() == 1 {
         let highest = settings.size.1 / WIDTH_STEP;
         let steps = (1 << settings.blocks.tree) / WIDTH_STEP;
         let mut heights = (highest - steps + 1..=highest).rev().map(of_rows);

@@ -155,10 +155,11 @@ pub struct WorkPlane<S> {
 }
 
 impl<S: Sample> WorkPlane<S> {
-    fn new(size: PlaneSize) -> Self {
+    fn new(size: PlaneSize, has_samples: bool) -> Self {
         let stride = size.width.next_multiple_of(64);
+        let rows = if has_samples { size.height } else { 0 };
         Self {
-            samples: vec![S::default(); stride * size.height],
+            samples: vec![S::default(); stride * rows],
             stride,
             size,
         }
@@ -280,10 +281,12 @@ pub struct Work<F: Format> {
 }
 
 impl<F: Format> Work<F> {
-    pub fn new(sequence: &Sequence) -> Self {
-        let planes = PlaneSize::all(sequence).map(WorkPlane::new);
+    /// Without samples only for pictures that have none.
+    pub fn new(sequence: &Sequence, has_samples: bool) -> Self {
+        let planes = PlaneSize::all(sequence).map(|size| WorkPlane::new(size, has_samples));
         let rows = sequence.rows() as usize;
-        let last_rows = std::array::from_fn(|plane: usize| vec![F::Sample::default(); planes[plane].stride * rows]);
+        let kept = if has_samples { rows } else { 0 };
+        let last_rows = std::array::from_fn(|plane: usize| vec![F::Sample::default(); planes[plane].stride * kept]);
         let units = (sequence.width >> LOG2_UNIT) as usize;
         let all_units = units * (sequence.height >> LOG2_UNIT) as usize;
         let cells = (sequence.width >> LOG2_CELL) as usize;
@@ -311,6 +314,11 @@ impl<F: Format> Work<F> {
             states: Vec::new(),
             is_new: true,
         }
+    }
+
+    /// Whether it has room for samples.
+    pub fn fits(&self, has_samples: bool) -> bool {
+        self.planes[0].samples.is_empty() != has_samples
     }
 
     /// Forgets the picture before.

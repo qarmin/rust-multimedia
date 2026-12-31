@@ -53,6 +53,10 @@ impl<F: Format> Shown for ShownPicture<F> {
             }
             let (left, top) = (sequence.window.left >> size.across, sequence.window.top >> size.down);
             let (width, height) = (width >> size.across, height >> size.down);
+            // it was only checked
+            if rows.count() == 0 {
+                return F::Sample::plane(vec![F::Sample::default(); (width * height) as usize], bit_depth);
+            }
             let (left, width) = (left as usize, width as usize);
             let samples = rows.read(top as usize..(top + height) as usize);
             let shift = bit_depth - sequence.depths[usize::from(index > 0)];

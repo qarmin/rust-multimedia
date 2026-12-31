@@ -18,8 +18,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use choices::{DEEPEST, MAX_HEIGHT, MAX_WIDTH, USUAL_BLOCKS, WIDTH_STEP, header_fields, predictions};
-use settings::{HeaderFields, Prediction, Samples, Settings};
+use choices::{DEEPEST, Forms, MAX_HEIGHT, MAX_WIDTH, USUAL_BLOCKS, WIDTH_STEP, header_fields, predictions};
+use settings::{HeaderFields, Prediction, Samples, Settings, USUAL_QP};
 use units::{Picture, find_pictures};
 
 use crate::decoders::{
@@ -47,7 +47,11 @@ const PICTURES: usize = 600;
 const MAX_BLOCKS: usize = 24;
 /// How many key pictures are tried with how many settings, the likely ones first. The first key picture may be damaged, but nothing
 /// fits any of them when all are, and then each attempt costs milliseconds of a thread.
-const SEARCHES: [(usize, usize); 3] = [(1, 12_000), (8, 2000), (1, 50_000)];
+const SEARCHES: [(usize, usize, &[Forms]); 3] = [
+    (1, 12_000, &[Forms::Usual, Forms::Rare]),
+    (8, 2000, &[Forms::Usual, Forms::Rare]),
+    (1, 50_000, &[Forms::Usual]),
+];
 /// The same for the whole settings, from one round with more pictures to the next.
 const MAX_CANDIDATES: usize = 96;
 /// Predicted pictures that decode in each round of the search, and how many of their rows. Most settings fail in the first ones.
@@ -178,6 +182,8 @@ const USUAL: Settings = Settings {
     chroma_format: 1,
     depth: DEEPEST,
     blocks: USUAL_BLOCKS,
+    initial_qp: USUAL_QP,
+    tiles: None,
     header: HeaderFields::USUAL,
     prediction: Prediction::USUAL,
     samples: Samples::USUAL,
@@ -196,7 +202,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     /// Settings with which the first pictures of a group decode.
-    fn of_group(&self, group: Range<usize>, attempts: usize) -> Result<Option<Settings>> {
+    fn of_group(&self, group: Range<usize>, attempts: usize, forms: &[Forms]) -> Result<Option<Settings>> {
         let group = self.pictures.get(group).unwrap_or_default();
         let Some(key) = group.first().filter(|_| group.len() >= MIN_PICTURES) else {
             return Ok(None);
@@ -204,9 +210,14 @@ impl Search<'_> {
         let fitting = self.header_choices(group)?;
         let mut headers: Vec<_> = fitting.iter().map(|&(header, _)| header).collect();
         headers.dedup();
-        let bases = key_picture::settings(key, &headers, attempts, (self.threads, self.cancel))?;
         let fitting = self.different(&fitting, group);
-        self.with_prediction(&bases, group, &fitting)
+        for &forms in forms {
+            let bases = key_picture::settings(key, &headers, forms, attempts, (self.threads, self.cancel))?;
+            if let Some(settings) = self.with_prediction(&bases, group, &fitting)? {
+                return Ok(Some(settings));
+            }
+        }
+        Ok(None)
     }
 
     /// The ways in which the headers of all the first pictures make sense. Hardly any data but HEVC has one.
@@ -248,7 +259,7 @@ impl Search<'_> {
         let mut found = Vec::new();
         for (_, choice, (sequence, set)) in rated {
             let segments: Vec<_> = tried.iter().map(|head| head.parse(&sequence, &set)).collect();
-            let reading = (choice.0.has_wavefronts, segments);
+            let reading = (choice.0.has_parts, segments);
             if !readings.contains(&reading) {
                 readings.push(reading);
                 found.push(choice);
@@ -300,7 +311,9 @@ impl Search<'_> {
                 candidates.truncate(MAX_CANDIDATES);
             }
         }
-        Ok(candidates.first().map(|&settings| with_order(settings, group)))
+        Ok(candidates
+            .first()
+            .map(|&settings| with_order(settings, group).with_usual_samples()))
     }
 }
 
@@ -352,9 +365,9 @@ pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<Sets
         cancel,
     };
     let groups = units::groups(&search.pictures);
-    for (keys, attempts) in SEARCHES {
+    for (keys, attempts, forms) in SEARCHES {
         for group in groups.iter().take(keys) {
-            let Some(settings) = search.of_group(group.clone(), attempts)? else {
+            let Some(settings) = search.of_group(group.clone(), attempts, forms)? else {
                 continue;
             };
             let chooser = samples::Chooser {

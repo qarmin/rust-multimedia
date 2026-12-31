@@ -106,9 +106,9 @@ pub struct Workspace<F: Format> {
 }
 
 impl<F: Format> Workspace<F> {
-    pub fn new(sequence: &Sequence) -> Self {
+    pub fn new(sequence: &Sequence, has_samples: bool) -> Self {
         Self {
-            work: Work::new(sequence),
+            work: Work::new(sequence, has_samples),
             scratch: Scratch::new(),
         }
     }

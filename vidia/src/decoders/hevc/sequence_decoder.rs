@@ -152,6 +152,7 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
                 self.buffer.clear(|picture| stage.show(picture));
             }
         }
+        self.buffer.has_samples = !stage.only_checks;
         let mut references = self.buffer.find_references(header, start.order, start.is_left_out);
         let has_two_versions = set.extension(&self.sequence)?.has_two_versions(set, &self.sequence);
         self.buffer.make_room(has_two_versions, |picture| stage.show(picture));
@@ -304,7 +305,8 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
         let (workspaces, own_report) = (Arc::clone(&self.workspaces), Arc::clone(&report));
         let decode = move || {
             let pop = || workspaces.lock().unwrap_or_else(PoisonError::into_inner).pop();
-            let mut workspace = pop().unwrap_or_else(|| Workspace::new(&job.sequence));
+            let workspace = pop().filter(|workspace| workspace.work.fits(job.has_samples));
+            let mut workspace = workspace.unwrap_or_else(|| Workspace::new(&job.sequence, job.has_samples));
             job.run(&mut workspace, &own_report);
             workspaces
                 .lock()
