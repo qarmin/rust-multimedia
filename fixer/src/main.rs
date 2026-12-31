@@ -10,6 +10,7 @@ mod health;
 mod kind;
 mod logging;
 mod manifest;
+mod pictures;
 mod repair;
 mod runner;
 mod samples;
@@ -25,9 +26,10 @@ use std::{
 
 use clap::{Parser, Subcommand};
 
-use crate::{health::measure, kind::Kind};
+use crate::{health::measure, kind::Kind, pictures::Originals};
 
 const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
+const CORES_OF_JOB: usize = 4;
 const EXIT_NEEDS_A_LOOK: u8 = 1;
 const EXIT_FAILED: u8 = 2;
 
@@ -76,7 +78,7 @@ enum Command {
         only: Vec<String>,
         #[arg(long)]
         kind: Option<Kind>,
-        /// Copies repaired at the same time, by default one for each core
+        /// Copies repaired at the same time, by default one for every four cores, as a repair uses several
         #[arg(short, long)]
         jobs: Option<usize>,
         /// Seconds after which a repair is stopped and counted as a hang
@@ -132,6 +134,9 @@ enum Command {
         kind: Kind,
         #[arg(long)]
         output_dir: PathBuf,
+        /// Digests of the pictures of the original
+        #[arg(long)]
+        pictures: Option<PathBuf>,
     },
 }
 
@@ -227,8 +232,14 @@ fn run(command: Command) -> Result<ExitCode, String> {
             }
             Ok(exit(all_clean))
         }
-        Command::Worker { file, kind, output_dir } => {
-            let result = repair::repair_and_measure(kind, &file, &output_dir, |before| {
+        Command::Worker {
+            file,
+            kind,
+            output_dir,
+            pictures,
+        } => {
+            let originals = pictures.as_deref().map(Originals::load).transpose()?;
+            let result = repair::repair_and_measure(kind, &file, &output_dir, originals.as_ref(), |before| {
                 if let Ok(json) = serde_json::to_string(before) {
                     println!("{json}");
                 }
@@ -284,7 +295,11 @@ fn check(
 
 fn check_options(jobs: Option<usize>, timeout: u64) -> stress::CheckOptions {
     stress::CheckOptions {
-        jobs: jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)),
+        jobs: jobs.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .div_ceil(CORES_OF_JOB)
+        }),
         timeout: Duration::from_secs(timeout),
     }
 }
@@ -297,7 +312,8 @@ fn repair_files(files: &[PathBuf], output_dir: Option<&Path>, kind: Option<Kind>
             || file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
             Path::to_path_buf,
         );
-        let result = repair::repair_and_measure(kind, file, &directory, |_| {}).map_err(|error| error.to_string())?;
+        let result =
+            repair::repair_and_measure(kind, file, &directory, None, |_| {}).map_err(|error| error.to_string())?;
         let verdict = verdict::judge(&result);
         all_good &= !verdict.is_bad();
         println!(

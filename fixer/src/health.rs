@@ -10,7 +10,10 @@ use vidia::{
     check::{CheckOptions, check},
 };
 
-use crate::kind::Kind;
+use crate::{
+    kind::Kind,
+    pictures::{Originals, Shown},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
@@ -23,6 +26,8 @@ pub struct Health {
     pub errors: u64,
     /// Why nothing could be read, or what was not checked.
     pub note: Option<String>,
+    /// For videos whose original is there.
+    pub shown: Option<Shown>,
 }
 
 impl Health {
@@ -33,11 +38,18 @@ impl Health {
             units: 0,
             errors: 0,
             note: Some(note.into()),
+            shown: None,
         }
     }
 
     pub const fn is_clean(&self) -> bool {
         self.readable && self.errors == 0
+    }
+
+    /// Adds which pictures of the original the file shows.
+    pub fn with_shown(mut self, path: &Path, originals: Option<&Originals>) -> Self {
+        self.shown = originals.map(|originals| originals.shown_by(path));
+        self
     }
 }
 
@@ -49,6 +61,10 @@ impl fmt::Display for Health {
         match self.kind {
             Kind::Audio => write!(f, "{:.1}s, {} problems", self.units as f64 / 1000.0, self.errors),
             _ => write!(f, "{} {}, {} errors", self.units, self.kind.unit(), self.errors),
+        }?;
+        match self.shown {
+            Some(Shown { exact, wrong, .. }) => write!(f, ", {exact} exact, {wrong} wrong"),
+            None => Ok(()),
         }
     }
 }
@@ -79,6 +95,7 @@ fn video(path: &Path) -> Result<Health, String> {
         units: report.frames,
         errors: report.problem_count,
         note: report.unsupported.first().cloned(),
+        shown: None,
     })
 }
 
@@ -94,6 +111,7 @@ fn audio(path: &Path) -> Result<Health, String> {
         units: milliseconds,
         errors: decoded.problems.count(),
         note: (samples == 0).then(|| "no sound decoded".to_owned()),
+        shown: None,
     })
 }
 
@@ -121,5 +139,6 @@ fn image(path: &Path) -> Result<Health, String> {
         units,
         errors,
         note,
+        shown: None,
     })
 }

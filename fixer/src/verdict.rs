@@ -1,6 +1,6 @@
 //! What a repair did to a file, in one word.
 
-use std::fmt;
+use std::{cmp::Ordering, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,12 +14,16 @@ pub enum Verdict {
     Improved,
     Same,
     Worse,
-    /// More of one thing and less of another.
-    Mixed,
+    /// Fewer errors, but also less that is right.
+    MoreLost,
+    /// More that is right, but also more errors.
+    MoreErrors,
     /// Damaged, and nothing came out.
     NotFixed,
     /// Nothing was wrong, so nothing was written.
     Untouched,
+    /// The library sees nothing wrong, but pictures are missing or differ from those of the original.
+    Missed,
     /// The repair did not end in time and was stopped.
     Hangs,
     /// The program of the repair died: a panic, an abort or no memory left.
@@ -34,9 +38,11 @@ impl fmt::Display for Verdict {
             Self::Improved => "IMPROVED",
             Self::Same => "same",
             Self::Worse => "WORSE",
-            Self::Mixed => "MIXED",
+            Self::MoreLost => "MORE LOST",
+            Self::MoreErrors => "MORE ERRORS",
             Self::NotFixed => "NOT FIXED",
             Self::Untouched => "untouched",
+            Self::Missed => "MISSED",
             Self::Hangs => "HANGS",
             Self::Crashed => "CRASHED",
             Self::Failed => "FAILED",
@@ -49,15 +55,24 @@ impl Verdict {
     pub const fn is_bad(self) -> bool {
         matches!(
             self,
-            Self::Worse | Self::Mixed | Self::NotFixed | Self::Hangs | Self::Crashed | Self::Failed
+            Self::MoreLost
+                | Self::MoreErrors
+                | Self::Worse
+                | Self::NotFixed
+                | Self::Missed
+                | Self::Hangs
+                | Self::Crashed
+                | Self::Failed
         )
     }
 }
 
 pub fn judge(result: &CopyResult) -> Verdict {
     let attempt = &result.attempt;
+    let differs = |health: &Health| health.shown.is_some_and(|shown| !shown.is_whole());
     match (attempt.status, &result.after) {
         (Status::Failed, _) => Verdict::Failed,
+        (Status::Healthy, _) if differs(&result.before) => Verdict::Missed,
         (Status::Healthy, _) => Verdict::Untouched,
         (Status::Unrecoverable | Status::Unsupported, _) | (_, None) => {
             if result.before.is_clean() {
@@ -70,17 +85,20 @@ pub fn judge(result: &CopyResult) -> Verdict {
     }
 }
 
+/// Pictures that equal those of the original count more than what the library says about them.
 fn compare(before: &Health, after: &Health) -> Verdict {
     let (before_errors, after_errors) = (effective_errors(before), effective_errors(after));
-    let more = after.units > before.units;
-    let less = after.units < before.units;
-    let fewer_errors = after_errors < before_errors;
-    let more_errors = after_errors > before_errors;
-    match (more || fewer_errors, less || more_errors) {
-        (true, true) => Verdict::Mixed,
-        (true, false) => Verdict::Improved,
-        (false, true) => Verdict::Worse,
-        (false, false) => Verdict::Same,
+    let errors = after_errors.cmp(&before_errors);
+    let (found, wrong) = match (before.shown, after.shown) {
+        (Some(before), Some(after)) => (after.exact.cmp(&before.exact), after.wrong.cmp(&before.wrong)),
+        _ => (after.units.cmp(&before.units), errors),
+    };
+    match (found, wrong.then(errors)) {
+        (Ordering::Less, Ordering::Less) => Verdict::MoreLost,
+        (Ordering::Less, _) | (Ordering::Equal, Ordering::Greater) => Verdict::Worse,
+        (Ordering::Greater, Ordering::Greater) => Verdict::MoreErrors,
+        (Ordering::Greater, _) | (Ordering::Equal, Ordering::Less) => Verdict::Improved,
+        (Ordering::Equal, Ordering::Equal) => Verdict::Same,
     }
 }
 
@@ -92,7 +110,7 @@ const fn effective_errors(health: &Health) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kind::Kind;
+    use crate::{kind::Kind, pictures::Shown, repair::Attempt};
 
     fn health(units: u64, errors: u64) -> Health {
         Health {
@@ -101,6 +119,14 @@ mod tests {
             units,
             errors,
             note: None,
+            shown: None,
+        }
+    }
+
+    fn video(errors: u64, exact: u64, wrong: u64) -> Health {
+        Health {
+            shown: Some(Shown { exact, wrong, of: 300 }),
+            ..health(exact + wrong, errors)
         }
     }
 
@@ -116,8 +142,35 @@ mod tests {
     }
 
     #[test]
-    fn equal_is_the_same_and_a_trade_is_mixed() {
+    fn equal_is_the_same_and_a_trade_tells_its_direction() {
         assert_eq!(compare(&health(10, 5), &health(10, 5)), Verdict::Same);
-        assert_eq!(compare(&health(10, 5), &health(20, 9)), Verdict::Mixed);
+        assert_eq!(compare(&health(10, 5), &health(20, 9)), Verdict::MoreErrors);
+        assert_eq!(compare(&health(20, 9), &health(10, 5)), Verdict::MoreLost);
+    }
+
+    #[test]
+    fn right_pictures_count_more_than_all_pictures() {
+        // the damaged ones are gone, all others are still there
+        assert_eq!(compare(&video(80, 21, 279), &video(0, 21, 0)), Verdict::Improved);
+        assert_eq!(compare(&video(148, 200, 40), &video(0, 116, 0)), Verdict::MoreLost);
+        // without an error, but nothing is right
+        assert_eq!(compare(&video(9, 50, 1), &video(0, 0, 300)), Verdict::Worse);
+    }
+
+    #[test]
+    fn damage_that_nobody_noticed_is_missed() {
+        let result = |before| CopyResult {
+            before,
+            attempt: Attempt {
+                status: Status::Healthy,
+                method: "intact".to_owned(),
+                output: None,
+            },
+            after: None,
+            milliseconds: 0,
+        };
+        assert_eq!(judge(&result(video(0, 299, 1))), Verdict::Missed);
+        assert_eq!(judge(&result(video(0, 300, 0))), Verdict::Untouched);
+        assert_eq!(judge(&result(health(300, 0))), Verdict::Untouched);
     }
 }

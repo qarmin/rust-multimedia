@@ -5,7 +5,9 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    time::Instant,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
 };
 
 use audia::repair::{Outcome as AudioOutcome, RepairOptions as AudioOptions, repair_file};
@@ -19,6 +21,7 @@ use vidia::{
 use crate::{
     health::{Health, measure},
     kind::Kind,
+    pictures::Originals,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,12 +87,13 @@ pub fn repair_and_measure(
     kind: Kind,
     input: &Path,
     directory: &Path,
+    originals: Option<&Originals>,
     on_before: impl FnOnce(&Health),
 ) -> std::io::Result<CopyResult> {
     let started = Instant::now();
     fs::create_dir_all(directory)?;
     step(&format!("[{}] measuring {}", kind.name(), input.display()));
-    let before = measure(kind, input);
+    let before = measure(kind, input).with_shown(input, originals);
     step(&format!("before: {before}"));
     on_before(&before);
     let target = repaired_path(input, directory);
@@ -104,7 +108,7 @@ pub fn repair_and_measure(
     ));
     let after = attempt.output.as_deref().map(|output| {
         step("measuring the repaired file");
-        let after = measure(kind, output);
+        let after = measure(kind, output).with_shown(output, originals);
         step(&format!("after: {after}"));
         after
     });
@@ -145,9 +149,34 @@ fn none(status: Status, method: impl Into<String>) -> Attempt {
     }
 }
 
+/// Says from time to time how far the work is, so that the log of a repair that hangs tells where.
+fn with_progress<T>(control: &Control, work: impl FnOnce() -> T) -> T {
+    const PAUSE: Duration = Duration::from_secs(10);
+    let (done, is_done) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            while is_done.recv_timeout(PAUSE) == Err(RecvTimeoutError::Timeout) {
+                let progress = control.progress();
+                step(&format!(
+                    "{}: {} of {} {}, {:.0}% of the repair",
+                    progress.stage,
+                    progress.done,
+                    progress.total,
+                    progress.unit,
+                    progress.fraction * 100.0
+                ));
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
+}
+
 fn repair_video(input: &Path, target: &Path) -> Result<Attempt, String> {
     let file = MappedFile::open(input).map_err(|error| error.to_string())?;
-    let outcome = repair(&file, &VideoOptions::default()).map_err(|error| error.to_string())?;
+    let options = VideoOptions::default();
+    let outcome = with_progress(&options.control, || repair(&file, &options)).map_err(|error| error.to_string())?;
     Ok(match outcome {
         VideoOutcome::Intact => none(Status::Healthy, "intact"),
         VideoOutcome::Unsupported(reason) => none(Status::Unsupported, reason),

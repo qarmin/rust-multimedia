@@ -33,6 +33,8 @@ pub struct Job<'a> {
     pub file: &'a Path,
     pub output_dir: &'a Path,
     pub log: &'a Path,
+    /// Digests of the pictures of the original.
+    pub pictures: Option<&'a Path>,
     pub timeout: Duration,
 }
 
@@ -51,8 +53,13 @@ fn spawn(job: &Job<'_>) -> Result<Ran, String> {
         fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
     let log = File::create(job.log).map_err(|error| format!("{}: {error}", job.log.display()))?;
-    let mut child = Command::new(program)
-        .arg("worker")
+    let mut command = Command::new(program);
+    if let Some(pictures) = job.pictures {
+        command.arg("worker").arg("--pictures").arg(pictures);
+    } else {
+        command.arg("worker");
+    }
+    let mut child = command
         .arg("--kind")
         .arg(job.kind.name())
         .arg("--output-dir")

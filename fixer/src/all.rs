@@ -138,14 +138,16 @@ fn one(input: &Input, options: &AllOptions) -> Line {
 
 fn summary(lines: &[Line]) -> String {
     let mut text = String::from(
-        "| sample | kind | IMPROVED | same | untouched | MIXED | WORSE | NOT FIXED | HANGS | CRASHED | FAILED |\n|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "| sample | kind | IMPROVED | same | untouched | MORE LOST | MORE ERRORS | WORSE | MISSED | NOT FIXED | HANGS | CRASHED | FAILED |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     let order = [
         Verdict::Improved,
         Verdict::Same,
         Verdict::Untouched,
-        Verdict::Mixed,
+        Verdict::MoreLost,
+        Verdict::MoreErrors,
         Verdict::Worse,
+        Verdict::Missed,
         Verdict::NotFixed,
         Verdict::Hangs,
         Verdict::Crashed,

@@ -13,13 +13,14 @@ use std::{
     time::Duration,
 };
 
-use log::info;
+use log::{info, warn};
 use serde::Serialize;
 
 use crate::{
     health::{Health, measure},
     kind::Kind,
     manifest::{self, Entry, Manifest},
+    pictures::Originals,
     repair::CopyResult,
     runner::{End, Job, Ran, log_path, run},
     table::{Row, markdown, percent, text},
@@ -29,6 +30,7 @@ use crate::{
 pub const REPORT_NAME: &str = "report.md";
 pub const RESULTS_NAME: &str = "results.json";
 pub const LOG_NAME: &str = "check.log";
+const PICTURES_NAME: &str = "original.pictures.json";
 pub const FIXED_DIR: &str = "fixed";
 
 /// What a run found, to add up over many files.
@@ -71,6 +73,10 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         .original
         .is_file()
         .then(|| measure(manifest.kind, &manifest.original));
+    let pictures = original
+        .as_ref()
+        .filter(|_| manifest.kind == Kind::Video)
+        .and_then(|_| save_pictures(&manifest.original, directory));
     let original_text = original
         .as_ref()
         .map_or_else(|| "missing".to_owned(), ToString::to_string);
@@ -95,7 +101,7 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
                         break;
                     };
                     info!("{}: start ({})", entry.name, entry.damage);
-                    let result = one(manifest.kind, entry, directory, options.timeout);
+                    let result = one(manifest.kind, entry, directory, pictures.as_deref(), options.timeout);
                     let line = format!(
                         "{} -> {} in {} ms, log {}",
                         entry.name,
@@ -137,6 +143,7 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         directory.join(REPORT_NAME).display(),
         directory.join("logs").display()
     );
+    log_slowest(&finished);
     let mut counts = BTreeMap::new();
     for result in &finished {
         *counts.entry(result.verdict).or_insert(0) += 1;
@@ -151,7 +158,30 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
     })
 }
 
-fn one(kind: Kind, entry: &Entry, directory: &Path, timeout: Duration) -> Finished {
+fn log_slowest(finished: &[Finished]) {
+    const COUNT: usize = 3;
+    let mut slowest: Vec<_> = finished.iter().collect();
+    slowest.sort_by_key(|result| std::cmp::Reverse(result.milliseconds));
+    let names = slowest.iter().take(COUNT);
+    let names: Vec<_> = names
+        .map(|result| format!("{} {:.1} s", result.name, result.milliseconds as f64 / 1000.0))
+        .collect();
+    info!("slowest: {}", names.join(", "));
+}
+
+/// Digests of the pictures of the original, for the workers.
+fn save_pictures(original: &Path, directory: &Path) -> Option<PathBuf> {
+    let path = directory.join(PICTURES_NAME);
+    match Originals::of_video(original).and_then(|originals| originals.save(&path)) {
+        Ok(()) => Some(path),
+        Err(error) => {
+            warn!("pictures are not compared with the original: {error}");
+            None
+        }
+    }
+}
+
+fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, timeout: Duration) -> Finished {
     let log = log_path(directory, &entry.name);
     let output_dir = directory.join(FIXED_DIR);
     let job = Job {
@@ -159,6 +189,7 @@ fn one(kind: Kind, entry: &Entry, directory: &Path, timeout: Duration) -> Finish
         file: &entry.file,
         output_dir: &output_dir,
         log: &log,
+        pictures,
         timeout,
     };
     let (Ran { before, end }, elapsed) = run(&job);
