@@ -1,9 +1,14 @@
 //! Syntax of AAC packets, `raw_data_block` of ISO/IEC 14496-3 section 4.4.2. Nothing is decoded, but every code is read,
 //! so damage shows as an impossible value or as a packet that ends in the wrong place.
 
+mod config;
+
 use std::{iter, sync::LazyLock};
 
-use super::aac_tables::{BANDS, LENGTH_SHIFT, SCALE_FACTORS, SPECTRAL};
+pub(crate) use config::Config;
+use config::Profile;
+
+use super::aac_tables::{LENGTH_SHIFT, SCALE_FACTORS, SPECTRAL};
 use crate::decoders::common::blocks::bits::{BitReader, CodeTable};
 
 const EIGHT_SHORT: u32 = 2;
@@ -71,124 +76,129 @@ fn tail(book: u8, index: usize) -> Tail {
     tail
 }
 
+const SINGLE_CHANNEL: u32 = 0;
+const CHANNEL_PAIR: u32 = 1;
+const COUPLING: u32 = 2;
+const LOW_FREQUENCY: u32 = 3;
+const DATA: u32 = 4;
+const PROGRAM: u32 = 5;
+const FILL: u32 = 6;
+/// Three kinds with numbers of four bits.
+const MOST_ELEMENTS: u32 = 48;
+
+/// The elements with channels of a frame, which are the same in all frames of a stream.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Shape {
+    /// Kind and number of each element in one byte, the last ones lowest.
+    elements: u64,
+    count: u32,
+    has_program: bool,
+    pub(super) channels: u16,
+}
+
+impl Shape {
+    const fn add(&mut self, kind: u32, number: u32) {
+        /// Tells an element from none.
+        const EXISTS: u32 = 0x80;
+        self.elements = self.elements << 8 | (EXISTS | kind << 4 | number) as u64;
+        self.count += 1;
+        self.channels += if kind == CHANNEL_PAIR { 2 } else { 1 };
+    }
+
+    #[cfg(all(
+        feature = "repair",
+        feature = "sound",
+        feature = "mp4",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores",
+            feature = "h263",
+            feature = "av1"
+        )
+    ))]
+    /// `channelConfiguration` with these elements, table 1.19.
+    pub(super) fn configuration(self) -> Option<u8> {
+        const SINGLE: u8 = SINGLE_CHANNEL as u8;
+        const PAIR: u8 = CHANNEL_PAIR as u8;
+        const LOW: u8 = LOW_FREQUENCY as u8;
+        const ORDERS: [&[u8]; 7] = [
+            &[SINGLE],
+            &[PAIR],
+            &[SINGLE, PAIR],
+            &[SINGLE, PAIR, SINGLE],
+            &[SINGLE, PAIR, PAIR],
+            &[SINGLE, PAIR, PAIR, LOW],
+            &[SINGLE, PAIR, PAIR, PAIR, LOW],
+        ];
+        let kinds = self.elements.to_be_bytes().map(|element| element >> 4 & 7);
+        let first = kinds.len().checked_sub(self.count as usize)?;
+        let number = ORDERS.iter().position(|&order| kinds.get(first..) == Some(order))?;
+        u8::try_from(number + 1).ok()
+    }
+}
+
+/// What was read at the start of some data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Profile {
-    Main,
-    LowComplexity,
-    LongTermPrediction,
-}
-
-/// The parts of an `AudioSpecificConfig` that the syntax depends on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Config {
-    profile: Profile,
-    bands: (&'static [u16], &'static [u16]),
-}
-
-impl Config {
-    /// `None` for the kinds of AAC that have another syntax.
-    pub(super) fn parse(config: &[u8]) -> Option<Self> {
-        const MAIN: u32 = 1;
-        const LOW_COMPLEXITY: u32 = 2;
-        const LONG_TERM_PREDICTION: u32 = 4;
-        const BAND_REPLICATION: u32 = 5;
-        const PARAMETRIC_STEREO: u32 = 29;
-        let mut bits = BitReader::new(config);
-        let mut kind = object_type(&mut bits);
-        let bands = sampling_bands(&mut bits)?;
-        bits.skip(4);
-        if matches!(kind, BAND_REPLICATION | PARAMETRIC_STEREO) {
-            sampling_bands(&mut bits)?;
-            kind = object_type(&mut bits);
-        }
-        let has_short_frames = bits.flag();
-        let profile = match kind {
-            MAIN => Profile::Main,
-            LOW_COMPLEXITY => Profile::LowComplexity,
-            LONG_TERM_PREDICTION => Profile::LongTermPrediction,
-            _ => return None,
-        };
-        (!has_short_frames && !bits.is_overread()).then_some(Self { profile, bands })
-    }
-}
-
-impl Config {
-    /// From the profile and the index of the sampling frequency in the header of a frame.
-    pub(super) fn of_adts(profile: u8, frequency: u8) -> Option<Self> {
-        let profile = match profile {
-            0 => Profile::Main,
-            1 => Profile::LowComplexity,
-            3 => Profile::LongTermPrediction,
-            _ => return None,
-        };
-        let bands = *BANDS.get(usize::from(frequency))?;
-        Some(Self { profile, bands })
-    }
-}
-
-fn object_type(bits: &mut BitReader<'_>) -> u32 {
-    const ESCAPE: u32 = 31;
-    match bits.read(5) {
-        ESCAPE => ESCAPE + 1 + bits.read(6),
-        kind => kind,
-    }
-}
-
-fn sampling_bands(bits: &mut BitReader<'_>) -> Option<(&'static [u16], &'static [u16])> {
-    const EXPLICIT: u32 = 15;
-    /// Lowest rates that the tables of each index serve, table 4.82.
-    const LOWEST: [u32; 11] = [
-        92017, 75132, 55426, 46009, 37566, 27713, 23004, 18783, 13856, 11502, 9391,
-    ];
-    let index = match bits.read(4) {
-        EXPLICIT => {
-            let rate = bits.read(24);
-            LOWEST.iter().position(|&lowest| rate >= lowest).unwrap_or(LOWEST.len())
-        }
-        index => index as usize,
-    };
-    BANDS.get(index).copied()
+pub(super) struct Block {
+    pub(super) bytes: usize,
+    pub(super) shape: Shape,
 }
 
 /// Reads a whole packet.
 pub(super) fn check(config: &Config, packet: &[u8]) -> Checked {
-    const SINGLE_CHANNEL: u32 = 0;
-    const CHANNEL_PAIR: u32 = 1;
-    const COUPLING: u32 = 2;
-    const LOW_FREQUENCY: u32 = 3;
-    const DATA: u32 = 4;
-    const PROGRAM: u32 = 5;
-    const FILL: u32 = 6;
+    let block = read(config, packet)?;
+    // some programs fill packets up with zeros
+    if packet.iter().skip(block.bytes).any(|&byte| byte != 0) {
+        return Err("AAC packet: data behind its end");
+    }
+    Ok(())
+}
+
+/// Reads one frame, whatever comes behind it.
+pub(super) fn read(config: &Config, data: &[u8]) -> Checked<Block> {
     let mut parser = Parser {
-        bits: BitReader::new(packet),
+        bits: BitReader::new(data),
         config: *config,
     };
+    let mut shape = Shape::default();
     loop {
         match parser.bits.read(3) {
-            SINGLE_CHANNEL | LOW_FREQUENCY => {
-                parser.bits.skip(4);
+            kind @ (SINGLE_CHANNEL | LOW_FREQUENCY) => {
+                shape.add(kind, parser.bits.read(4));
                 parser.channel(None)?;
             }
-            CHANNEL_PAIR => parser.pair()?,
+            CHANNEL_PAIR => {
+                shape.add(CHANNEL_PAIR, parser.bits.read(4));
+                parser.pair()?;
+            }
             COUPLING => parser.coupling()?,
             DATA => parser.data(),
-            PROGRAM => parser.program(),
+            PROGRAM => {
+                shape.has_program = true;
+                parser.program();
+            }
             FILL => parser.fill(),
             _ => break,
         }
         if parser.bits.is_overread() {
             return Err(CUT);
         }
+        if shape.count > MOST_ELEMENTS {
+            return Err("AAC packet: more elements than numbers for them");
+        }
     }
     if parser.bits.is_overread() {
         return Err(CUT);
     }
-    // the bits up to the next byte have no set value, and some programs fill packets up with zeros
+    // the bits up to the next byte have no set value
     parser.align();
-    if !parser.bits.is_rest_zero() {
-        return Err("AAC packet: data behind its end");
-    }
-    Ok(())
+    Ok(Block {
+        bytes: parser.bits.position() / 8,
+        shape,
+    })
 }
 
 /// Windows and bands of a channel.
@@ -209,7 +219,6 @@ impl Parser<'_> {
     fn pair(&mut self) -> Checked {
         const MASK_FOR_EACH_BAND: u32 = 1;
         const RESERVED_MASK: u32 = 3;
-        self.bits.skip(4);
         let shared = if self.bits.flag() {
             let layout = self.layout(true)?;
             match self.bits.read(2) {
@@ -556,82 +565,5 @@ impl Parser<'_> {
     }
 }
 
-impl Config {
-    /// `PRED_SFB_MAX`, table 4.150, which goes by the sampling frequency.
-    fn predicted_bands(&self) -> usize {
-        const BANDS_BY_COUNT: [(usize, usize); 7] =
-            [(41, 33), (47, 38), (49, 40), (51, 40), (43, 37), (40, 34), (0, 0)];
-        const BANDS_AT_24000: usize = 41;
-        let count = self.bands.0.len() - 1;
-        if count == 47 && self.bands.1.len() - 1 == 15 {
-            return BANDS_AT_24000;
-        }
-        let bands = BANDS_BY_COUNT.iter().find(|(bands, _)| *bands == count);
-        bands.map_or(0, |&(_, predicted)| predicted)
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Low complexity, 44100 Hz, two channels.
-    const CONFIG: [u8; 2] = [0x12, 0x10];
-
-    /// A channel without any band.
-    const SILENCE: [u8; 4] = [0b0000_0000, 0b0000_0000, 0, 0b0000_0111];
-
-    #[test]
-    fn configurations() {
-        let config = Config::parse(&CONFIG).unwrap();
-        assert_eq!((config.profile, config.bands.0.len()), (Profile::LowComplexity, 50));
-        // HE-AAC, 22050 Hz with 44100 Hz after band replication
-        let replicated = Config::parse(&[0x2B, 0x92, 0x08, 0]).unwrap();
-        assert_eq!(
-            (replicated.profile, replicated.bands.0.len()),
-            (Profile::LowComplexity, 48)
-        );
-        // enhanced low delay
-        assert_eq!(Config::parse(&[0xF8, 0xE8, 0x50, 0]), None);
-        assert_eq!(Config::parse(&[]), None);
-    }
-
-    #[test]
-    fn packets_end_with_their_last_element() {
-        let config = Config::parse(&CONFIG).unwrap();
-        // one channel: 7 bits of element, 8 of gain, 11 of layout, 3 flags, 3 for the end
-        let packet = SILENCE;
-        assert_eq!(check(&config, &packet), Ok(()));
-        assert_eq!(check(&config, &[&packet[..], &[0, 0]].concat()), Ok(()));
-        assert!(check(&config, &[&packet[..], &[1]].concat()).is_err());
-        // an empty fill element before, and a set bit up to the next byte
-        let padded = [0b1100_0000, 0, 0, 0, 0b0000_1111];
-        assert_eq!(check(&config, &padded), Ok(()));
-        assert!(check(&config, &[&padded[..], &[1]].concat()).is_err());
-        assert_eq!(check(&config, &packet[..3]), Err(CUT));
-        assert_eq!(check(&config, &[]), Err(CUT));
-    }
-
-    #[test]
-    fn noise_ends_without_a_panic() {
-        let mut state = 1_u32;
-        let mut accepted = 0;
-        for size in 0..2000 {
-            let noise: Vec<u8> = (0..size % 700)
-                .map(|_| {
-                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                    (state >> 16) as u8
-                })
-                .collect();
-            let profiles = [Profile::Main, Profile::LowComplexity, Profile::LongTermPrediction];
-            for profile in profiles {
-                let config = Config {
-                    profile,
-                    bands: BANDS[size % BANDS.len()],
-                };
-                accepted += u32::from(check(&config, &noise).is_ok());
-            }
-        }
-        assert!(accepted < 100, "{accepted}");
-    }
-}
+mod tests;

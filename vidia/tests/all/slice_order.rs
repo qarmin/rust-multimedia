@@ -67,7 +67,11 @@ fn damage_is_blamed_on_the_picture_that_has_it() {
         };
         assert_eq!(problem.kind, ProblemKind::Video, "{number}");
         assert_eq!(problem.time, Some(frame * number as u32), "{number}");
-        let Outcome::Repaired(repaired) = repair(&data, &RepairOptions::default()).unwrap() else {
+        let options = RepairOptions {
+            only_whole: true,
+            ..RepairOptions::default()
+        };
+        let Outcome::Repaired(repaired) = repair(&data, &options).unwrap() else {
             panic!("{number}")
         };
         // a key picture follows the first one

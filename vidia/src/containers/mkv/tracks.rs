@@ -18,8 +18,8 @@ use crate::{
     },
 };
 
-const TYPE_VIDEO: u64 = 1;
-const TYPE_AUDIO: u64 = 2;
+pub(super) const TYPE_VIDEO: u64 = 1;
+pub(super) const TYPE_AUDIO: u64 = 2;
 /// Algorithms of `ContentCompression`.
 const ZLIB: u64 = 0;
 const HEADER_STRIPPING: u64 = 3;

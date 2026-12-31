@@ -29,7 +29,7 @@ pub(super) const MAX_UNREAD_BYTES: usize = 8;
 
 /// Whether something was not read behind the last macroblock. Zeros, with which Xvid fills up small key pictures, are
 /// nothing: no macroblock can be read from them, so what was wiped inside of a picture is found before its end.
-pub(super) fn has_surplus(bits: &BitReader<'_>) -> bool {
+fn has_surplus(bits: &BitReader<'_>) -> bool {
     if bits.remaining() / 8 <= MAX_UNREAD_BYTES {
         return false;
     }
@@ -39,6 +39,18 @@ pub(super) fn has_surplus(bits: &BitReader<'_>) -> bool {
 }
 
 pub(super) type Fault = &'static str;
+
+/// All macroblocks are there.
+const SURPLUS: Fault = "data behind the last macroblock";
+
+/// Bits up to the end of a picture, `None` when it was not read up to its last macroblock.
+pub(super) fn end_of_picture(result: Result<(), Fault>, bits: &BitReader<'_>) -> Option<usize> {
+    matches!(result, Ok(()) | Err(SURPLUS)).then(|| bits.position())
+}
+
+pub(super) fn check_rest(bits: &BitReader<'_>) -> Result<(), Fault> {
+    if has_surplus(bits) { Err(SURPLUS) } else { Ok(()) }
+}
 
 pub(super) struct Tables {
     pub(super) blocks: BlockReader,
@@ -142,14 +154,14 @@ pub(super) struct Decoding<'d> {
     predictors: [[Vector; 2]; 2],
 }
 
-/// Decodes a picture as far as possible. The rest of a damaged one is taken from the past reference.
+/// Decodes a picture as far as possible and leaves the reader there. The rest of a damaged one is taken from the past reference.
 pub(super) fn decode(
     tables: &Tables,
     layer: &Layer,
     vop: &Vop,
     references: References<'_>,
     distances: Distances,
-    bits: BitReader<'_>,
+    bits: &mut BitReader<'_>,
     has_samples: bool,
 ) -> (Picture, Result<(), Fault>) {
     let count = layer.columns() * layer.rows();
@@ -161,7 +173,7 @@ pub(super) fn decode(
         references,
         distances,
         warp: sprite.map(|sprite| Warp::new(layer, sprite, &vop.warping)),
-        bits,
+        bits: bits.clone(),
         picture: Picture::new(layer, has_samples),
         states: vec![Status::default(); count],
         has_samples,
@@ -179,6 +191,7 @@ pub(super) fn decode(
     if result.is_err() && has_samples {
         decoding.conceal();
     }
+    bits.skip((decoding.bits.position() - bits.position()) as u32);
     (decoding.picture, result)
 }
 
@@ -212,10 +225,7 @@ impl Decoding<'_> {
     }
 
     pub(super) fn finish(&self) -> Result<(), Fault> {
-        if has_surplus(&self.bits) {
-            return Err("data behind the last macroblock");
-        }
-        Ok(())
+        check_rest(&self.bits)
     }
 
     fn conceal(&mut self) {

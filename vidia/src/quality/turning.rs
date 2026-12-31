@@ -70,6 +70,7 @@ mod tests {
             pixel_aspect: None,
             pts: Some(7),
             damaged: false,
+            lost_blocks: None,
             planes: [vec![1, 2, 3, 4, 5, 6], vec![1, 2, 3, 4], vec![5, 6, 7, 8]].map(Plane::U8),
             alpha: None,
         }

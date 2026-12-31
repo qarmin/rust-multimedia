@@ -2,19 +2,22 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::decoders::hevc::{
-    fault::{Fault, Outcome},
-    format::{Deep, Extended, Format, Narrow},
-    layout::Layout,
-    output::Stage,
-    picture::{ListEntry, Output, Reference},
-    picture_buffer::{Candidate, NewPicture, PictureBuffer, References},
-    picture_decoder::{PictureJob, Report, Slice, SliceSegment, Workspace},
-    picture_set::PictureSet,
-    planner::{Planned, PlannedSegment, PlannedSlice, RawSegment},
-    sequence::Sequence,
-    slice_header::SliceHeader,
-    unit::PartEnd,
+use crate::decoders::{
+    common::Shade,
+    hevc::{
+        fault::{Fault, Outcome},
+        format::{Deep, Extended, Format, Narrow},
+        layout::Layout,
+        output::Stage,
+        picture::{ListEntry, Output, Reference},
+        picture_buffer::{Candidate, NewPicture, PictureBuffer, References},
+        picture_decoder::{PictureJob, Report, Slice, SliceSegment, Workspace},
+        picture_set::PictureSet,
+        planner::{Planned, PlannedSegment, PlannedSlice, RawSegment},
+        sequence::Sequence,
+        slice_header::SliceHeader,
+        unit::PartEnd,
+    },
 };
 
 /// Samples of up to this depth fit into 16 bits through all steps of a prediction.
@@ -43,6 +46,8 @@ pub struct SegmentData {
     pub data: usize,
     pub part_ends: Vec<PartEnd>,
     pub offset: u64,
+    /// Its skipped units are filled.
+    pub shade: Option<Shade>,
     /// For hardware, `None` when the segment is decoded here.
     pub raw: Option<RawSegment>,
 }
@@ -222,6 +227,7 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
             data: segment.data,
             part_ends: segment.part_ends,
             offset: segment.offset,
+            shade: segment.shade,
         });
         Ok(())
     }
@@ -282,6 +288,8 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
             output: current.output,
             substitute: self.buffer.substitute(current.order),
             has_samples: !stage.only_checks,
+            smooths_edges: !stage.leaves_edges,
+            most_rows: stage.most_rows,
             fault: current.fault,
         };
         let new = NewPicture {

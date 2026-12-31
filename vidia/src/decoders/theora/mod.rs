@@ -176,6 +176,7 @@ impl Stream {
             pixel_aspect: self.headers.pixel_aspect,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [crop(luma, true), crop(u, false), crop(v, false)],
             alpha: None,
         }

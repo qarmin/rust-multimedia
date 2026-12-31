@@ -267,6 +267,7 @@ impl ColorChange {
             pixel_aspect: frame.pixel_aspect,
             pts: frame.pts,
             damaged: frame.damaged,
+            lost_blocks: frame.lost_blocks,
             planes: [new_luma, new_blue, new_red].map(|plane| plane_of(plane, bit_depth)),
             alpha: frame.alpha_at(bit_depth),
         }
@@ -297,6 +298,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [
                 Plane::U16(vec![samples[0]; 9]),
                 Plane::U16(vec![samples[1]; 4]),

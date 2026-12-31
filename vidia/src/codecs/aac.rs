@@ -15,7 +15,24 @@ pub(crate) const fn channels(configuration: u8) -> u16 {
 }
 
 /// Rate and channels at the start of an `AudioSpecificConfig`. `None` for the rare forms with longer numbers.
-#[cfg(any(feature = "flv", feature = "convert"))]
+#[cfg(any(
+    feature = "flv",
+    feature = "convert",
+    all(
+        feature = "repair",
+        feature = "sound",
+        feature = "mp4",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores",
+            feature = "h263",
+            feature = "av1"
+        )
+    )
+))]
 pub(crate) fn rate_and_channels(config: &[u8]) -> Option<(u32, u16)> {
     const LONG_NUMBER: u8 = 31;
     let &[first, second, ..] = config else { return None };

@@ -207,6 +207,7 @@ mod raw_encode;
 mod raw_makers;
 mod raw_own;
 mod repair;
+mod repair_png;
 mod report_extent;
 #[cfg(all(feature = "png", feature = "gif", feature = "jpeg"))]
 mod report_extent_coarse;

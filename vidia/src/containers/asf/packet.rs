@@ -86,6 +86,15 @@ pub(super) fn send_time(data: &[u8]) -> Option<u32> {
 
 /// Reads all payloads of a packet that begins at `base` in the file, those in front of an error as well.
 pub(super) fn read_payloads<'a>(data: &'a [u8], base: u64, payloads: &mut Vec<Payload<'a>>) -> Result<()> {
+    read(data, base, false, payloads)
+}
+
+/// The same for a packet whose end is not there.
+pub(super) fn read_cut_payloads<'a>(data: &'a [u8], base: u64, payloads: &mut Vec<Payload<'a>>) -> Result<()> {
+    read(data, base, true, payloads)
+}
+
+fn read<'a>(data: &'a [u8], base: u64, is_cut: bool, payloads: &mut Vec<Payload<'a>>) -> Result<()> {
     const MULTIPLE: u8 = 1;
     let mut reader = ByteReader::new(data, base, "ASF packet");
     let Header {
@@ -115,7 +124,10 @@ pub(super) fn read_payloads<'a>(data: &'a [u8], base: u64, payloads: &mut Vec<Pa
     }
     // GStreamer does not count the padding in the length
     let is_padded_outside = flags & MULTIPLE != 0 && behind == padding;
-    let unused = if is_padded_outside {
+    let unused = if is_cut {
+        // the padding is what was cut off first
+        0
+    } else if is_padded_outside {
         padding
     } else {
         padding.saturating_add(behind)

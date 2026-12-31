@@ -10,7 +10,7 @@ Every line is a cargo feature. All of them are on by default, `containers` and `
 
 | container | files | check | repair |
 |---|---|---|---|
-| `mp4` | MP4, MOV, M4V, 3GP, also fragmented | yes | yes, also without an index (H.264 and HEVC, without sound) |
+| `mp4` | MP4, MOV, M4V, 3GP, also fragmented | yes | yes, also without an index (H.264 and HEVC with their sound) |
 | `mkv` | Matroska, WebM | yes, with checksums | yes |
 | `avi` | AVI, OpenDML | yes | yes |
 | `flv` | FLV with Enhanced RTMP | yes | yes |
@@ -100,7 +100,7 @@ if report.verdict == Verdict::Damaged {
 }
 ```
 
-On generated samples with seeded damage, `check` notices far more than `ffmpeg -v error`: see [`docs/results/DETECTION.md`](docs/results/DETECTION.md). What `repair` brings back is measured in [`docs/results/RECOVERY.md`](docs/results/RECOVERY.md).
+On generated samples with seeded damage, `check` notices far more than `ffmpeg -v error`: see [`docs/results/DETECTION.md`](docs/results/DETECTION.md). What `repair` brings back is measured in [`docs/results/RECOVERY.md`](docs/results/RECOVERY.md) and, for whole files with sound, in [`docs/results/DAMAGE.md`](docs/results/DAMAGE.md).
 
 More programs are in [`examples/`](examples).
 

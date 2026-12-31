@@ -2,11 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::decoders::hevc::{
-    format::{Format, Sample},
-    sequence::Sequence,
-    shared::{RowsWriter, SharedRows},
-    slice_header::SliceHeader,
+use crate::decoders::{
+    common::arithmetic_writer::Cut,
+    hevc::{
+        format::{Format, Sample},
+        sequence::Sequence,
+        shared::{RowsWriter, SharedRows},
+        slice_header::SliceHeader,
+    },
 };
 
 /// Side of the smallest block with a motion of its own, and of the smallest transform.
@@ -227,6 +230,8 @@ pub struct TreeBlock {
 pub struct Work<F: Format> {
     /// Otherwise only errors matter: everything is read, but no samples are made.
     pub has_samples: bool,
+    /// Whether the deblocking filter runs where the stream asks for it.
+    pub smooths_edges: bool,
     /// Otherwise it is only known which blocks are predicted from other pictures, not from where.
     pub has_motion: bool,
     pub planes: [WorkPlane<F::Sample>; 3],
@@ -252,6 +257,9 @@ pub struct Work<F: Format> {
     pub horizontal_edges: Vec<[u8; 2]>,
     pub blocks: Vec<TreeBlock>,
     pub slices: Vec<SliceFilter>,
+    /// Every block of the segment by the number of the next one, without samples.
+    pub cuts: Vec<(u32, Cut)>,
+    is_new: bool,
 }
 
 impl<F: Format> Work<F> {
@@ -265,6 +273,7 @@ impl<F: Format> Work<F> {
         let all_cells = cells * (sequence.height >> LOG2_CELL) as usize;
         Self {
             has_samples: true,
+            smooths_edges: true,
             has_motion: true,
             planes,
             last_rows,
@@ -281,11 +290,17 @@ impl<F: Format> Work<F> {
             horizontal_edges: vec![[0; 2]; all_cells],
             blocks: vec![TreeBlock::default(); rows * sequence.columns() as usize],
             slices: Vec::new(),
+            cuts: Vec::new(),
+            is_new: true,
         }
     }
 
     /// Forgets the picture before.
     pub fn reset(&mut self) {
+        // memory that was never used need not be touched, which counts where thousands of settings are tried
+        if std::mem::take(&mut self.is_new) {
+            return;
+        }
         self.motion.fill(Motion::NONE);
         self.is_coded.fill(false);
         if self.has_exempt {

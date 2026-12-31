@@ -83,6 +83,34 @@ fn repaired_jpeg_coefficients(_: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// The damaged PNG with the palette, the depth and the chunks that it had, when that gives a file that decodes strictly.
+#[cfg(feature = "png")]
+fn repaired_png_rows(bytes: &[u8], fill: FillMode) -> Option<(Vec<u8>, Extent)> {
+    use crate::codecs::png::raw::{RawOptions, decode_rows};
+
+    let options = RawOptions {
+        ignore_checksums: true,
+        ..RawOptions::default()
+    };
+    let raw = decode_rows(bytes, &options).ok()?;
+    let extent = Extent {
+        valid_rows: raw.readable_rows() as usize,
+        total_rows: raw.height as usize,
+        bottom_up: false,
+    };
+    if extent.valid_rows == 0 {
+        return None;
+    }
+    let fixed = raw.completed(fill).encode(raw.height).ok()?;
+    Decode::new(&fixed).strict(true).run().ok()?;
+    Some((fixed, extent))
+}
+
+#[cfg(not(feature = "png"))]
+fn repaired_png_rows(_: &[u8], _: FillMode) -> Option<(Vec<u8>, Extent)> {
+    None
+}
+
 /// The metadata that is still true for `image`, the decoded picture of a file of `format`.
 fn metadata_of(bytes: &[u8], format: Format, image: &Image) -> Option<Metadata> {
     let mut metadata = crate::metadata(bytes).ok()?;
@@ -103,7 +131,7 @@ fn metadata_of(bytes: &[u8], format: Format, image: &Image) -> Option<Metadata> 
 }
 
 impl Decode<'_> {
-    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; GIF, ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. A file with no recoverable picture gives the error of the partial decode.
+    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks; GIF, ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. A file with no recoverable picture gives the error of the partial decode.
     pub fn repair(self, fill: FillMode) -> Result<Repaired> {
         let (bytes, forced) = self.input();
         let format = forced.or_else(|| Format::detect(bytes)).ok_or(Error::UnknownFormat)?;
@@ -133,6 +161,19 @@ impl Decode<'_> {
                 verdict,
                 extent,
                 encoder: None,
+                lossless: true,
+            });
+        }
+        if format == Format::Png
+            && let Some((bytes, own_extent)) = repaired_png_rows(bytes, fill)
+        {
+            // the rows as they are stored end later than the picture of the decoder
+            let is_lost = report.image.is_none();
+            return Ok(Repaired {
+                bytes,
+                verdict: if is_lost { Verdict::Partial } else { verdict },
+                extent: if is_lost { Some(own_extent) } else { extent },
+                encoder: Some(Encode::Png),
                 lossless: true,
             });
         }

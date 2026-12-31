@@ -340,6 +340,14 @@ pub(crate) fn check_is_written(data: &[u8]) -> Result<()> {
 }
 
 pub(crate) trait Rewrite<'a>: Demuxer<'a> {
+    /// Sets how many pictures there are in how many seconds, which only streams without times allow.
+    #[cfg(feature = "edit")]
+    fn set_frame_rate(&mut self, _rate: (u32, u32)) -> Result<()> {
+        Err(Error::Unsupported(
+            "another frame rate for a file that has times".to_owned(),
+        ))
+    }
+
     /// A new file with everything that the container knows about the tracks of this one.
     fn writer(&self, _changes: &Changes) -> Result<BoxedWriter<'a>> {
         Err(Error::Unsupported("new packets in a file of this container".to_owned()))
@@ -354,6 +362,12 @@ pub(crate) trait Rewrite<'a>: Demuxer<'a> {
     /// About the packet read last.
     fn last_details(&self) -> Details {
         Details::default()
+    }
+
+    /// Whether the container fills up the space behind the data of a packet with zeros.
+    #[cfg(feature = "repair")]
+    fn has_padding(&self) -> bool {
+        false
     }
 
     #[cfg(feature = "edit")]
@@ -563,6 +577,21 @@ pub(crate) fn open<'a>(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Resul
     }
 }
 
+/// The same at a rate that replaces the one a bare stream tells or lacks.
+#[cfg(feature = "edit")]
+pub(crate) fn open_at_rate<'a>(
+    data: &'a [u8],
+    limits: Limits,
+    rate: Option<(u32, u32)>,
+    cancel: &Cancel,
+) -> Result<BoxedRewrite<'a>> {
+    let mut demuxer = open(data, limits, cancel)?;
+    if let Some(rate) = rate {
+        demuxer.set_frame_rate(rate)?;
+    }
+    Ok(demuxer)
+}
+
 /// Searches the whole file for the structures that describe it, for files whose beginning is lost.
 #[cfg(feature = "repair")]
 pub(crate) fn recover<'a>(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Option<BoxedRewrite<'a>> {
@@ -588,6 +617,12 @@ pub(crate) fn recover<'a>(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Op
     }
     #[cfg(feature = "ivf")]
     if let Some(demuxer) = IvfDemuxer::recover(data, limits, cancel) {
+        return Some(Box::new(demuxer));
+    }
+    #[cfg(feature = "flv")]
+    if let Some(demuxer) = FlvDemuxer::recover(data, limits, cancel)
+        && !demuxer.info().tracks.iter().any(FlvDemuxer::is_undescribed)
+    {
         return Some(Box::new(demuxer));
     }
     None

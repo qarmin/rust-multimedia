@@ -180,7 +180,8 @@ def check_repair(path: Path, directory: Path) -> Iterator[str]:
             continue
         folder = directory / f"{path.name}.{name}"
         folder.mkdir(exist_ok=True)
-        answer = ask(program, "repair", "--json", "--force", "--output", str(folder), str(path))
+        wanted = ["--only-whole"] if program == VIDIA else []
+        answer = ask(program, "repair", *wanted, "--json", "--force", "--output", str(folder), str(path))
         written = sorted(path for path in folder.glob("*") if path.is_file())
         if not written:
             reason = answer.get("reason") or answer.get("result") or answer.get("outcome") or answer

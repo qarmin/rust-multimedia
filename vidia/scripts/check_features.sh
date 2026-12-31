@@ -10,7 +10,7 @@ COMBINATIONS=(
     mpegts,mpeg2 check,mp4,h264 check,mp4,sound similar,mp4,h264 quality,mp4,h264
     hardware hardware,vc1 hardware,containers,codecs,check encode-hardware encode-hardware,transcode,mp4
     encode-h264 encode-hevc encode-av1 encode-mpeg4 encode-mpeg2 encode-ffv1 encode-vp9 encode-mjpeg encode-vp8 mux-mp4 mux-avi mux-mkv mux-ivf encode
-    repair,mp4 repair,h264 repair,mpeg2 repair,mp4,h264 repair,mp4,hevc repair,mkv,vp9 repair,mpegts,h264 repair,flv,h264 repair,mkv,sound
+    repair,mp4 repair,h264 repair,mpeg2 repair,mp4,h264 repair,mp4,hevc repair,mp4,av1 repair,mp4,av1,sound repair,mkv,vp9 repair,mpegts,h264 repair,flv,h264 repair,mkv,sound
     edit edit,mp4 edit,mp4,h264 edit,mkv,hevc edit,avi,mpeg4 edit,mpegts,mpeg2 edit,ogg,theora edit,flv edit,ivf,vp8 edit,asf,vc1 check,edit,mpegps
     convert convert,mp4,h264 convert,mkv,hevc convert,mpegts,mkv,mpeg4
     smart-cut smart-cut,mp4,mkv

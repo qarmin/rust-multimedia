@@ -1,8 +1,11 @@
 //! A picture while it is decoded: its rows before and after the deblocking filter and what is known of its macroblocks.
 
-use crate::decoders::h264::{
-    picture::{Band, Motion, Picture, SIDE, Sample, Shape},
-    slice_header::Filter,
+use crate::decoders::{
+    common::arithmetic_writer::Cut,
+    h264::{
+        picture::{Band, Motion, Picture, SIDE, Sample, Shape},
+        slice_header::Filter,
+    },
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -104,6 +107,8 @@ pub(crate) struct Canvas<S> {
     pub(super) is_field: bool,
     /// The bands have motion, but only have samples when this is set.
     pub(super) has_samples: bool,
+    /// Every macroblock of a slice by the number of the one that follows, when somebody asks for it.
+    pub(super) cuts: Option<Vec<(u32, Option<Cut>)>>,
     /// Rows that are not published yet.
     pub(super) bands: Vec<Option<Band<S>>>,
     /// Macroblocks of every row that are decoded.
@@ -136,6 +141,7 @@ impl<S: Sample> Canvas<S> {
             },
             is_field: false,
             has_samples: true,
+            cuts: None,
             bands: Vec::new(),
             done: Vec::new(),
             blank: Vec::new(),
@@ -220,6 +226,18 @@ impl<S: Sample> Canvas<S> {
         self.done
             .iter()
             .all(|&done| done == self.shape.width * self.shape.band_height)
+    }
+
+    /// In macroblocks.
+    pub(crate) const fn width(&self) -> usize {
+        self.shape.width
+    }
+
+    /// The first macroblock that is not decoded, and how many there are.
+    pub(crate) fn missing(&self) -> Option<(usize, usize)> {
+        let mut missing = (0..self.shape.macroblocks()).filter(|&macroblock| !self.is_decoded(macroblock));
+        let first = missing.next()?;
+        Some((first, 1 + missing.count()))
     }
 
     /// Hands rows out that nothing changes any more.

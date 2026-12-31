@@ -110,6 +110,12 @@ H264 = [
     Sample("h264/high_8x8dct_cabac.mp4", fractal(), x264("bframes=3:ref=4:partitions=all:me=umh:subme=9:trellis=2")),
     Sample("h264/high_8x8dct_cavlc.mp4", fractal(), x264("cabac=0:bframes=3:ref=4:partitions=all:direct=auto")),
     Sample("h264/scaling_matrix.mp4", pattern(), x264("cqm=jvt:bframes=1")),
+    # more than eight pictures to predict from, whose number the headers with weights depend on
+    Sample(
+        "h264/many_references.mp4",
+        [*pattern(frames=60, noise=2), "-vf", "fade=in:0:50"],
+        x264("ref=12:bframes=2:weightp=2:keyint=30:min-keyint=30:scenecut=0"),
+    ),
     Sample("h264/weighted_fade.mp4", [*pattern(), "-vf", "fade=in:0:12"], x264("bframes=2:weightp=2:weightb=1")),
     Sample("h264/interlaced_cabac.mp4", pattern(), x264("tff=1:bframes=2:ref=3")),
     Sample(
@@ -190,6 +196,15 @@ HEVC = [
     Sample("hevc/in_band.mp4", pattern(), [*x265("repeat-headers=1:keyint=6"), "-tag:v", "hev1"]),
     Sample("hevc/low_qp_no_filters.mp4", pattern(size="96x80", frames=6), x265("deblock=0:sao=0:qp=4")),
     Sample("hevc/lossless.mp4", pattern(size="96x80", frames=6), x265("lossless=1")),
+    # settings that nothing but the pictures themselves can tell when they are lost, with key pictures close to each other
+    Sample(
+        "hevc/unusual_samples.mp4",
+        [
+            *("-f", "lavfi", "-i", "mandelbrot=s=320x240:r=25:start_scale=0.6:end_scale=0.3:end_pts=400"),
+            *("-frames:v", "33"),
+        ],
+        x265("strong-intra-smoothing=0:scaling-list=default:keyint=8:min-keyint=8:bframes=0"),
+    ),
     Sample("hevc/chroma_offset.mp4", pattern(size="96x80", frames=4), x265("crqpoffs=12:deblock=-6,-6:qp=48")),
 ]
 
@@ -283,6 +298,7 @@ def h263(*options: str, codec: str = "h263") -> list[str]:
 
 H263 = [
     Sample("h263/phone.3gp", pattern(), h263()),
+    Sample("h263/phone_sound.3gp", with_tone(pattern(frames=25)), h263()),
     Sample("h263/groups.mov", pattern("352x288", frames=9), h263("-ps", "200", "-q:v", "12")),
     Sample("h263/four_vectors.mov", pattern(), h263("-flags", "+mv4")),
     Sample("h263/sub_qcif.mov", pattern("128x96"), h263("-q:v", "20")),

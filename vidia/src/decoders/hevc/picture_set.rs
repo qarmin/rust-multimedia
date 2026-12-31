@@ -27,7 +27,7 @@ pub struct Tiles {
     pub filters_across: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Deblocking {
     pub is_disabled: bool,
     /// Offsets of beta and tc, already doubled.

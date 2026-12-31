@@ -2,11 +2,12 @@
 
 Usage: uv run scripts/measure_recovery.py
 
-Needs `cargo build --release --workspace` first, and ffmpeg to compare the pictures. Writes docs/results/RECOVERY.md; the
-damage is the same in every run.
+Needs `cargo build --release --workspace` first (VIDIA_BINARY names another build), and ffmpeg to
+compare the pictures. Writes docs/results/RECOVERY.md; the damage is the same in every run.
 """
 
 import json
+import os
 import random
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VIDIA = ROOT.parent / "target" / "release" / "vidia"
+VIDIA = Path(os.environ.get("VIDIA_BINARY", ROOT.parent / "target" / "release" / "vidia"))
 CORPUS = ROOT / "tests" / "corpus"
 SCRATCH = ROOT / "tmp" / "recovery"
 RESULT = ROOT / "docs" / "results" / "RECOVERY.md"
@@ -133,7 +134,17 @@ def measure(task: tuple[Path, str]) -> Result:
     folder.mkdir(parents=True, exist_ok=True)
     damaged = folder / sample.name
     damaged.write_bytes(KINDS[kind](sample.read_bytes(), rng))
-    command = [str(VIDIA), "repair", "--force", "--verify", "--json", "--reference", str(sample), str(damaged)]
+    command = [
+        str(VIDIA),
+        "repair",
+        "--only-whole",
+        "--force",
+        "--verify",
+        "--json",
+        "--reference",
+        str(sample),
+        str(damaged),
+    ]
     result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
     report = json.loads(result.stdout)
     if report["result"] != "repaired":
@@ -164,7 +175,7 @@ def main() -> None:
         rows[result.sample][result.kind] = result
     intro = (
         "Written by `uv run scripts/measure_recovery.py`: the generated samples with damage at fixed places. Each cell is "
-        "the share of the pictures of the sample that the repaired file shows, compared bit by bit after decoding with "
+        "the share of the pictures of the sample that the repaired file shows with `--only-whole`, compared bit by bit after decoding with "
         "ffmpeg. `-` means that nothing was recovered, `intact` that the damage has no effect that `check` can see, "
         '"wrong" counts pictures that differ from all of the original, and `!` marks files that `check` still calls '
         "damaged. The sample itself is the `--reference`, which only files without any description of their video need. "

@@ -97,6 +97,9 @@ pub struct TrimOptions {
     pub precision: Precision,
     /// Numbers of the tracks to leave out, see [`Track::id`].
     pub dropped_tracks: Vec<u32>,
+    /// Pictures and the seconds they take, as (30000, 1001), of a bare stream such as H.264 or MPEG-4, which has no times
+    /// of its own: the rate it tells or 25 a second unless it is set here. Not for [`Precision::Encoded`].
+    pub frame_rate: Option<(u32, u32)>,
     /// Of the new file, MP4 or Matroska; the same as before when it is `None`. Another one than before gets the main
     /// video, the sound, the words of subtitles that are text, chapters and the title. Attachments and other tags are lost, and
     /// other tracks, see [`Trimmed::lost_tracks`].
@@ -135,6 +138,16 @@ impl TrimOptions {
         }
     }
 
+    fn open<'a>(&self, data: &'a [u8]) -> Result<BoxedRewrite<'a>> {
+        #[cfg(feature = "smart-cut")]
+        if self.precision == Precision::Encoded && self.frame_rate.is_some() {
+            return Err(Error::Unsupported(
+                "another frame rate where pictures are encoded".to_owned(),
+            ));
+        }
+        rewrite::open_at_rate(data, self.limits, self.frame_rate, self.control.flag())
+    }
+
     /// `None` when it is that of the old file.
     #[cfg(feature = "convert")]
     fn new_container(&self, data: &[u8]) -> Option<ContainerFormat> {
@@ -159,6 +172,7 @@ enum Way {
 pub struct Trimmed<'a> {
     data: &'a [u8],
     limits: Limits,
+    frame_rate: Option<(u32, u32)>,
     plan: Plan,
     #[cfg(feature = "convert")]
     way: Way,
@@ -206,7 +220,7 @@ impl Parts {
 
 /// Decides what a new file with parts of this one has in it.
 pub fn trim<'a>(data: &'a [u8], options: &TrimOptions) -> Result<Trimmed<'a>> {
-    let mut demuxer = rewrite::open(data, options.limits, options.control.flag())?;
+    let mut demuxer = options.open(data)?;
     let parts = options.parts.kept();
     if options.precision == Precision::Exact && (parts.len() != 1 || !can_hide(&demuxer, options, data)) {
         return Err(Error::Unsupported(
@@ -271,7 +285,7 @@ fn can_hide(demuxer: &BoxedRewrite<'_>, options: &TrimOptions, data: &[u8]) -> b
 /// Where pictures of the next group are shown before its key picture, the piece in front of the cut has the key picture
 /// as well.
 pub fn split<'a>(data: &'a [u8], at: &[Duration], options: &TrimOptions) -> Result<Vec<Trimmed<'a>>> {
-    let mut demuxer = rewrite::open(data, options.limits, options.control.flag())?;
+    let mut demuxer = options.open(data)?;
     check_container(options, data)?;
     #[cfg_attr(
         not(feature = "convert"),
@@ -337,6 +351,7 @@ impl<'a> Trimmed<'a> {
         let new = |plan, way| Self {
             data,
             limits: options.limits,
+            frame_rate: options.frame_rate,
             plan,
             way,
         };
@@ -371,9 +386,14 @@ impl<'a> Trimmed<'a> {
             Ok(Self {
                 data,
                 limits: options.limits,
+                frame_rate: options.frame_rate,
                 plan,
             })
         }
+    }
+
+    fn open(&self, control: &Control) -> Result<BoxedRewrite<'a>> {
+        rewrite::open_at_rate(self.data, self.limits, self.frame_rate, control.flag())
     }
 
     /// The parts of the old file that the new one shows.
@@ -463,7 +483,7 @@ impl<'a> Trimmed<'a> {
         if self.write_new(None, control, sink)? {
             return Ok(());
         }
-        let mut demuxer = rewrite::open(self.data, self.limits, control.flag())?;
+        let mut demuxer = self.open(control)?;
         let mut chooser = self.plan.chooser();
         let choose = &mut |packet: &crate::media::Packet<'_>| chooser.choose(packet);
         demuxer.rewrite(choose, &self.plan.changes, &mut |part| sink(part))

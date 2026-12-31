@@ -1,5 +1,6 @@
 //! ASF (Advanced Systems Format, revision 01.20.05), the container of WMV and WMA files.
 
+mod alignment;
 mod header;
 #[cfg(feature = "rewrite")]
 mod index;
@@ -16,8 +17,9 @@ use std::{
     collections::{BTreeMap, VecDeque},
 };
 
+use alignment::Alignment;
 use header::{DATA_BODY, Header};
-use packet::{Payload, read_payloads, send_time};
+use packet::{Payload, read_cut_payloads, read_payloads, send_time};
 
 use super::Demuxer;
 use crate::{
@@ -45,6 +47,7 @@ pub struct AsfDemuxer<'a> {
     header: Header,
     /// Number of the next packet of the file.
     next: usize,
+    alignment: Alignment,
     /// By stream.
     pending: BTreeMap<u32, Option<Pending<'a>>>,
     ready: VecDeque<Result<Packet<'a>>>,
@@ -84,6 +87,7 @@ impl<'a> AsfDemuxer<'a> {
             },
             header,
             next: 0,
+            alignment: Alignment::default(),
             pending: BTreeMap::new(),
             ready: VecDeque::new(),
             payloads: Vec::new(),
@@ -96,18 +100,14 @@ impl<'a> AsfDemuxer<'a> {
         }
     }
 
-    /// Place of a packet, which may lie behind the end of the file.
-    const fn place(&self, number: usize) -> usize {
-        let first = self.header.data_start.saturating_add(DATA_BODY);
-        first.saturating_add(number.saturating_mul(self.header.packet_size))
-    }
-
     /// Packets that lie in the file as a whole.
     fn count(&self) -> usize {
-        let end = self.header.data_end.min(self.data.len());
-        let count = end.saturating_sub(self.place(0)) / self.header.packet_size;
-        let stated = self.header.packet_count.and_then(|count| usize::try_from(count).ok());
-        stated.map_or(count, |stated| stated.min(count))
+        let count = self.packets_in_front(self.data_end());
+        self.stated_count().map_or(count, |stated| stated.min(count))
+    }
+
+    fn stated_count(&self) -> Option<usize> {
+        self.header.packet_count.and_then(|count| usize::try_from(count).ok())
     }
 
     fn packet_data(&self, number: usize) -> &'a [u8] {
@@ -119,22 +119,45 @@ impl<'a> AsfDemuxer<'a> {
 
     /// Reads the next packet of the file, whose finished objects wait to be handed out.
     fn read_packet(&mut self) {
+        if let Some(error) = self.realign() {
+            self.ready.push_back(Err(error));
+            return;
+        }
         let start = self.place(self.next) as u64;
         let mut payloads = std::mem::take(&mut self.payloads);
         payloads.clear();
         let result = read_payloads(self.packet_data(self.next), start, &mut payloads);
         self.next += 1;
-        for payload in &payloads {
+        self.add_all(&payloads);
+        self.payloads = payloads;
+        if let Err(error) = result {
+            self.ready.push_back(Err(error));
+        }
+    }
+
+    /// Objects that are whole in the last packet of a file that ends inside of it.
+    fn read_cut_packet(&mut self) {
+        let start = self.place(self.next);
+        let is_stated = self.stated_count().is_none_or(|count| self.next < count);
+        let is_cut = start.saturating_add(self.header.packet_size) > self.data.len();
+        if !is_stated || !is_cut || start >= self.data_end() {
+            return;
+        }
+        let mut payloads = Vec::new();
+        let packet = self.data.get(start..).unwrap_or_default();
+        // the end of the file is reported anyway
+        let _ = read_cut_payloads(packet, start as u64, &mut payloads);
+        self.add_all(&payloads);
+    }
+
+    fn add_all(&mut self, payloads: &[Payload<'a>]) {
+        for payload in payloads {
             let track = self.info.tracks.iter().find(|track| track.id == payload.stream);
             // the mark is only defined for video
             let is_video = track.is_some_and(|track| track.video().is_some());
             if track.is_some() && self.selected.is_none_or(|selected| selected == payload.stream) {
                 self.add(payload, payload.is_key || !is_video);
             }
-        }
-        self.payloads = payloads;
-        if let Err(error) = result {
-            self.ready.push_back(Err(error));
         }
     }
 
@@ -263,6 +286,7 @@ impl<'a> Demuxer<'a> for AsfDemuxer<'a> {
                 self.read_packet();
             } else {
                 self.is_finished = true;
+                self.read_cut_packet();
                 self.finish();
             }
         }
@@ -270,6 +294,7 @@ impl<'a> Demuxer<'a> for AsfDemuxer<'a> {
 
     fn rewind(&mut self) {
         self.next = 0;
+        self.alignment = Alignment::default();
         self.pending.clear();
         self.ready.clear();
         #[cfg(feature = "rewrite")]

@@ -17,6 +17,8 @@ use recognizer::Recognizer;
 use scan::Picture;
 use sets::ParameterSets;
 
+#[cfg(feature = "sound")]
+use super::sound;
 use super::{Reference, RepairOptions};
 use crate::{
     codecs,
@@ -36,22 +38,64 @@ const PLAUSIBLE_RATES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 struct Source {
     sets: ParameterSets,
     frame_time: TimeBase,
+    is_rate_known: bool,
+    is_guessed: bool,
+}
+
+pub(super) struct Rebuilt<'a> {
+    pub(super) demuxer: BareDemuxer<'a>,
+    pub(super) has_guessed_settings: bool,
+    /// The stream or a reference tells the rate of the pictures.
+    pub(super) is_rate_known: bool,
 }
 
 /// Finds the pictures of the video in a file without a usable index.
-pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<BareDemuxer<'a>>> {
+pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Rebuilt<'a>>> {
     let Some(source) = find_source(data, options)? else {
         return Ok(None);
     };
-    let Some(mut demuxer) = demuxer(data, data, &source, options)? else {
+    let Some(found) = demuxer(data, data, &source, &[], options)? else {
         return Ok(None);
     };
+    #[cfg(feature = "sound")]
+    let found = without_sound(found, data, &source, options)?;
+    let mut demuxer = found;
     // pictures predicted from nothing decode without an error, but show nothing
     if !demuxer.pictures.iter().any(|picture| picture.is_key) {
         return Ok(None);
     }
     find_order(&mut demuxer, options)?;
-    Ok(Some(demuxer.demuxer))
+    Ok(Some(Rebuilt {
+        demuxer: demuxer.demuxer,
+        has_guessed_settings: source.is_guessed,
+        is_rate_known: source.is_rate_known,
+    }))
+}
+
+/// Bytes of sound may look like the start of a picture, which would swallow all that follows. The sound itself tells.
+#[cfg(feature = "sound")]
+fn without_sound<'a>(
+    mut found: Found<'a>,
+    data: &'a [u8],
+    source: &Source,
+    options: &RepairOptions,
+) -> Result<Found<'a>> {
+    const MOST_ROUNDS: usize = 4;
+    let Some(recognizer) = Recognizer::new(&source.sets) else {
+        return Ok(found);
+    };
+    let is_unit = |start: usize| sets::unit_at(data, start).is_some_and(|unit| recognizer.classify(unit).is_some());
+    for _ in 0..MOST_ROUNDS {
+        let taken = sound::mistaken(data, found.demuxer.pictures().cloned().collect(), is_unit, options)?;
+        if taken.is_empty() {
+            break;
+        }
+        let Some(better) = demuxer(data, data, source, &taken, options)? else {
+            break;
+        };
+        found = better;
+    }
+    Ok(found)
 }
 
 /// The stream of a track whose parameter sets are known.
@@ -65,27 +109,59 @@ impl Stream {
 
     /// Pictures that begin at a `likely` place need no other proof.
     pub(super) fn pictures(&self, data: &[u8], likely: &[usize], options: &RepairOptions) -> Result<Vec<Range<usize>>> {
-        let pictures = scan::pictures(data, &self.0, likely, options.limits, options.control.flag())?;
+        let pictures = scan::pictures(data, &self.0, (likely, &[]), options.limits, options.control.flag())?;
         Ok(pictures.into_iter().map(|picture| picture.range).collect())
     }
 }
 
-/// The candidate with which most pictures decode.
+/// Settings of a stream, taken from anywhere in a file or found by trying them out.
+pub(super) struct Settings {
+    pub(super) codec: VideoCodec,
+    pub(super) config: Vec<u8>,
+    pub(super) size: (u32, u32),
+    pub(super) are_guessed: bool,
+}
+
+/// The settings with which the pictures of `stream` decode, that are nothing but one behind another.
+pub(super) fn settings(file: &[u8], stream: &[u8], options: &RepairOptions) -> Result<Option<Settings>> {
+    let boxes = sets::in_boxes(file, options.control.flag());
+    let source = best_source(boxes, stream, options)?;
+    Ok(source.and_then(|source| {
+        Some(Settings {
+            codec: source.sets.codec,
+            config: source.sets.config()?,
+            size: source.sets.picture_size()?,
+            are_guessed: source.is_guessed,
+        })
+    }))
+}
+
 fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
+    best_source(sets::in_boxes(data, options.control.flag()), data, options)
+}
+
+/// The candidate with which most pictures decode.
+fn best_source(
+    described: impl Iterator<Item = ParameterSets>,
+    data: &[u8],
+    options: &RepairOptions,
+) -> Result<Option<Source>> {
     let trial = data.get(..TRIAL_BYTES).unwrap_or(data);
     let mut known: Vec<ParameterSets> = Vec::new();
-    for sets in sets::in_boxes(data, options.control.flag()).chain(sets::in_stream(trial, options.control.flag())) {
+    for sets in described.chain(sets::in_stream(trial, options.control.flag())) {
         if known.len() < MAX_CANDIDATES && !known.contains(&sets) {
             known.push(sets);
         }
     }
     let given = options.reference.as_ref().and_then(Reference::source);
-    let found = known.into_iter().map(|sets| Source {
-        frame_time: sets
-            .frame_time()
-            .filter(|&frame_time| is_plausible(frame_time))
-            .unwrap_or(DEFAULT_FRAME_TIME),
-        sets,
+    let found = known.into_iter().map(|sets| {
+        let frame_time = sets.frame_time().filter(|&frame_time| is_plausible(frame_time));
+        Source {
+            sets,
+            frame_time: frame_time.unwrap_or(DEFAULT_FRAME_TIME),
+            is_rate_known: frame_time.is_some(),
+            is_guessed: false,
+        }
     });
     let mut best = None;
     for source in found.chain(given) {
@@ -94,25 +170,35 @@ fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
             best = Some((score, source));
         }
     }
-    #[cfg(feature = "h264")]
-    if best.is_none() {
+    if best.is_none() && !options.only_known_settings {
         best = guessed(data, options)?.map(|source| (0, source));
     }
     Ok(best.map(|(_, source)| source))
 }
 
-#[cfg(feature = "h264")]
+/// Parameter sets found by trying them out.
 fn guessed(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
     let helpers = options.threads.borrow_all();
-    let sets = crate::decoders::h264::guess(data, helpers.with_own(), options.control.flag())?
-        .and_then(|units| ParameterSets::new(VideoCodec::H264, units.into()));
-    Ok(sets.map(|sets| Source {
-        sets,
-        frame_time: options
-            .reference
-            .as_ref()
-            .map_or(DEFAULT_FRAME_TIME, |reference| reference.frame_time),
-    }))
+    let (threads, cancel) = (helpers.with_own(), options.control.flag());
+    #[cfg(feature = "h264")]
+    if let Some(units) = crate::decoders::h264::guess(data, threads, cancel)? {
+        return Ok(source_of(VideoCodec::H264, units, options));
+    }
+    #[cfg(feature = "hevc")]
+    if let Some(units) = crate::decoders::hevc::guess(data, threads, cancel)? {
+        return Ok(source_of(VideoCodec::Hevc, units.into(), options));
+    }
+    Ok(None)
+}
+
+fn source_of(codec: VideoCodec, units: Vec<Vec<u8>>, options: &RepairOptions) -> Option<Source> {
+    let reference = options.reference.as_ref();
+    Some(Source {
+        sets: ParameterSets::new(codec, units)?,
+        frame_time: reference.map_or(DEFAULT_FRAME_TIME, |reference| reference.frame_time),
+        is_rate_known: reference.is_some(),
+        is_guessed: true,
+    })
 }
 
 fn is_plausible(frame_time: TimeBase) -> bool {
@@ -122,7 +208,7 @@ fn is_plausible(frame_time: TimeBase) -> bool {
 
 /// Pictures at the start of the data that decode with these sets.
 fn decodable(trial: &[u8], source: &Source, options: &RepairOptions) -> Result<usize> {
-    let Some(found) = demuxer(trial, trial, source, options)? else {
+    let Some(found) = demuxer(trial, trial, source, &[], options)? else {
         return Ok(0);
     };
     let Some(mut decoder) = found.decoder(options) else {
@@ -152,7 +238,13 @@ impl Found<'_> {
     }
 }
 
-fn demuxer<'a>(data: &'a [u8], scanned: &[u8], source: &Source, options: &RepairOptions) -> Result<Option<Found<'a>>> {
+fn demuxer<'a>(
+    data: &'a [u8],
+    scanned: &[u8],
+    source: &Source,
+    taken: &[Range<usize>],
+    options: &RepairOptions,
+) -> Result<Option<Found<'a>>> {
     let (Some(recognizer), Some(config), Some((width, height))) = (
         Recognizer::new(&source.sets),
         source.sets.config(),
@@ -160,7 +252,13 @@ fn demuxer<'a>(data: &'a [u8], scanned: &[u8], source: &Source, options: &Repair
     ) else {
         return Ok(None);
     };
-    let pictures = scan::pictures(scanned, &recognizer, &[], options.limits, options.control.flag())?;
+    let pictures = scan::pictures(
+        scanned,
+        &recognizer,
+        (&[], taken),
+        options.limits,
+        options.control.flag(),
+    )?;
     if pictures.is_empty() {
         return Ok(None);
     }
@@ -261,6 +359,8 @@ impl Reference {
         Some(Source {
             sets: ParameterSets::from_config(self.codec, &self.config)?,
             frame_time: self.frame_time,
+            is_rate_known: true,
+            is_guessed: false,
         })
     }
 }

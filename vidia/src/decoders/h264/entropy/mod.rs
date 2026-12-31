@@ -3,10 +3,13 @@
 pub(crate) mod cabac;
 pub(crate) mod cavlc;
 mod codes;
-mod engine;
+pub(crate) mod engine;
 mod levels;
 
-use crate::decoders::h264::{fault::Result, slice_header::SliceKind};
+use crate::decoders::{
+    common::arithmetic_writer::Cut,
+    h264::{fault::Result, slice_header::SliceKind},
+};
 
 /// Kinds of transform blocks, clause 7.3.5.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +99,8 @@ pub(crate) trait Entropy {
     fn raw(&self) -> (&[u8], usize);
     /// Goes on at this bit.
     fn resume(&mut self, position: usize);
+    /// `None` where the next macroblock is known to be skipped or not.
+    fn cut(&self) -> Option<Cut>;
     /// Whether the macroblock, or the pair, was the last one.
     fn is_last(&mut self) -> bool;
     /// Fails when a code was wrong or the data has ended before.

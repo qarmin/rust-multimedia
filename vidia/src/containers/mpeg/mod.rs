@@ -56,6 +56,8 @@ struct Piece<'a> {
     restart: u64,
     /// Something in front of it is missing.
     follows_gap: bool,
+    /// The header in front of it is damaged; it begins with a start code of the video.
+    is_headless: bool,
 }
 
 trait Layer<'a> {

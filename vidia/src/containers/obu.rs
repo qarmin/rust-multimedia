@@ -286,6 +286,11 @@ impl<'a> super::rewrite::Writer<'a> for UnitWriter<'a> {
 
 #[cfg(feature = "rewrite")]
 impl<'a> super::rewrite::Rewrite<'a> for ObuDemuxer<'a> {
+    #[cfg(feature = "edit")]
+    fn set_frame_rate(&mut self, rate: (u32, u32)) -> Result<()> {
+        super::numbered::replace_rate(&mut self.info, rate)
+    }
+
     fn writer(&self, _changes: &super::rewrite::Changes) -> Result<super::rewrite::BoxedWriter<'a>> {
         Ok(Box::new(UnitWriter(super::Output::new(self.data))))
     }

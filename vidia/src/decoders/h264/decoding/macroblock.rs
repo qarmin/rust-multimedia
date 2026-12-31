@@ -6,11 +6,11 @@ use super::{
     slice::SliceDecoder,
 };
 use crate::decoders::{
-    common::media::Chroma,
+    common::{Shade, media::Chroma},
     h264::{
         entropy::{Entropy, TypeContexts},
         fault::{Fault, Result},
-        picture::{Motion, Sample, UNUSED},
+        picture::{Motion, Sample, UNUSED, Vector},
         prediction::intra::Whole,
         transform,
     },
@@ -44,13 +44,36 @@ impl<S: Sample, E: Entropy> SliceDecoder<'_, S, E> {
             }
             self.references = [[0; 4], [UNUSED; 4]];
         }
-        self.store_motion();
-        self.predict_inter();
+        if let Some(shade) = self.slice.shade {
+            self.fill(shade);
+        } else {
+            self.store_motion();
+            self.predict_inter();
+        }
         if self.is_requantised(info.kind) {
             self.requantise();
         }
         self.had_delta = false;
         self.store(info, &Differences::default());
+    }
+
+    /// Shows samples and motion that no prediction makes.
+    fn fill(&mut self, shade: Shade) {
+        const FAR: Vector = Vector::new(256, 128);
+        let (sample, vector) = match shade {
+            Shade::Dark => (0, Vector::new(0, 0)),
+            Shade::Bright => (self.slice.largest, FAR),
+        };
+        self.grids[0].fill((0, 0), (BLOCKS, BLOCKS), 0, vector);
+        self.references = [[0; 4], [UNUSED; 4]];
+        self.store_motion();
+        for plane in 0..self.slice.shape.planes() {
+            let (width, height) = self.slice.shape.block(plane);
+            let (start, stride) = self.origin(plane);
+            for row in self.band.samples[start..].chunks_mut(stride).take(height) {
+                row[..width].fill(S::new(sample));
+            }
+        }
     }
 
     /// Takes the motion of the whole macroblock from its neighbours and from another picture.

@@ -1,6 +1,6 @@
 # Recovery of damaged files
 
-Written by `uv run scripts/measure_recovery.py`: the generated samples with damage at fixed places. Each cell is the share of the pictures of the sample that the repaired file shows, compared bit by bit after decoding with ffmpeg. `-` means that nothing was recovered, `intact` that the damage has no effect that `check` can see, "wrong" counts pictures that differ from all of the original, and `!` marks files that `check` still calls damaged. The sample itself is the `--reference`, which only files without any description of their video need. The damaged block is 4096 bytes long, or a tenth of the file.
+Written by `uv run scripts/measure_recovery.py`: the generated samples with damage at fixed places. Each cell is the share of the pictures of the sample that the repaired file shows with `--only-whole`, compared bit by bit after decoding with ffmpeg. `-` means that nothing was recovered, `intact` that the damage has no effect that `check` can see, "wrong" counts pictures that differ from all of the original, and `!` marks files that `check` still calls damaged. The sample itself is the `--reference`, which only files without any description of their video need. The damaged block is 4096 bytes long, or a tenth of the file.
 
 | sample | cut 80% | cut 50% | cut 20% | zeros | noise | missing block | header | three bits |
 |---|---|---|---|---|---|---|---|---|
@@ -27,19 +27,20 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | avi/audio_pcm.avi | 84% | 52% | 20% | 72% | 88% | 60% | 100% | 72% |
 | avi/no_b_frames.avi | 71% | 29% | - | 57% | 64% | 43% | 100% | 64% |
 | avi/open_gops.avi | 73% | 37% | - | 57% | 57% | 20% | 100% | 63% |
-| flv/audio_aac.flv | 76% | 44% | 16% | 64% (4 wrong) | 84% | 76% | 100% | 60% |
+| flv/audio_aac.flv | 76% | 44% | 16% | 64% | 84% | 76% | 100% | 60% |
 | flv/audio_mp3.flv | 80% | 44% | intact | 64% | 48% | 60% | 100% | 92% |
 | flv/hevc.flv | 64% | 29% | - | 29% | 50% | 57% | 100% | 43% |
+| ogg/theora.mov | - | - | - | - | 64% (1 wrong)! | 86% | 100% | 71% |
 | ogg/theora.ogv | 80% | 44% | 4% | 64% | 64% | 24% | - | 64% |
 | ogg/theora_422.ogv | 86% | 7% | - | 21% | - | 7% | - | 21% |
 | ogg/theora_444.mkv | 79% | 50% | 7% | 64% | 36% | 50% | 100% | 50% |
 | ogg/vp8.ogg | 80% | 40% | - | 40% | 64% | 24% | - | 64% |
-| asf/h264.wmv | 68% | 40% | 12% | 52% | 64% | 32% | 100% | 48% |
-| asf/mpeg4.asf | 80% | 44% | 16% | 84% | 68% (6 wrong) | 36% | 100% | 44% (8 wrong) |
-| asf/open_gops.asf | 73% | 43% | 13% | 63% | 23% | 37% | 100% | 90% (1 wrong) |
+| asf/h264.wmv | 68% | 40% | 12% | 52% | 64% | 68% | 100% | 48% |
+| asf/mpeg4.asf | 80% | 44% | 16% | 84% | 68% | 68% | 100% | 44% (8 wrong) |
+| asf/open_gops.asf | 73% | 43% | 13% | 63% | 23% | 30% | 100% | 90% (1 wrong) |
 | h264/avc3_in_band.mp4 | 86% | 43% | 7% | 57% | 36% | 57% | 100% | 29% |
 | h264/baseline_cavlc.mp4 | 71% | 50% | 7% | 50% | 64% | 79% | 100% | 29% |
-| h264/cropped.mp4 | 79% | 43% | 7% | 43% | 14% | 29% | 100% | intact |
+| h264/cropped.mp4 | 79% | 43% | 7% | 43% | 14% | 29% | 100% | 86% |
 | h264/gray.mp4 | 79% | 43% | - | 43% | 14% | 29% | 100% | 43% |
 | h264/high10.mp4 | 71% | 36% | 7% | 36% | 14% | 29% | 100% | 7% |
 | h264/high422.mp4 | 71% | 36% | 7% | 36% | 14% | 29% | 100% | 57% |
@@ -82,26 +83,26 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | hevc/weighted_fade.mp4 | 100% | 79% | 36% | 79% | 50% | 64% | 100% | 50% |
 | hevc/yuv422.mp4 | 100% | 50% | 12% | 50% | 12% | 25% | 100% | 50% |
 | hevc/yuv422_10.mp4 | 100% | 50% | 12% | 50% | 12% | 25% | 100% | 25% |
-| hevc/yuv444.mp4 | 100% | 50% | 12% | 50% | 12% | 38% | 100% | intact |
-| vp8/alt_ref.webm | 73% | 40% | 3% | 40% (1 wrong) | 17% | 27% | 100% | 23% |
-| vp8/bilinear.webm | 58% | 25% | - | 25% (1 wrong) | - | 8% | 100% | - |
-| vp8/good.webm | 83% | 42% | - | 58% (1 wrong) | 38% (1 wrong) | 58% | 100% | 46% |
-| vp8/odd_size.webm | 71% | 36% | - | 36% (1 wrong) | 7% | 21% | 100% | 21% |
+| hevc/yuv444.mp4 | 100% | 50% | 12% | 50% | 12% | 38% | 100% | 100% |
+| vp8/alt_ref.webm | 73% | 40% | 3% | 40% | 17% | 27% | 100% | 23% |
+| vp8/bilinear.webm | 58% | 25% | - | 25% | - | 8% | 100% | - |
+| vp8/good.webm | 83% | 42% | - | 58% | 38% (1 wrong) | 58% | 100% | 46% |
+| vp8/odd_size.webm | 71% | 36% | - | 36% | 7% | 21% | 100% | 21% |
 | vp8/partitions.mkv | 67% | 25% | - | 25% | - | 8% | 100% | 8% |
-| vp8/realtime.ivf | 71% | 46% | - | 46% (1 wrong) | 58% | 79% | 100% | 79% |
-| vp8/simple_filter.webm | 58% | 17% | - | 17% (1 wrong) | - | 8% | 100% | 25% |
-| vp8/whole_vectors.ivf | 67% | 25% | - | 25% (1 wrong) | - | 8% | 100% | 50% |
-| vp9/alt_ref.webm | 73% | 43% | 13% | 43% (1 wrong) | 27% | 33% | 100% | 33% |
-| vp9/lossless.webm | 67% | 33% | 17% | 33% (1 wrong) | 17% | 33% | 100% | 17% |
-| vp9/odd_size.mp4 | - | - | - | 50% (1 wrong) | 21% | 36% | 100% | 7% |
-| vp9/profile0.webm | 79% | 42% | 17% | 58% (1 wrong) | 88% | 54% | 100% | 46% |
-| vp9/profile1_440.webm | 62% | 25% | - | 25% (1 wrong) | - | 12% | 100% | - |
-| vp9/profile1_444.webm | 62% | 25% | - | 25% (1 wrong) | - | 12% | 100% | 38% |
-| vp9/profile2_10bit.webm | 62% | 25% | - | 25% (1 wrong) | - | 12% | 100% | 12% |
-| vp9/profile3_12bit_422.webm | 62% | 25% | - | 25% (1 wrong) | 12% | 12% | 100% | 12% |
+| vp8/realtime.ivf | 71% | 46% | - | 46% | 58% | 79% | 100% | 79% |
+| vp8/simple_filter.webm | 58% | 17% | - | 17% | - | 8% | 100% | 25% |
+| vp8/whole_vectors.ivf | 67% | 25% | - | 25% | - | 8% | 100% | 50% |
+| vp9/alt_ref.webm | 73% | 43% | 13% | 43% | 27% | 33% | 100% | 33% |
+| vp9/lossless.webm | 67% | 33% | 17% | 33% | 17% | 33% | 100% | 17% |
+| vp9/odd_size.mp4 | - | - | - | 50% | 21% | 36% | 100% | 7% |
+| vp9/profile0.webm | 79% | 42% | 17% | 58% | 88% | 54% | 100% | 46% |
+| vp9/profile1_440.webm | 62% | 25% | - | 25% | - | 12% | 100% | - |
+| vp9/profile1_444.webm | 62% | 25% | - | 25% | - | 12% | 100% | 38% |
+| vp9/profile2_10bit.webm | 62% | 25% | - | 25% | - | 12% | 100% | 12% |
+| vp9/profile3_12bit_422.webm | 62% | 25% | - | 25% | 12% | 12% | 100% | 12% |
 | vp9/realtime.ivf | 71% | 46% | 12% | 46% (1 wrong) | 75% | 88% | 100% | 62% |
-| vp9/resilient.webm | 71% | 43% | 7% | 43% (1 wrong) | 21% | 29% | 100% | 7% |
-| vp9/tiles.webm | 75% | 25% | - | 25% (1 wrong) | - | 12% | 100% | 75% |
+| vp9/resilient.webm | 71% | 43% | 7% | 43% | 21% | 29% | 100% | 7% |
+| vp9/tiles.webm | 75% | 25% | - | 25% | - | 12% | 100% | 75% |
 | av1/aom.mp4 | - | - | - | 62% | 38% | 58% | 100% | 62% |
 | av1/aom_10bit.mp4 | - | - | - | 12% | 12% | 12% | 100% | 12% |
 | av1/aom_422_12bit.mkv | 17% | 17% | - | 17% | - | - | 100% | 17% |
@@ -121,35 +122,37 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | mjpeg/yuv420.avi | 75% | 38% | - | 75% | 75% | 75% | 100% | 62% (2 wrong) |
 | mjpeg/yuv422.mov | 75% | 50% | - | 88% | 75% | 88% | 100% | 75% |
 | mjpeg/yuv444.mkv | 75% | 50% | 12% | 88% | 75% | 75% | 100% | 100% |
-| mpeg4/four_vectors.mp4 | - | - | - | 50% | 57% | 29% | 100% | 64% |
-| mpeg4/interlaced.mp4 | - | - | - | 50% | 57% | 29% | 100% | 64% |
+| mpeg4/four_vectors.mp4 | 71% | 50% | - | 50% | 57% | 29% | 100% | 64% |
+| mpeg4/interlaced.mp4 | 71% | 50% | - | 50% | 57% | 29% | 100% | 64% |
 | mpeg4/interlaced_quarter_samples.avi | 71% | 43% | - | 86% | 50% | 64% | 100% | 43% (1 wrong) |
 | mpeg4/packed.avi | 58% | 33% | - | 67% (1 wrong) | 42% (1 wrong) | 42% (1 wrong) | 100% | 42% (1 wrong) |
-| mpeg4/partitioned.mp4 | - | - | - | 57% | 36% | 50% | 100% | 43% |
-| mpeg4/quarter_samples.mkv | 71% | 43% | 7% | 43% | 57% (2 wrong) | 29% | 100% | 57% |
+| mpeg4/partitioned.mp4 | 79% | 43% | - | 57% | 36% | 50% | 100% | 43% |
+| mpeg4/quarter_samples.mkv | 71% | 43% | 7% | 43% | 57% | 29% | 100% | 57% |
 | mpeg4/simple.avi | 71% | 43% | - | 86% | 50% | 64% | 100% | 64% |
-| mpeg4/video_packets.mp4 | - | - | - | 50% | 64% | 36% | 100% | 43% |
-| mpeg4/weighted.mov | - | - | - | 50% | 71% | 79% | 100% | 29% (4 wrong) |
-| mpeg4/xvid_b.mkv | 75% | 42% | 8% | 42% | 50% (1 wrong) | 33% | 100% | 67% |
+| mpeg4/smallest.mp4 | 100% | 100% | 86% | 100% | 100% | 100% | 100% | 100% |
+| mpeg4/video_packets.mp4 | 79% | 50% | - | 50% | 64% | 36% | 100% | 43% |
+| mpeg4/weighted.mov | 79% | 50% | - | 50% | 71% | 79% | 100% | 29% (4 wrong) |
+| mpeg4/xvid_b.mkv | 75% | 42% | 8% | 42% | 50% | 33% | 100% | 67% |
 | mpeg4/xvid_global_motion.mkv | 69% | 46% | 8% | 46% | 62% | 38% | 100% | 46% |
-| h263/four_vectors.mov | - | - | - | 50% | 71% | 79% | 100% | 71% (3 wrong) |
-| h263/groups.mov | - | - | - | 56% | 22% | 44% | 100% | 33% (1 wrong) |
-| h263/sorenson.flv | 71% | 50% | 7% | 50% (5 wrong) | 64% (2 wrong) | 79% | - | 50% |
+| h263/four_vectors.mov | 79% | 50% | - | 50% | 71% | 79% | 100% | 71% (3 wrong) |
+| h263/groups.mov | 89% | 44% | - | 56% | 22% | 44% | 100% | 33% (1 wrong) |
+| h263/sorenson.flv | 71% | 50% | 7% | 50% | 64% | 79% | 100% | 50% |
 | h263/sorenson_odd_size.mkv | 71% | 50% | 14% | 93% | 71% | 79% | 100% | 71% |
-| h263/sub_qcif.mov | - | - | - | 50% | 71% | 86% | 100% | 21% (5 wrong) |
-| h263/version_2.mov | - | - | - | 50% | 64% | 79% | 100% | 29% (1 wrong) |
-| h263/version_2_tools.mov | - | - | - | 50% | 64% | 79% | 100% | intact |
+| h263/sub_qcif.mov | 79% | 50% | - | 50% | 71% | 86% | 100% | 21% (5 wrong) |
+| h263/version_2.mov | 71% | 50% | - | 50% | 64% | 79% | 100% | 29% (1 wrong) |
+| h263/version_2_tools.mov | 71% | 50% | - | 50% | 64% | 79% | 100% | intact |
 | msmpeg4/coarse.mkv | 71% | 50% | 7% | 50% | 64% | 71% (1 wrong) | 100% | 64% |
-| msmpeg4/low_rate.wmv | 43% | 21% | - | 64% (4 wrong) | 50% | 14% | 100% | 57% |
+| msmpeg4/low_rate.wmv | 43% | 21% | - | 64% | 50% | 57% | 100% | 57% |
 | msmpeg4/v2.avi | 71% | 43% | - | 86% | 57% | 71% | 100% | 57% |
 | msmpeg4/v3.avi | 71% | 43% | 7% | 86% | 57% | 71% | 100% | 79% |
+| msmpeg4/v3.mov | - | - | - | 57% | 64% | 43% | 100% | 57% |
 | msmpeg4/wmv1.wmv | 71% | 50% | 7% | 50% | 71% | 36% | 100% | 57% |
-| msmpeg4/wmv2.wmv | 71% | 43% | 14% | 50% (5 wrong) | 71% (2 wrong) | 36% | 100% | 43% |
+| msmpeg4/wmv2.wmv | 71% | 43% | 14% | 50% | 71% | 64% | 100% | 43% |
 | msmpeg4/wmv2_tools.avi | 86% | 43% | - | 57% | 57% | 43% | 100% | 36% (1 wrong) |
 | mpeg2/bidirectional.mp4 | - | - | - | 75% | 55% | 60% | 100% | intact |
 | mpeg2/closed_groups.avi | 75% | 40% | 10% | 70% | 85% | 65% | 100% | 60% (2 wrong) |
 | mpeg2/interlaced.mkv | 79% | 50% | 14% | 50% | 64% | 36% | 100% | 86% (1 wrong) |
-| mpeg2/leading.mkv | 64% | 27% | - | 27% | - | 9% | 100% | 9% (2 wrong) |
+| mpeg2/leading.mkv | 64% | 27% | - | 45% | 18% | 27% | 100% | 9% (2 wrong) |
 | mpeg2/odd_size.mkv | 71% | 43% | 14% | 43% | 64% | 36% | 100% | 86% |
 | mpeg2/other_codes.mkv | 79% | 50% | 14% | 50% | 93% | 79% | 100% | 64% |
 | mpeg2/simple.mkv | 79% | 50% | 14% | 50% | 71% | 79% | 100% | 93% |
@@ -158,10 +161,10 @@ Written by `uv run scripts/measure_recovery.py`: the generated samples with dama
 | mpeg1/low_quantizer.avi | 79% | 50% | 14% | 93% | 71% | 79% | 100% | 71% |
 | mpegts/h264_open_gop.ts | 73% | 50% | 17% | 83% | 63% | 70% | 100% | 47% |
 | mpegts/hevc.ts | 80% | 44% | 16% | 64% | 48% | 56% | 100% | 36% |
-| mpegts/mpeg2.m2ts | 80% | 48% | 16% | 64% (7 wrong) | 68% | 80% | 100% | 88% (2 wrong) |
-| mpegts/mpeg4.ts | 71% | 43% | 7% | 43% (5 wrong) | 64% | 79% | 100% | 36% (8 wrong) |
-| mpegps/ac3.vob | 76% | 44% | 12% | 60% (7 wrong) | 64% (7 wrong) | 76% (4 wrong) | intact | 48% (8 wrong) |
-| mpegps/h264.vob | 71% | 29% | - | 29% | 7% | 14% | intact | 86% |
-| mpegps/mpeg1.mpg | 71% | 50% | 14% | 50% | 64% | 86% | intact | 64% (4 wrong) |
-| mpegps/mpeg2.vob | 76% | 44% | 12% | 60% (7 wrong) | 64% (7 wrong) | 76% (4 wrong) | intact | 64% |
-| **mean** | 65% | 36% | 8% | 50% | 40% | 45% | 95% | 44% |
+| mpegts/mpeg2.m2ts | 80% | 48% | 16% | 64% | 68% | 80% | 100% | 88% (2 wrong) |
+| mpegts/mpeg4.ts | 71% | 43% | 7% | 43% | 64% | 79% | 100% | 36% (8 wrong) |
+| mpegps/ac3.vob | 76% | 44% | 12% | 84% | 64% | 76% | 100% | 48% (8 wrong) |
+| mpegps/h264.vob | 71% | 29% | - | 29% | 7% | 14% | 100% | 86% |
+| mpegps/mpeg1.mpg | 71% | 50% | 14% | 50% | 64% | 43% | 100% | 64% (4 wrong) |
+| mpegps/mpeg2.vob | 76% | 44% | 12% | 84% | 64% | 76% | 100% | 64% |
+| **mean** | 70% | 39% | 8% | 50% | 41% | 46% | 98% | 46% |

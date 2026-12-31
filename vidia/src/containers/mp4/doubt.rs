@@ -17,6 +17,14 @@ fn has_impossible_places(table: &SampleTable<'_>, index: &Mp4Box<'_>) -> bool {
 
 /// Samples without a byte that follow each other, which no codec of sound has.
 fn lost_sizes(table: &SampleTable<'_>) -> u64 {
+    // any number of them can be told without a list
+    if let SampleSizes::Fixed { size, count } = table.sizes {
+        return if size == 0 {
+            u64::from(count.saturating_sub(1))
+        } else {
+            0
+        };
+    }
     let sizes = || (0..table.sizes.count()).filter_map(|sample| table.sizes.get(sample));
     let pairs = sizes().zip(sizes().skip(1));
     pairs.filter(|&pair| pair == (0, 0)).count() as u64

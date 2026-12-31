@@ -2,7 +2,12 @@
 //! chunks before `IDAT`, for tools that repair or rewrite a PNG and must not change its colour model.
 //! Decoding stops at the first damaged row and keeps what came before; encoding writes the rows back with the same chunks.
 
-use super::{CODEC, SIGNATURE, adam7::passes, compress_rows, corrupt, crc32, filter, parse_header, write_chunk};
+mod chunks;
+mod complete;
+
+use super::{
+    CODEC, Chunks, SIGNATURE, adam7::passes, compress_rows, corrupt, crc32, filter, parse_header, write_chunk,
+};
 use crate::{Error, Result, prelude::*};
 
 const IEND: [u8; 4] = *b"IEND";
@@ -65,7 +70,7 @@ impl RawColor {
     }
 }
 
-/// A chunk copied from before `IDAT` (`PLTE`, `tRNS`, `gAMA`, `iCCP`, text, ...), kept verbatim.
+/// A chunk copied from the file (`PLTE`, `tRNS`, `gAMA`, `iCCP`, text, ...), kept verbatim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawChunk {
     pub kind: [u8; 4],
@@ -75,8 +80,8 @@ pub struct RawChunk {
 /// How strictly [`decode_rows`] reads the file.
 #[derive(Clone, Copy, Debug)]
 pub struct RawOptions {
-    /// Accept chunks with a wrong CRC, a wrong zlib checksum and a missing `IEND`; the pixel stream is still decoded
-    /// only as far as it is valid.
+    /// Accept chunks with a wrong CRC, a wrong length or a wrong letter in the name of `IDAT`, a wrong zlib checksum and a missing
+    /// `IEND`; the pixel stream is still decoded only as far as it is valid.
     pub ignore_checksums: bool,
     /// The rows of the whole image may not need more bytes than this.
     pub max_bytes: u64,
@@ -101,6 +106,8 @@ pub struct RawPng {
     pub interlaced: bool,
     /// Every chunk between `IHDR` and the first `IDAT`, in file order.
     pub chunks: Vec<RawChunk>,
+    /// Every chunk between the last `IDAT` and `IEND`: texts, times and Exif may stand there.
+    pub chunks_behind: Vec<RawChunk>,
     /// The unfiltered rows that decoded. For an interlaced file they come pass by pass, not in image order.
     pub rows: Vec<u8>,
     /// Number of rows in `rows`.
@@ -133,10 +140,13 @@ impl RawPng {
         }
     }
 
-    /// Writes the first `height` rows as a non-interlaced PNG with the chunks of the source file.
+    /// Writes the first `height` rows as a non-interlaced PNG with the chunks of the source file, but for those whose content does
+    /// not fit their kind, which a strict reader refuses.
     pub fn encode(&self, height: u32) -> Result<Vec<u8>> {
         if self.interlaced {
-            return Err(corrupt("rows of an interlaced image are in pass order"));
+            return Err(corrupt(
+                "rows of an interlaced image are in pass order, `completed` sorts them",
+            ));
         }
         let stride = self.row_bytes();
         let rows = (height as usize)
@@ -152,10 +162,23 @@ impl RawPng {
         let mut out = Vec::with_capacity(compressed.len() + 128);
         out.extend_from_slice(SIGNATURE);
         write_chunk(&mut out, IHDR, &header);
-        for chunk in self.chunks.iter().filter(|c| !NOT_COPIED.contains(&c.kind)) {
+        let in_front = chunks::sound(&self.chunks, self.color, self.bit_depth);
+        for chunk in &in_front {
             write_chunk(&mut out, chunk.kind, &chunk.data);
         }
         write_chunk(&mut out, IDAT, &compressed);
+        let all = in_front
+            .iter()
+            .copied()
+            .chain(&self.chunks_behind)
+            .cloned()
+            .collect::<Vec<_>>();
+        for chunk in chunks::sound(&all, self.color, self.bit_depth)
+            .iter()
+            .skip(in_front.len())
+        {
+            write_chunk(&mut out, chunk.kind, &chunk.data);
+        }
         write_chunk(&mut out, IEND, &[]);
         Ok(out)
     }
@@ -164,25 +187,80 @@ impl RawPng {
 struct Walk {
     header: Vec<u8>,
     chunks: Vec<RawChunk>,
+    chunks_behind: Vec<RawChunk>,
     zdata: Vec<u8>,
     /// First problem met while reading chunks.
     problem: Option<String>,
     ended: bool,
 }
 
+impl Walk {
+    fn new() -> Self {
+        Self {
+            header: Vec::new(),
+            chunks: Vec::new(),
+            chunks_behind: Vec::new(),
+            zdata: Vec::new(),
+            problem: None,
+            ended: false,
+        }
+    }
+
+    fn add(&mut self, kind: [u8; 4], body: &[u8]) {
+        let chunk = || RawChunk {
+            kind,
+            data: body.to_vec(),
+        };
+        match kind {
+            IHDR if self.header.is_empty() => self.header = body.to_vec(),
+            IDAT => {
+                self.zdata.extend_from_slice(body);
+                self.chunks_behind.clear();
+            }
+            IEND => self.ended = true,
+            _ if self.zdata.is_empty() => self.chunks.push(chunk()),
+            _ => self.chunks_behind.push(chunk()),
+        }
+    }
+}
+
 fn walk(bytes: &[u8], ignore_checksums: bool) -> Result<Walk> {
     if !bytes.starts_with(SIGNATURE) {
         return Err(corrupt("bad signature").with_kind(crate::ErrorKind::BadHeader));
     }
-    let mut walk = Walk {
-        header: Vec::new(),
-        chunks: Vec::new(),
-        zdata: Vec::new(),
-        problem: None,
-        ended: false,
+    let walk = if ignore_checksums {
+        walk_leniently(bytes)?
+    } else {
+        walk_strictly(bytes)?
     };
+    if walk.header.is_empty() {
+        return Err(corrupt("no IHDR"));
+    }
+    if walk.zdata.is_empty() {
+        return Err(corrupt("no image data"));
+    }
+    Ok(walk)
+}
+
+/// Goes on behind chunks with a wrong length.
+fn walk_leniently(bytes: &[u8]) -> Result<Walk> {
+    let differing = |kind: &[u8; 4]| kind.iter().zip(&IDAT).filter(|(a, b)| a != b).count();
+    let mut walk = Walk::new();
+    for chunk in Chunks::new(bytes)?.lenient(true) {
+        let (kind, body) = chunk?;
+        // no other chunk may stand between those with the image
+        let is_renamed = !walk.zdata.is_empty() && differing(&kind) == 1;
+        walk.add(if is_renamed { IDAT } else { kind }, body);
+        if walk.ended {
+            break;
+        }
+    }
+    Ok(walk)
+}
+
+fn walk_strictly(bytes: &[u8]) -> Result<Walk> {
+    let mut walk = Walk::new();
     let mut at = SIGNATURE.len();
-    let mut seen_idat = false;
     while let Some(head) = bytes.get(at..at + 8) {
         let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let kind = [head[4], head[5], head[6], head[7]];
@@ -192,46 +270,23 @@ fn walk(bytes: &[u8], ignore_checksums: bool) -> Result<Walk> {
         let body_start = at + 8;
         let body_end = body_start.saturating_add(len).min(bytes.len());
         let body = &bytes[body_start..body_end];
-        let complete = body.len() == len;
-        let crc = bytes.get(body_end..body_end + 4).filter(|_| complete);
-        if !complete || crc.is_none() {
+        let crc = bytes.get(body_end..body_end + 4).filter(|_| body.len() == len);
+        let Some(crc) = crc else {
             if kind == IDAT {
-                walk.zdata.extend_from_slice(body);
+                walk.add(kind, body);
             }
-            walk.problem
-                .get_or_insert_with(|| format!("{} is cut short", String::from_utf8_lossy(&kind)));
+            walk.problem = Some(format!("{} is cut short", String::from_utf8_lossy(&kind)));
             break;
-        }
-        if let Some(crc) = crc
-            && !ignore_checksums
-            && u32::from_be_bytes([crc[0], crc[1], crc[2], crc[3]]) != crc32(&[&kind, body])
-        {
+        };
+        if u32::from_be_bytes([crc[0], crc[1], crc[2], crc[3]]) != crc32(&[&kind, body]) {
             walk.problem = Some(format!("bad CRC in {}", String::from_utf8_lossy(&kind)));
             break;
         }
-        match kind {
-            IHDR if walk.header.is_empty() => walk.header = body.to_vec(),
-            IDAT => {
-                seen_idat = true;
-                walk.zdata.extend_from_slice(body);
-            }
-            IEND => {
-                walk.ended = true;
-                break;
-            }
-            _ if !seen_idat => walk.chunks.push(RawChunk {
-                kind,
-                data: body.to_vec(),
-            }),
-            _ => {}
+        walk.add(kind, body);
+        if walk.ended {
+            break;
         }
         at = body_end + 4;
-    }
-    if walk.header.is_empty() {
-        return Err(corrupt("no IHDR"));
-    }
-    if walk.zdata.is_empty() {
-        return Err(corrupt("no image data"));
     }
     Ok(walk)
 }
@@ -338,6 +393,7 @@ pub fn decode_rows(bytes: &[u8], options: &RawOptions) -> Result<RawPng> {
         color,
         interlaced: info.interlaced,
         chunks: walk.chunks,
+        chunks_behind: walk.chunks_behind,
         rows,
         rows_recovered,
         stopped_by,
@@ -360,6 +416,7 @@ mod tests {
                 kind: *b"gAMA",
                 data: vec![0, 1, 0x86, 0xA0],
             }],
+            chunks_behind: Vec::new(),
             rows,
             rows_recovered: height,
             stopped_by: None,

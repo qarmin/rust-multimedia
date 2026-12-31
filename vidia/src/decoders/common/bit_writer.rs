@@ -40,14 +40,41 @@ impl BitWriter {
         self.ue(if value > 0 { twice - 1 } else { twice })
     }
 
+    /// Fills the last byte with ones or zeros.
+    pub(crate) fn align(&mut self, bit: bool) -> &mut Self {
+        while self.free > 0 {
+            self.push(bit);
+        }
+        self
+    }
+
+    /// What was written, without anything behind it.
+    pub(crate) fn take(&mut self) -> Vec<u8> {
+        self.free = 0;
+        std::mem::take(&mut self.bytes)
+    }
+
     /// With `rbsp_trailing_bits`.
     pub(crate) fn finish(&mut self) -> Vec<u8> {
         self.push(true);
-        std::mem::take(&mut self.bytes)
+        self.take()
     }
 }
 
-#[cfg(test)]
+/// Adds the bytes that keep start codes out of a unit.
+pub(crate) fn escape(payload: &[u8], unit: &mut Vec<u8>) {
+    let mut zeros = 0;
+    for &byte in payload {
+        if zeros >= 2 && byte <= 3 {
+            unit.push(3);
+            zeros = 0;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        unit.push(byte);
+    }
+}
+
+#[cfg(all(test, feature = "h264"))]
 mod tests {
     use super::*;
     use crate::decoders::h264::bits::Fields;

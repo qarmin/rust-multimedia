@@ -7,7 +7,10 @@
 )]
 
 pub mod accelerated;
+#[cfg(any(feature = "h264", feature = "hevc"))]
+pub(crate) mod arithmetic_writer;
 pub mod bit_reader;
+pub(crate) mod bit_writer;
 pub mod blocks;
 pub mod bool_decoder;
 pub mod bytes;
@@ -17,6 +20,7 @@ mod decoder;
 pub mod dv;
 pub mod error;
 pub mod float_transform;
+pub mod guessing;
 mod hdr;
 pub mod interrupt;
 pub mod limits;
@@ -29,6 +33,7 @@ pub mod parallel;
 pub mod reader;
 mod resize;
 pub mod rgb;
+pub mod roughness;
 mod scale;
 mod scanning;
 pub mod simd;
@@ -36,6 +41,6 @@ pub mod stream_units;
 pub mod windows_media;
 
 pub use colors::ColorChange;
-pub use decoder::VideoDecoder;
+pub use decoder::{Shade, StandIn, VideoDecoder};
 pub use resize::Scaler;
 pub(crate) use simd::with_avx2;

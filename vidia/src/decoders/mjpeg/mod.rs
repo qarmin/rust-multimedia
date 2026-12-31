@@ -181,6 +181,7 @@ fn convert_image(image: &YuvImage, pts: Option<i64>, damaged: bool) -> Frame {
         pixel_aspect: None,
         pts,
         damaged,
+        lost_blocks: None,
         planes: [plane(0), plane(1), plane(2)],
         alpha: None,
     }

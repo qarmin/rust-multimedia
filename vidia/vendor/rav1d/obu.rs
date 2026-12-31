@@ -620,7 +620,7 @@ fn parse_frame_size(
         // superres up to whole blocks, but not the maximums.
         let largest = [seqhdr.max_width, seqhdr.max_height].map(|size| size + 7 & !7);
         if width1 > largest[0] || height > largest[1] {
-            return Err(Rav1dError::OutOfRange);
+            return Err(Rav1dError::InvalidArgument);
         }
     } else {
         width1 = seqhdr.max_width;

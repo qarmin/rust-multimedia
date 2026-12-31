@@ -2,7 +2,9 @@
 
 #[cfg(feature = "convert")]
 mod account;
+mod agreement;
 mod chunk;
+mod head;
 mod index;
 mod lost;
 #[cfg(feature = "rewrite")]
@@ -10,6 +12,13 @@ mod open_dml;
 #[cfg(feature = "repair")]
 mod recovery;
 mod stream;
+#[cfg(all(
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "h264", feature = "hevc")
+))]
+mod undescribed;
 #[cfg(feature = "rewrite")]
 mod writer;
 
@@ -18,6 +27,13 @@ use std::borrow::Cow;
 use chunk::{Chunk, FourCc, IDX1, JUNK, LIST, RIFF};
 use index::{ChunkIndex, IndexReader, is_packet, stream_of};
 use stream::{Stream, parse_stream};
+#[cfg(all(
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "h264", feature = "hevc")
+))]
+pub(crate) use undescribed::StreamKind;
 
 use super::{Demuxer, StatedLength};
 use crate::{
@@ -68,13 +84,17 @@ struct Cursor {
 #[derive(Debug, Clone)]
 pub struct AviDemuxer<'a> {
     data: &'a [u8],
+    /// What `header` lies in: the data, everything up to the pictures with corrected fields, or a new description of files that
+    /// lost theirs.
+    head: Cow<'a, [u8]>,
     limits: Limits,
     cancel: Cancel,
     info: MediaInfo,
     streams: Vec<Stream>,
     index: ChunkIndex,
-    /// End of the index behind the first list of data.
-    index_end: Option<usize>,
+    /// The index behind the first list of data.
+    index_chunk: Option<Chunk>,
+    is_index_compared: bool,
     first_movi: usize,
     header: Chunk,
     errors: Vec<Error>,
@@ -104,15 +124,22 @@ impl<'a> AviDemuxer<'a> {
             what,
             offset: riff.start as u64,
         };
+        let movi = demuxer.find_movi(&riff);
+        if let Some(mended) = movi.and_then(|movi| head::mend(data, movi.offset)) {
+            let damage = mended.damage.iter().map(|&(what, offset)| Error::Malformed {
+                what,
+                offset: offset as u64,
+            });
+            demuxer.errors.extend(damage);
+            demuxer.head = Cow::Owned(mended.bytes);
+        }
         let header = riff
-            .children(data)
+            .children(&demuxer.head)
             .find(|chunk| chunk.list == Some(HDRL))
             .ok_or_else(|| missing("AVI file: no header list"))?;
         demuxer.header = header;
         demuxer.read_header(&header)?;
-        let movi = demuxer
-            .find_movi(&riff)
-            .ok_or_else(|| missing("AVI file: no movi list"))?;
+        let movi = movi.ok_or_else(|| missing("AVI file: no movi list"))?;
         demuxer.first_movi = movi.offset;
         demuxer.read_indexes(&riff, &header, &movi);
         demuxer.finish_info();
@@ -123,12 +150,14 @@ impl<'a> AviDemuxer<'a> {
     fn empty(data: &'a [u8], limits: Limits, cancel: &Cancel) -> Self {
         Self {
             data,
+            head: Cow::Borrowed(data),
             limits,
             cancel: cancel.clone(),
             info: MediaInfo::default(),
             streams: Vec::new(),
             index: ChunkIndex::default(),
-            index_end: None,
+            index_chunk: None,
+            is_index_compared: false,
             first_movi: 0,
             header: Chunk {
                 id: LIST,
@@ -178,7 +207,8 @@ impl<'a> AviDemuxer<'a> {
     }
 
     fn read_header(&mut self, header: &Chunk) -> Result<()> {
-        for list in header.children(self.data).filter(|chunk| chunk.list == Some(STRL)) {
+        let head = self.head.clone();
+        for list in header.children(&head).filter(|chunk| chunk.list == Some(STRL)) {
             if self.streams.len() >= MAX_STREAMS {
                 return Err(Error::LimitExceeded {
                     what: "number of streams",
@@ -186,7 +216,7 @@ impl<'a> AviDemuxer<'a> {
                 });
             }
             let number = self.streams.len() as u32;
-            let stream = parse_stream(self.data, &list, number)?;
+            let stream = parse_stream(&head, &list, number)?;
             self.streams.push(stream);
         }
         Ok(())
@@ -195,22 +225,22 @@ impl<'a> AviDemuxer<'a> {
     fn read_indexes(&mut self, riff: &Chunk, header: &Chunk, movi: &Chunk) {
         let mut reader = IndexReader::default();
         let mut has_index = false;
-        let lists = header.children(self.data).filter(|chunk| chunk.list == Some(STRL));
+        let lists = header.children(&self.head).filter(|chunk| chunk.list == Some(STRL));
         for (stream, list) in lists.enumerate() {
-            if let Some(index) = list.child(self.data, INDX) {
+            if let Some(index) = list.child(&self.head, INDX) {
                 has_index = true;
-                reader.read_open_dml(self.data, &index, stream);
+                reader.read_open_dml(self.data, index.payload(&self.head), stream);
             }
         }
         if let Some(index) = riff.child(self.data, IDX1) {
             has_index = true;
-            self.index_end = Some(index.end);
+            self.index_chunk = Some(index);
             reader.read_idx1(self.data, &index, movi);
         }
         self.index = ChunkIndex::new(reader.0);
         let flags = header
-            .child(self.data, AVIH)
-            .and_then(|main| main.payload(self.data).get(FLAGS_AT..)?.first_chunk().copied())
+            .child(&self.head, AVIH)
+            .and_then(|main| main.payload(&self.head).get(FLAGS_AT..)?.first_chunk().copied())
             .map_or(0, u32::from_le_bytes);
         if flags & HAS_INDEX != 0 && !has_index {
             self.errors.push(Error::Malformed {
@@ -239,7 +269,7 @@ impl<'a> AviDemuxer<'a> {
     /// Whether reading found nothing more behind this place although the index came before it: many programs fill the last sector
     /// of a file with whatever is in their memory.
     fn is_behind_all(&self, offset: usize) -> bool {
-        self.cursor.position >= self.data.len() && self.index_end.is_some_and(|end| end <= offset)
+        self.cursor.position >= self.data.len() && self.index_chunk.is_some_and(|index| index.end <= offset)
     }
 
     fn is_believable(&self, offset: usize) -> bool {
@@ -388,12 +418,15 @@ impl<'a> AviDemuxer<'a> {
         }
         let size = chunk.len();
         let is_sound = matches!(stream.track.kind, TrackKind::Audio { .. });
-        let track = stream.track.id;
+        let (track, is_left_out) = (stream.track.id, stream.is_left_out);
         self.cursor.last_chunk = Some((offset, size));
         let Some(time) = self.count(number, size) else {
             return Ok(None);
         };
         if self.selected.is_some_and(|selected| selected != number) {
+            return Ok(None);
+        }
+        if is_left_out {
             return Ok(None);
         }
         if size as u64 > self.limits.max_packet_bytes {
@@ -447,6 +480,12 @@ impl<'a> Demuxer<'a> for AviDemuxer<'a> {
 
     fn structure_errors(&self) -> &[Error] {
         &self.errors
+    }
+
+    fn verify_checksums(&mut self, enabled: bool) {
+        if enabled {
+            self.compare_index();
+        }
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet<'a>>> {

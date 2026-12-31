@@ -95,6 +95,11 @@ impl Sequence {
         (!bits.is_overread()).then_some(sequence)
     }
 
+    #[cfg(all(feature = "repair", feature = "mp4"))]
+    pub(super) const fn order_bits(&self) -> u32 {
+        self.order_bits
+    }
+
     /// Whether frames of these layers belong to the operating point that is decoded, the first one.
     pub(super) fn decodes(&self, layers: Layers) -> bool {
         let point = self.operating_points.first();
@@ -187,21 +192,35 @@ pub(super) enum FrameStart {
     },
 }
 
+/// What a frame that is not a stored one tells besides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct FrameFacts {
+    pub(super) is_shown: bool,
+    /// Its number in the order of display, which begins again after some bits.
+    pub(super) order: u32,
+}
+
 /// Reads bit fields that depend on the sequence.
 struct FrameReader<'a, 's> {
     bits: BitReader<'a>,
     sequence: &'s Sequence,
+    facts: FrameFacts,
 }
 
 impl FrameStart {
     /// `None` when the header is broken.
     pub(super) fn parse(payload: &[u8], sequence: &Sequence, layers: Layers) -> Option<Self> {
+        Self::with_facts(payload, sequence, layers).map(|(start, _)| start)
+    }
+
+    pub(super) fn with_facts(payload: &[u8], sequence: &Sequence, layers: Layers) -> Option<(Self, FrameFacts)> {
         let mut reader = FrameReader {
             bits: BitReader::new(payload),
             sequence,
+            facts: FrameFacts::default(),
         };
         let start = reader.start(layers);
-        (!reader.bits.is_overread()).then_some(start)
+        (!reader.bits.is_overread()).then_some((start, reader.facts))
     }
 }
 
@@ -247,7 +266,10 @@ impl FrameReader<'_, '_> {
             // whether the size differs from that of the sequence
             self.bits.skip(1);
         }
-        self.bits.skip(sequence.order_bits);
+        self.facts = FrameFacts {
+            is_shown,
+            order: self.bits.read(sequence.order_bits),
+        };
         let is_intra = matches!(kind, FrameKind::Key | FrameKind::Intra);
         if !is_intra && !is_resilient {
             // the reference whose probabilities it starts with

@@ -15,6 +15,8 @@ fuzz_target!(|data: &[u8]| {
     };
     let options = RepairOptions {
         limits,
+        // a search for them takes longer than an input may
+        only_known_settings: true,
         ..RepairOptions::default()
     };
     let Ok(Outcome::Repaired(repaired)) = repair(data, &options) else {

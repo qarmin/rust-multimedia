@@ -221,6 +221,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [vec![0; 4], Vec::new(), Vec::new()].map(Plane::U8),
             alpha: None,
         };

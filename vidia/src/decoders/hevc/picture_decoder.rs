@@ -3,7 +3,7 @@
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use crate::decoders::{
-    common::interrupt,
+    common::{Shade, arithmetic_writer::Cut, interrupt},
     hevc::{
         fault::Fault,
         format::Format,
@@ -18,6 +18,9 @@ use crate::decoders::{
         unit::PartEnd,
     },
 };
+
+/// The one fault of a picture whose slices are right but too few.
+pub const LACKS_BLOCKS: &str = "HEVC picture without all of its blocks";
 
 /// A slice, for all of its segments.
 pub struct Slice<F: Format> {
@@ -38,6 +41,18 @@ pub struct SliceSegment<F: Format> {
     pub part_ends: Vec<PartEnd>,
     /// Place of the unit in the file.
     pub offset: u64,
+    /// See [`SliceContext::shade`].
+    pub shade: Option<Shade>,
+}
+
+/// Where a segment that was only checked can be cut off.
+#[derive(Clone)]
+pub struct Trace {
+    /// Of the segment in the file.
+    pub offset: u64,
+    /// By the number of the block that follows.
+    pub cuts: Vec<(u32, Cut)>,
+    pub is_whole: bool,
 }
 
 /// What went wrong with a picture, and whether it is decoded at all yet.
@@ -45,6 +60,7 @@ pub struct SliceSegment<F: Format> {
 pub struct Report {
     state: Mutex<Option<Option<(Fault, u64)>>>,
     changed: Condvar,
+    traces: Mutex<Vec<Trace>>,
 }
 
 impl Report {
@@ -57,6 +73,15 @@ impl Report {
             }
             state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Of the segments, once the picture is done.
+    pub fn take_traces(&self) -> Vec<Trace> {
+        std::mem::take(&mut self.traces.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn add_trace(&self, trace: Trace) {
+        self.traces.lock().unwrap_or_else(PoisonError::into_inner).push(trace);
     }
 
     /// Of a picture that is not decoded here.
@@ -99,6 +124,10 @@ pub struct PictureJob<F: Format> {
     pub substitute: Option<Arc<Reference<F>>>,
     /// See [`Work::has_samples`].
     pub has_samples: bool,
+    /// See [`Work::smooths_edges`].
+    pub smooths_edges: bool,
+    /// See [`crate::decoders::hevc::output::Stage::most_rows`].
+    pub most_rows: usize,
     /// Found before the blocks were looked at.
     pub fault: Option<(Fault, u64)>,
 }
@@ -115,14 +144,15 @@ impl<F: Format> PictureJob<F> {
         }
 
         let mut guard = Guard(report, Some((Fault::Invalid("HEVC picture"), 0)));
-        guard.1 = self.decode(workspace);
+        guard.1 = self.decode(workspace, report);
     }
 
     /// Tells the first error.
-    fn decode(self, Workspace { work, scratch }: &mut Workspace<F>) -> Option<(Fault, u64)> {
+    fn decode(self, Workspace { work, scratch }: &mut Workspace<F>, report: &Report) -> Option<(Fault, u64)> {
         let (sequence, set, layout) = (&*self.sequence, &*self.set, &*self.layout);
         work.reset();
         work.has_samples = self.has_samples;
+        work.smooths_edges = self.smooths_edges;
         // what a picture takes from itself has to be decoded already, which only the vectors tell
         let mut headers = self.segments.iter().map(|segment| &segment.slice.header);
         let refers_to_itself = sequence.screen.refers_to_itself || headers.any(|header| header.refers_to_itself);
@@ -147,8 +177,10 @@ impl<F: Format> PictureJob<F> {
                 layout,
                 header: &slice.header,
                 address: slice.address,
+                most_rows: self.most_rows,
                 order: self.order,
                 lists: slice.lists.each_ref().map(Vec::as_slice),
+                shade: segment.shade,
             };
             let result = SliceDecoder::decode(
                 context,
@@ -158,6 +190,13 @@ impl<F: Format> PictureJob<F> {
                 (&mut *work, &mut *scratch),
                 &mut filter,
             );
+            if !self.has_samples {
+                report.add_trace(Trace {
+                    offset: segment.offset,
+                    cuts: std::mem::take(&mut work.cuts),
+                    is_whole: result.is_ok(),
+                });
+            }
             if let Err(error) = result {
                 fault.get_or_insert((error, segment.offset));
             }
@@ -169,7 +208,7 @@ impl<F: Format> PictureJob<F> {
         let has_lost = filter.finish(work, (sequence, set, layout), self.substitute.as_deref());
         if has_lost {
             let offset = self.segments.last().map_or(0, |segment| segment.offset);
-            fault.get_or_insert((Fault::Invalid("HEVC picture without all of its blocks"), offset));
+            fault.get_or_insert((Fault::Invalid(LACKS_BLOCKS), offset));
         }
         fault
     }

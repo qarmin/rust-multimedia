@@ -1,5 +1,7 @@
 //! Headers of slice segments, ITU-T H.265 clause 7.3.6.
 
+use std::ops::Range;
+
 use crate::decoders::hevc::{
     fault::{Fault, Outcome, ensure},
     picture_set::{Deblocking, PictureSet},
@@ -22,14 +24,14 @@ pub enum SliceKind {
 }
 
 /// What stands in front of all fields that need the parameter sets.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SliceStart {
     pub is_first: bool,
     pub discards_earlier: bool,
     pub picture_set: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LongTerm {
     /// Distance from the current picture when `has_whole_order`, else the lower bits of the picture order count.
     pub order: i32,
@@ -37,14 +39,14 @@ pub struct LongTerm {
     pub is_used: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Collocated {
     pub list: usize,
     pub index: usize,
 }
 
 /// Fields of a slice, which its dependent segments share.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "independent flags of the format")]
 pub struct SliceHeader {
     pub kind: SliceKind,
@@ -78,11 +80,14 @@ pub struct SliceHeader {
 }
 
 /// A slice segment: its place and, unless it continues the slice before it, the header of a slice.
+#[derive(PartialEq, Eq)]
 pub struct Segment {
     pub start: SliceStart,
     /// Raster address of its first coding tree block.
     pub address: usize,
     pub header: Option<SliceHeader>,
+    /// Bits of the header of the slice.
+    pub fields: Range<usize>,
     /// Where the coded blocks begin in the payload.
     pub data: usize,
     /// Bytes of their parts, rows of blocks or tiles, except for the last one.
@@ -108,7 +113,7 @@ impl SliceStart {
 }
 
 /// `Ceil( Log2( count ) )`
-const fn index_bits(count: usize) -> u32 {
+pub const fn index_bits(count: usize) -> u32 {
     if count > 1 { (count - 1).bit_width() } else { 0 }
 }
 
@@ -125,11 +130,13 @@ impl Segment {
             address = fields.bits(index_bits(count)) as usize;
             ensure(address > 0 && address < count, WHAT)?;
         }
+        let first_bit = fields.position();
         let header = if is_dependent {
             None
         } else {
             Some(SliceHeader::parse(fields, unit, sequence, picture)?)
         };
+        let header_bits = first_bit..fields.position();
         let mut part_lengths = Vec::new();
         if picture.tiles.is_some() || picture.has_wavefronts {
             let most = sequence.rows() * picture.tiles.as_ref().map_or(1, |tiles| tiles.columns);
@@ -149,6 +156,7 @@ impl Segment {
             start,
             address,
             header,
+            fields: header_bits,
             data,
             part_lengths,
         })

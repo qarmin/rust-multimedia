@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::chunk::{Chunk, FourCc};
 
 const ENTRY: usize = 16;
+const OFFSET_AT: usize = 8;
 const FLAG_KEY: u32 = 0x10;
 /// Head of an `OpenDML` index before its entries.
 const HEAD: usize = 24;
@@ -87,6 +88,18 @@ impl ChunkIndex {
     }
 }
 
+/// How many of the first entries have a chunk of their name where they point with this base.
+fn leads_to_chunks(data: &[u8], entries: &[[u8; ENTRY]], base: u64) -> usize {
+    const LOOKED_AT: usize = 8;
+    let entries = entries.iter().take(LOOKED_AT);
+    let is_right = |entry: &&[u8; ENTRY]| {
+        let place = u32_at(*entry, OFFSET_AT).and_then(|offset| usize::try_from(base + u64::from(offset)).ok());
+        let name = place.and_then(|place| data.get(place..)?.first_chunk::<4>());
+        name.is_some() && name == entry.first_chunk::<4>()
+    };
+    entries.filter(is_right).count()
+}
+
 /// Collects the entries of all indexes of a file.
 #[derive(Debug, Default)]
 pub(super) struct IndexReader(pub(super) Vec<Entry>);
@@ -96,16 +109,22 @@ impl IndexReader {
     pub(super) fn read_idx1(&mut self, data: &[u8], index: &Chunk, movi: &Chunk) {
         let (entries, _) = index.payload(data).as_chunks::<ENTRY>();
         let list_name = movi.start as u64 - 4;
-        let Some(first) = entries.first().and_then(|entry| u32_at(entry, 8)) else {
+        let Some(first) = entries.first().and_then(|entry| u32_at(entry, OFFSET_AT)) else {
             return;
         };
         let is_absolute = u64::from(first) >= list_name;
-        let base = if is_absolute { 0 } else { list_name };
+        let (told, other) = if is_absolute { (0, list_name) } else { (list_name, 0) };
+        // the first entry may be damaged
+        let base = if leads_to_chunks(data, entries, told) == 0 && leads_to_chunks(data, entries, other) > 1 {
+            other
+        } else {
+            told
+        };
         for entry in entries {
             let (Some(id), Some(flags), Some(offset), Some(size)) = (
                 entry.first_chunk::<4>(),
                 u32_at(entry, 4),
-                u32_at(entry, 8),
+                u32_at(entry, OFFSET_AT),
                 u32_at(entry, 12),
             ) else {
                 return;
@@ -123,8 +142,7 @@ impl IndexReader {
     }
 
     /// Reads an `indx` chunk: a list of indexes, or the entries themselves.
-    pub(super) fn read_open_dml(&mut self, data: &[u8], index: &Chunk, stream: usize) {
-        let payload = index.payload(data);
+    pub(super) fn read_open_dml(&mut self, data: &[u8], payload: &[u8], stream: usize) {
         match payload.get(3) {
             Some(&TYPE_OF_CHUNKS) => self.read_standard(payload, stream),
             Some(&TYPE_OF_INDEXES) => {

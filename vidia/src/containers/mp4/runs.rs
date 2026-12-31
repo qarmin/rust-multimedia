@@ -62,6 +62,11 @@ impl Runs<'_> {
         Some(first..first.saturating_add(filling.samples as usize))
     }
 
+    #[cfg(feature = "check")]
+    pub(super) const fn filled_any(&self) -> bool {
+        self.filling.is_some()
+    }
+
     fn stored(&self, run: usize) -> Option<(u32, u32)> {
         Some((self.records.field(run, 0)?, self.records.field(run, 4)?))
     }

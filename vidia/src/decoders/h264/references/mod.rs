@@ -79,6 +79,8 @@ pub(crate) struct References<T> {
     stored: Vec<Stored<T>>,
     /// `Max(max_num_ref_frames, 1)`
     capacity: usize,
+    /// Commands that named a picture that is not stored or left more than there is room for.
+    contradictions: u32,
 }
 
 impl<T> Default for References<T> {
@@ -86,6 +88,7 @@ impl<T> Default for References<T> {
         Self {
             stored: Vec::new(),
             capacity: 1,
+            contradictions: 0,
         }
     }
 }
@@ -93,6 +96,11 @@ impl<T> Default for References<T> {
 impl<T: Clone> References<T> {
     pub(crate) fn set_capacity(&mut self, frames: u32) {
         self.capacity = frames.max(1) as usize;
+    }
+
+    /// How many of the markings so far do not fit the capacity, which is no error for a decoder.
+    pub(crate) const fn contradictions(&self) -> u32 {
+        self.contradictions
     }
 
     pub(crate) fn clear(&mut self) {
@@ -163,6 +171,7 @@ impl<T: Clone> References<T> {
             }
             return;
         }
+        self.contradictions += u32::from(self.stored.len() >= self.capacity);
         // a damaged stream may keep more than it announced
         while self.stored.len() >= self.capacity {
             let oldest = self
@@ -230,10 +239,9 @@ impl<T: Clone> References<T> {
         };
         match *command {
             Marking::ForgetShort { difference } => {
-                self.mark(
-                    self.find(Mark::Short, current - difference as i32, finished),
-                    Mark::Unused,
-                );
+                let found = self.find(Mark::Short, current - difference as i32, finished);
+                self.contradictions += u32::from(found.is_none());
+                self.mark(found, Mark::Unused);
             }
             Marking::ForgetLong { number } => {
                 self.mark(self.find(Mark::Long, number as i32, finished), Mark::Unused);

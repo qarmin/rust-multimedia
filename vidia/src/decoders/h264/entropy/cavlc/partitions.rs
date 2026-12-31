@@ -1,6 +1,6 @@
 //! Slices whose coefficients come in units of their own, those of intra and those of inter macroblocks, clause 7.3.2.9.
 
-use super::{BlockKind, Cavlc, Coded, Entropy, Levels, TypeContexts};
+use super::{BlockKind, Cavlc, Coded, Cut, Entropy, Levels, TypeContexts};
 use crate::decoders::h264::{
     bits::payload_bits,
     fault::{Fault, Result},
@@ -96,6 +96,10 @@ impl Entropy for PartitionedCavlc<'_> {
 
     fn resume(&mut self, position: usize) {
         self.coefficients[self.used].resume(position);
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        None
     }
 
     fn is_last(&mut self) -> bool {

@@ -111,6 +111,7 @@ impl VideoDecoder for DnxhdDecoder {
             pixel_aspect: None,
             pts: packet.pts,
             damaged: result.is_err(),
+            lost_blocks: None,
             planes: planes.samples.map(plane_of),
             alpha: planes.alpha.map(plane_of),
         });

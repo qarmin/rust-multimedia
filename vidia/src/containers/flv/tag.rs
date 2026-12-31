@@ -31,6 +31,8 @@ pub(super) struct Tag {
     pub(super) start: usize,
     pub(super) size: usize,
     pub(super) time: i64,
+    /// What the first two bytes of the body should be, when they are damaged.
+    pub(super) marks: Option<[u8; 2]>,
 }
 
 impl Tag {
@@ -49,6 +51,7 @@ impl Tag {
             start,
             size: u32::from_be_bytes([0, s2, s1, s0]) as usize,
             time: i64::from(i32::from_be_bytes([t3, t2, t1, t0])),
+            marks: None,
         })
     }
 
@@ -398,6 +401,7 @@ mod tests {
             start: 0,
             size: data.len(),
             time: 0,
+            marks: None,
         };
         Body::all(tag, data)
     }

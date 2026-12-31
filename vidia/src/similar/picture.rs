@@ -192,6 +192,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [
                 Plane::U8(samples.map(|(x, y)| luma(x, y)).collect()),
                 Plane::U8(Vec::new()),

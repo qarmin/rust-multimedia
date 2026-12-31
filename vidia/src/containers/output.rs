@@ -32,6 +32,19 @@ enum Piece<'a> {
     Spilled(Arc<Spill>, Range<u64>),
 }
 
+impl Piece<'_> {
+    #[cfg(feature = "repair")]
+    fn len(&self) -> u64 {
+        match self {
+            Self::Input(range) => range.len() as u64,
+            Self::Foreign(data) => data.len() as u64,
+            Self::New(data) => data.len() as u64,
+            #[cfg(feature = "convert")]
+            Self::Spilled(_, range) => range.end - range.start,
+        }
+    }
+}
+
 /// New bytes that wait in a file until those in front of them are known.
 #[cfg(feature = "convert")]
 #[derive(Debug)]
@@ -166,6 +179,54 @@ impl<'a> Output<'a> {
         }
     }
 
+    /// The same file without a loan of anything but the old file, which `input` is.
+    #[cfg(feature = "repair")]
+    pub(crate) fn with_input(self, input: &[u8]) -> Output<'_> {
+        let pieces = self.pieces.into_iter().map(|piece| match piece {
+            Piece::Input(range) => Piece::Input(range),
+            Piece::Foreign(data) => Piece::New(data.to_vec()),
+            Piece::New(data) => Piece::New(data),
+            #[cfg(feature = "convert")]
+            Piece::Spilled(spill, range) => Piece::Spilled(spill, range),
+        });
+        Output {
+            input,
+            pieces: pieces.collect(),
+            length: self.length,
+        }
+    }
+
+    /// The same file when the old one consists of these parts of `input`.
+    #[cfg(feature = "repair")]
+    pub(crate) fn with_parts<'b>(self, input: &'b [u8], parts: &[Range<usize>]) -> Output<'b> {
+        let ends: Vec<usize> = parts
+            .iter()
+            .scan(0, |end, part| {
+                *end += part.len();
+                Some(*end)
+            })
+            .collect();
+        let mut output = Output::new(input);
+        for piece in self.with_input(input).pieces {
+            let Piece::Input(mut range) = piece else {
+                output.length += piece.len();
+                output.pieces.push(piece);
+                continue;
+            };
+            let first = ends.partition_point(|&end| end <= range.start);
+            for (part, &end) in parts.iter().zip(&ends).skip(first) {
+                if range.is_empty() {
+                    break;
+                }
+                let start = part.end - (end - range.start);
+                let length = range.len().min(end - range.start);
+                output.copy(start..start + length);
+                range.start += length;
+            }
+        }
+        output
+    }
+
     pub(crate) fn append(&mut self, other: Self) {
         self.length += other.length;
         self.pieces.extend(other.pieces);
@@ -272,6 +333,19 @@ mod tests {
         output.write_to(&mut written).unwrap();
         assert_eq!(written, b"2345abc89");
         assert_eq!(output.to_bytes(), &written[..]);
+    }
+
+    #[cfg(feature = "repair")]
+    #[test]
+    fn parts_of_a_file_are_found_in_it() {
+        let mut output = Output::new(b"abcdefgh");
+        output.push(b"<");
+        output.copy(1..6);
+        output.push(b">");
+        output.copy(6..8);
+        let output = output.with_parts(b"-abc--d-efgh-", &[1..4, 6..7, 8..12]);
+        assert_eq!(output.to_bytes(), &b"<bcdef>gh"[..]);
+        assert_eq!(output.len(), 9);
     }
 
     #[cfg(feature = "convert")]

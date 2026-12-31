@@ -32,6 +32,7 @@ const WRITE_SHARE: f64 = 0.1;
 const EXIT_UNRECOVERABLE: u8 = 1;
 const EXIT_FAILED: u8 = 2;
 const EXIT_UNSUPPORTED: u8 = 3;
+const SOUND_LOST: &str = "sound_lost";
 
 /// Exit code: 0 when every file is intact or was repaired, 1 when nothing of one could be recovered, 2 when one cannot be
 /// read or written, 3 when one is unsupported; the lowest of them wins over the others
@@ -44,12 +45,18 @@ pub(crate) struct Args {
     output: Option<PathBuf>,
     #[command(flatten)]
     replace: ReplaceArgs,
-    /// Keep pictures that decode with errors: less is missing, but damage is visible
+    /// Leave out damaged pictures and those predicted from them: no damage is visible, but more is missing
     #[arg(long)]
-    keep_damaged: bool,
+    only_whole: bool,
+    /// Leave all times as they are, instead of shortening stretches that lost pictures and sound to a second
+    #[arg(long)]
+    keep_gaps: bool,
     /// Intact file from the same camera or program, for files that lost the description of their video
     #[arg(long)]
     reference: Option<PathBuf>,
+    /// Do not search for the settings of a video that nothing describes, which can take minutes
+    #[arg(long)]
+    only_known_settings: bool,
     /// Check the new file as well
     #[arg(long)]
     verify: bool,
@@ -76,8 +83,10 @@ pub(crate) fn run(args: &Args) -> Result<ExitCode, Box<dyn Error>> {
     let watch = Watch::start();
     let options = RepairOptions {
         threads: args.threads.get(),
-        keep_damaged: args.keep_damaged,
+        only_whole: args.only_whole,
+        keep_gaps: args.keep_gaps,
         reference: reference(args.reference.as_deref())?,
+        only_known_settings: args.only_known_settings,
         ..RepairOptions::default()
     };
     let mut out = io::stdout().lock();
@@ -136,9 +145,13 @@ fn repair_file(path: &Path, args: &Args, options: &RepairOptions) -> Result<Done
                 "method": repaired.method.to_string(),
                 "frames_kept": repaired.frames_kept,
                 "frames_lost": repaired.frames_lost,
+                "frames_flawed": repaired.frames_flawed,
+                "time_taken_out": repaired.time_taken_out.as_secs_f64(),
+                "frames_described": repaired.frames_described,
                 "other_packets": repaired.other_packets,
-                "sound_lost": repaired.sound_lost,
+                SOUND_LOST: repaired.sound_lost,
                 "decodes_cleanly": repaired.verified,
+                "settings_guessed": repaired.has_guessed_settings,
             });
             if args.verify {
                 let options = CheckOptions {
@@ -179,7 +192,8 @@ fn write_result(out: &mut impl Write, path: &Path, done: &Done, as_json: bool) -
     writeln!(out, "{}: {}", path.display(), done.result)?;
     for (name, value) in done.details.as_object().into_iter().flatten() {
         let text = match value {
-            Value::Null => "all of it, if there was any".to_owned(),
+            Value::Null if name == SOUND_LOST => "all of it, if there was any".to_owned(),
+            Value::Null => "unknown".to_owned(),
             Value::String(text) => text.clone(),
             _ => value.to_string(),
         };

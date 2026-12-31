@@ -36,6 +36,8 @@ const DEFAULT_MAX_PROBLEMS: usize = 100;
 const ZERO_START: usize = 512;
 /// Shorter packets of zeros may be a legitimate way to repeat a frame.
 const MIN_ZERO_PACKET: usize = 64;
+/// So many packets of a video have at least one picture in them, unless its settings are lost.
+pub(crate) const LEAST_WITH_A_PICTURE: u64 = 10;
 /// How much of the time of a check goes into reading the container.
 const READING_SHARE: f64 = 0.05;
 
@@ -349,7 +351,11 @@ fn check_streams<'a>(
                 let control = options.control.part(share);
                 let (frames, found) = decode::check_track(demuxer, track, options, (&control, count), report.format)?;
                 report.frames += frames;
+                let shows_nothing = frames == 0 && found.count == 0 && found.unsupported.is_empty();
                 findings.append(found, options.max_problems);
+                if shows_nothing && count >= LEAST_WITH_A_PICTURE {
+                    findings.push(without_pictures(track), options.max_problems);
+                }
             }
             TrackKind::Audio { .. } => {
                 let found = sounds.finish(track.id);
@@ -366,7 +372,17 @@ fn check_streams<'a>(
     Ok(())
 }
 
-/// Returns how many packets every track has.
+fn without_pictures(track: &Track) -> Problem {
+    Problem {
+        kind: ProblemKind::Video,
+        offset: None,
+        time: None,
+        track: Some(track.id),
+        message: "no picture comes out of the video, its settings are missing".to_owned(),
+    }
+}
+
+/// Returns how many packets every track has. Empty ones only fill the time and are not counted.
 fn read_all_packets<'a>(
     demuxer: &mut (dyn Demuxer<'a> + Send + 'a),
     tracks: &[Track],
@@ -399,7 +415,7 @@ fn read_all_packets<'a>(
             }
         };
         report.packets += 1;
-        *counts.entry(packet.track).or_default() += 1;
+        *counts.entry(packet.track).or_default() += u64::from(!packet.data.is_empty());
         meter.reach(packet.offset);
         let track = tracks.iter().find(|track| track.id == packet.track);
         if let Some(track) = track {

@@ -13,25 +13,26 @@ use crate::{
     reader::ByteReader,
 };
 
-const TYPE_VIDEO: FourCc = *b"vids";
+/// Stands in descriptions that are made anew.
+pub(super) const TYPE_UNKNOWN: FourCc = *b"none";
+pub(super) const TYPE_VIDEO: FourCc = *b"vids";
 /// Frames of DV together with the sound in them.
-const TYPE_INTERLEAVED: FourCc = *b"iavs";
-const VPRP: FourCc = *b"vprp";
+pub(super) const TYPE_INTERLEAVED: FourCc = *b"iavs";
+pub(super) const VPRP: FourCc = *b"vprp";
 const HANDLER_AT: usize = 4;
 pub(super) const SCALE_AT: usize = 20;
 pub(super) const RATE_AT: usize = 24;
 pub(super) const START_AT: usize = 28;
 pub(super) const LENGTH_AT: usize = 32;
 pub(super) const SAMPLE_SIZE_AT: usize = 44;
-const TYPE_AUDIO: FourCc = *b"auds";
+pub(super) const TYPE_AUDIO: FourCc = *b"auds";
 /// Of sound, in the `WAVEFORMATEX`.
-const FORMAT_AAC: [u8; 2] = 0xFF_u16.to_le_bytes();
-const FORMAT_AC3: [u8; 2] = 0x2000_u16.to_le_bytes();
-const FORMAT_DTS: [u8; 2] = 0x2001_u16.to_le_bytes();
-const FORMAT_MPEG: [u8; 2] = 0x50_u16.to_le_bytes();
-const FORMAT_MP3: [u8; 2] = 0x55_u16.to_le_bytes();
-#[cfg(feature = "rewrite")]
-const FORMAT_PCM: [u8; 2] = 1_u16.to_le_bytes();
+pub(super) const FORMAT_AAC: [u8; 2] = 0xFF_u16.to_le_bytes();
+pub(super) const FORMAT_AC3: [u8; 2] = 0x2000_u16.to_le_bytes();
+pub(super) const FORMAT_DTS: [u8; 2] = 0x2001_u16.to_le_bytes();
+pub(super) const FORMAT_MPEG: [u8; 2] = 0x50_u16.to_le_bytes();
+pub(super) const FORMAT_MP3: [u8; 2] = 0x55_u16.to_le_bytes();
+pub(super) const FORMAT_PCM: [u8; 2] = 1_u16.to_le_bytes();
 #[cfg(feature = "rewrite")]
 const FORMAT_FLOAT: [u8; 2] = 3_u16.to_le_bytes();
 /// Bits of a sample in a `WAVEFORMATEX`. Samples of 8 bits have no sign, all others have one.
@@ -41,6 +42,8 @@ const BITS_AT: usize = 14;
 const UNSIGNED_BITS: [u8; 2] = 8_u16.to_le_bytes();
 #[cfg(feature = "rewrite")]
 const UNSIGNED_SILENCE: u8 = 0x80;
+/// Bytes of a sample of all channels.
+pub(super) const BLOCK_AT: usize = 12;
 /// The format is in a longer structure.
 const FORMAT_EXTENSIBLE: [u8; 2] = 0xFFFE_u16.to_le_bytes();
 /// Bytes of a `WAVEFORMATEX` in front of what a codec adds.
@@ -52,6 +55,8 @@ const SUBFORMAT_AT: usize = 24;
 #[derive(Debug, Clone)]
 pub(super) struct Stream {
     pub(super) track: Track,
+    /// Nobody knows what it is.
+    pub(super) is_left_out: bool,
     /// Bytes of one tick for sound with a constant rate, zero when every chunk is one tick.
     pub(super) sample_size: u32,
     /// Ticks before the first chunk.
@@ -179,6 +184,7 @@ pub(super) fn parse_stream(data: &[u8], list: &Chunk, number: u32) -> Result<Str
     // only sound may begin late: pictures are counted from the first one by everything that reads their times here
     let start = if is_video { 0 } else { i64::from(field(START_AT)?) };
     Ok(Stream {
+        is_left_out: header.starts_with(&TYPE_UNKNOWN),
         #[cfg(feature = "convert")]
         format: format.to_vec(),
         sample_size,

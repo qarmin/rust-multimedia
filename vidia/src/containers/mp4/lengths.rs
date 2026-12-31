@@ -15,21 +15,30 @@ const LONGEST: u64 = 4096;
 /// Bytes read in search of ends, so that a file made to be slow is given up.
 const MOST_READ: u64 = 1 << 30;
 
-struct Reader<'a> {
+/// Reads frames of sound.
+pub(super) struct Frames<'a> {
     data: &'a [u8],
     checker: SoundChecker,
     track: u32,
     left: u64,
 }
 
-impl Reader<'_> {
-    fn is_frame(&mut self, place: Range<u64>) -> bool {
-        self.left = self.left.saturating_sub(place.end - place.start);
-        if self.left == 0 {
-            return false;
-        }
+impl<'a> Frames<'a> {
+    /// `None` for codecs whose frames do not tell where they end.
+    pub(super) fn new(data: &'a [u8], track: &Track) -> Option<Self> {
+        let checker = SoundChecker::new(track).filter(SoundChecker::finds_ends)?;
+        Some(Self {
+            data,
+            checker,
+            track: track.id,
+            left: MOST_READ,
+        })
+    }
+
+    pub(super) fn is_frame(&mut self, place: Range<u64>) -> bool {
         let data = self.data.get(place.start as usize..place.end as usize);
-        data.is_some_and(|data| {
+        self.left = self.left.saturating_sub(data.map_or(0, <[u8]>::len) as u64);
+        data.filter(|_| self.left > 0).is_some_and(|data| {
             let packet = Packet {
                 track: self.track,
                 offset: place.start,
@@ -67,15 +76,11 @@ pub(super) fn split(
         let sizes = places.iter().map(|place| place.end.saturating_sub(place.start));
         sizes.fold(0, u64::saturating_add)
     };
-    let Some(checker) = SoundChecker::new(track).filter(|checker| checker.finds_ends() && bytes(listed) != bytes(free))
-    else {
+    if bytes(listed) == bytes(free) {
         return Ok(None);
-    };
-    let mut reader = Reader {
-        data,
-        checker,
-        track: track.id,
-        left: MOST_READ,
+    }
+    let Some(mut reader) = Frames::new(data, track) else {
+        return Ok(None);
     };
     let mut places = Vec::with_capacity(listed.len());
     for range in free {

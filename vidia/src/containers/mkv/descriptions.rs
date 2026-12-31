@@ -7,6 +7,7 @@ use super::skeleton::{chapter_atoms, write_chapters};
 use super::{
     MkvDemuxer,
     element::{Element, id},
+    head::belongs,
     light,
     tracks::{COLOR_CODES, FULL_RANGE, INTERLACED, LIMITED_RANGE, PROGRESSIVE, Packing},
     writer::{write_element, write_unsigned},
@@ -36,14 +37,15 @@ impl MkvDemuxer<'_> {
     fn copy_children(&self, parent: &Element, replace: &mut Replace<'_>) -> Vec<u8> {
         let mut payload = Vec::new();
         // behind damage nothing can be read
-        for child in parent.children(self.data).map_while(Result::ok) {
+        let bytes = self.bytes_at(parent.offset);
+        for child in parent.children(bytes).map_while(Result::ok) {
             // the checksum is that of the old content
-            if matches!(child.id, id::CRC32 | id::VOID) {
+            if matches!(child.id, id::CRC32 | id::VOID) || !belongs(child.id, parent.id) {
                 continue;
             }
-            match replace(&child, self.data) {
+            match replace(&child, bytes) {
                 Some(new) if new.is_empty() => {
-                    let bytes = child.end.and_then(|end| self.data.get(child.offset..end));
+                    let bytes = child.end.and_then(|end| bytes.get(child.offset..end));
                     payload.extend_from_slice(bytes.unwrap_or_default());
                 }
                 Some(new) => payload.extend(new),
@@ -165,8 +167,8 @@ impl MkvDemuxer<'_> {
             Some(Scanning::Progressive) => write_unsigned(&mut look, id::FLAG_INTERLACED, PROGRESSIVE),
             None => {}
         }
-        let old_look = old.child(self.data, id::VIDEO);
-        let old_colour = old_look.and_then(|look| look.child(self.data, id::COLOUR));
+        let old_look = old.child(self.bytes_at(old.offset), id::VIDEO);
+        let old_colour = old_look.and_then(|look| look.child(self.bytes_at(look.offset), id::COLOUR));
         let mut colour = old_colour.map_or_else(Vec::new, |old| {
             self.copy_children(&old, &mut |part, _| {
                 let is_told_anew = OLD_SAMPLES.contains(&part.id)
@@ -229,9 +231,12 @@ impl MkvDemuxer<'_> {
     fn free_chapter_number(&self, edition: &Element) -> u64 {
         /// Many programs choose them by chance out of 64 bits.
         const HIGHEST: u64 = 1 << 63;
-        let parts = edition.children(self.data).map_while(Result::ok);
+        let parts = edition.children(self.bytes_at(edition.offset)).map_while(Result::ok);
         let atoms = parts.filter(|part| part.id == id::CHAPTER_ATOM);
-        let numbers = atoms.filter_map(|atom| atom.child(self.data, id::CHAPTER_UID)?.unsigned(self.data));
+        let numbers = atoms.filter_map(|atom| {
+            atom.child(self.bytes_at(atom.offset), id::CHAPTER_UID)?
+                .unsigned(self.bytes_at(atom.offset))
+        });
         numbers
             .filter(|&number| number < HIGHEST)
             .max()
@@ -241,14 +246,16 @@ impl MkvDemuxer<'_> {
     /// The chapters of an edition or of another chapter at their new times.
     fn moved_chapters(&self, parent: &Element, changes: &Changes, depth: usize) -> Vec<u8> {
         let seconds = |chapter: &Element, id| {
-            let time = chapter.child(self.data, id)?.unsigned(self.data)?;
+            let time = chapter
+                .child(self.bytes_at(chapter.offset), id)?
+                .unsigned(self.bytes_at(chapter.offset))?;
             Some(time as f64 / NANOSECONDS + self.seconds_moved())
         };
         let mut moved = Vec::new();
         if depth > DEEPEST {
             return moved;
         }
-        let children = parent.children(self.data).map_while(Result::ok);
+        let children = parent.children(self.bytes_at(parent.offset)).map_while(Result::ok);
         let chapters: Vec<_> = children.filter(|child| child.id == id::CHAPTER_ATOM).collect();
         for (index, chapter) in chapters.iter().enumerate() {
             let start = seconds(chapter, id::CHAPTER_START).unwrap_or(0.0);
@@ -264,7 +271,7 @@ impl MkvDemuxer<'_> {
                 is_kept.then(Vec::new)
             });
             write_unsigned(&mut content, id::CHAPTER_START, (place.start * NANOSECONDS) as u64);
-            if chapter.child(self.data, id::CHAPTER_END).is_some() {
+            if chapter.child(self.bytes_at(chapter.offset), id::CHAPTER_END).is_some() {
                 write_unsigned(&mut content, id::CHAPTER_END, (place.end * NANOSECONDS) as u64);
             }
             content.extend(self.moved_chapters(chapter, changes, depth + 1));

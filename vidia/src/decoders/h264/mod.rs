@@ -10,14 +10,14 @@
     reason = "kernels are only fast as part of the function for a set of instructions"
 )]
 
-mod bit_writer;
-mod bits;
+pub(crate) mod bits;
 #[cfg(all(test, feature = "containers"))]
 mod corpus_tests;
 mod decoder;
 mod decoding;
 mod entropy;
 mod fault;
+mod guess;
 mod links;
 mod order;
 mod output;
@@ -30,6 +30,7 @@ mod references;
 mod refresh;
 mod scaling;
 mod slice_header;
+mod stand_in;
 mod tables;
 mod transform;
 mod units;
@@ -43,14 +44,13 @@ pub use planner::{H264Planner, ListEntry, PictureJob, SliceJob, SliceType, Slice
 #[cfg(test)]
 pub use planner::{PictureFacts, SequenceFacts};
 pub use recognizer::Recognizer;
-pub use x264_sets::guess;
 
 use crate::decoders::{
     common::{
-        VideoDecoder,
+        Shade, StandIn, VideoDecoder,
         bit_reader::BitReader,
         error::{Error, Result},
-        limits::Limits,
+        limits::{Cancel, Limits},
         links::Need,
         media::{Chroma, Frame, Packet},
         nal::{Framing, NalUnits, PictureSearch, UnitRole},
@@ -89,6 +89,14 @@ pub fn picture_size(unit: &[u8]) -> Option<(u32, u32)> {
 pub fn frame_rate(unit: &[u8]) -> Option<(u32, u32)> {
     let payload = payload_of(unit, UnitType::SequenceSet)?;
     Sequence::parse(&unescape(payload)).ok()?.frame_rate()
+}
+
+/// Finds parameter sets with which the pictures of the first stream in the data can be decoded.
+pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<Vec<Vec<u8>>>> {
+    match x264_sets::guess(data, threads, cancel)? {
+        Some(sets) => Ok(Some(sets.into())),
+        None => guess::guess(data, threads, cancel),
+    }
 }
 
 /// The unit behind its header when it has this type.
@@ -211,6 +219,8 @@ pub struct H264Decoder {
     untried_config: Option<Vec<u8>>,
     /// See [`VideoDecoder::next_error`].
     other_errors: VecDeque<Error>,
+    /// See [`VideoDecoder::shade_next`].
+    shaded: Option<(Shade, Vec<usize>)>,
 }
 
 impl H264Decoder {
@@ -225,6 +235,7 @@ impl H264Decoder {
             only_checks: false,
             untried_config: Some(config.to_vec()),
             other_errors: VecDeque::new(),
+            shaded: None,
         };
         decoder.configure(config)?;
         Ok(decoder)
@@ -356,6 +367,7 @@ impl VideoDecoder for H264Decoder {
 
     fn send_needed(&mut self, packet: &Packet<'_>, needs: &[Need]) -> Result<()> {
         self.leave_out(needs.first().is_some_and(|&need| need != Need::Everything));
+        self.decoder.shade(self.shaded.take());
         let mut result = self.send_units(packet);
         if !self.leaves_out
             && let Some(config) = self.untried_config.take()
@@ -404,6 +416,23 @@ impl VideoDecoder for H264Decoder {
         if self.untried_config.is_none() {
             self.decoder.set_threads(self.threads);
         }
+    }
+
+    fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
+        let units = NalUnits::new(&packet.data, self.framing, packet.offset).flatten();
+        let units: Vec<_> = units.map(|(_, unit)| unit).collect();
+        let delimiter = units
+            .first()
+            .filter(|unit| payload_of(unit, UnitType::Delimiter).is_some());
+        let (slices, mut stand_in) = self.decoder.stand_in(units.iter().copied())?;
+        for unit in delimiter.copied().into_iter().chain(slices.iter().map(Vec::as_slice)) {
+            self.framing.append(unit, &mut stand_in.data);
+        }
+        Some(stand_in)
+    }
+
+    fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
+        self.shaded = Some((shade, slices.to_vec()));
     }
 }
 

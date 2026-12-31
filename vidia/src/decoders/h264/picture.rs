@@ -3,14 +3,14 @@
 use std::{
     ops::{Add, Neg, Sub},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use crate::decoders::{
-    common::media::Chroma,
-    h264::{parameters::sequence::Sequence, slice_header::Parity},
+    common::media::{Chroma, LostBlocks},
+    h264::{decoding::Canvas, parameters::sequence::Sequence, slice_header::Parity},
 };
 
 /// Luma samples along the side of a macroblock.
@@ -404,6 +404,7 @@ pub(crate) struct FrameBuffer {
     pub(crate) sequence: Arc<Sequence>,
     pub(crate) samples: Samples,
     is_damaged: AtomicBool,
+    lost: Mutex<Option<LostBlocks>>,
     /// Nobody needs its samples, so that it has none.
     is_left_out: AtomicBool,
     /// Pictures of this frame that are being decoded.
@@ -431,6 +432,7 @@ impl FrameBuffer {
                 Samples::Narrow(layouts(shape, components, is_split))
             },
             is_damaged: AtomicBool::new(false),
+            lost: Mutex::new(None),
             is_left_out: AtomicBool::new(false),
             unfinished: AtomicUsize::new(0),
         }
@@ -442,6 +444,33 @@ impl FrameBuffer {
 
     pub(crate) fn is_damaged(&self) -> bool {
         self.is_damaged.load(Ordering::Relaxed)
+    }
+
+    /// Remembers what a canvas lacks when nothing more is decoded into it.
+    pub(crate) fn lose<S: Sample>(&self, canvas: &Canvas<S>, field: Option<Parity>) {
+        let Some((first, count)) = canvas.missing() else { return };
+        // a row of a field lies in two rows of the frame
+        let first = match field {
+            Some(_) => first + first / canvas.width() * canvas.width(),
+            None => first,
+        };
+        let mut lost = self.lost.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = lost.unwrap_or(LostBlocks {
+            side: SIDE as u32,
+            first: u32::MAX,
+            count: 0,
+            total: self.sequence.width * self.sequence.height,
+        });
+        *lost = Some(LostBlocks {
+            first: before.first.min(first as u32),
+            // each of three planes may lack the same macroblocks
+            count: (before.count + count as u32).min(before.total),
+            ..before
+        });
+    }
+
+    pub(crate) fn lost_blocks(&self) -> Option<LostBlocks> {
+        *self.lost.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn leave_out(&self) {

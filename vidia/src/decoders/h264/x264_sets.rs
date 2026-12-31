@@ -5,11 +5,8 @@ mod settings;
 
 use std::{
     iter,
-    num::NonZeroUsize,
     ops::RangeInclusive,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::atomic::{AtomicUsize, Ordering},
-    thread,
 };
 
 use memchr::memmem;
@@ -18,6 +15,7 @@ use settings::{Attempt, MACROBLOCK, MIN_LOG2_BITS, QP_BASE, Settings};
 use crate::decoders::{
     common::{
         error::Result,
+        guessing::{COMMON_SIZES, first_passing},
         limits::Cancel,
         stream_units::{LENGTH_BYTES, unit_at},
     },
@@ -41,34 +39,6 @@ const MAX_COLUMNS: u32 = 540;
 const MAX_ROWS: u32 = 288;
 const MAX_LOG2_BITS: u32 = 16;
 const QP_RANGE: RangeInclusive<i32> = 0..=51;
-
-/// Sizes that need cropping or are so common that they are tried first; portrait ones follow from them.
-const COMMON_SIZES: [(u32, u32); 24] = [
-    (1920, 1080),
-    (1280, 720),
-    (3840, 2160),
-    (854, 480),
-    (852, 480),
-    (640, 360),
-    (640, 480),
-    (720, 576),
-    (720, 480),
-    (1920, 800),
-    (1920, 804),
-    (1280, 534),
-    (2560, 1440),
-    (1440, 1080),
-    (1024, 576),
-    (960, 540),
-    (480, 360),
-    (480, 270),
-    (426, 240),
-    (320, 240),
-    (320, 180),
-    (4096, 2160),
-    (2704, 1520),
-    (1366, 768),
-];
 
 /// The first picture of the encoder and what it says about the stream.
 struct FirstPicture<'a> {
@@ -111,6 +81,7 @@ impl<'a> FirstPicture<'a> {
         let sets = self.settings.sets(attempt, self.frame_num_bits);
         let mut decoder = Decoder::with_rules(Rules {
             stops_at_fault: true,
+            needs_references: true,
             has_no_samples: true,
             ..Rules::default()
         });
@@ -197,48 +168,16 @@ fn frame_num_bits(slice: &[u8], settings: &Settings) -> Option<u32> {
     (MIN_LOG2_BITS..=MAX_LOG2_BITS).contains(&zeros).then_some(zeros)
 }
 
-/// Runs the attempts on several threads and returns the first one in their order that passes.
-fn first_passing(
-    attempts: &[Attempt],
-    threads: usize,
-    cancel: &Cancel,
-    passes: impl Fn(&Attempt) -> bool + Sync,
-) -> Result<Option<Attempt>> {
-    let next = AtomicUsize::new(0);
-    let best = AtomicUsize::new(usize::MAX);
-    let work = || {
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(attempt) = attempts.get(index) else { break };
-            if index > best.load(Ordering::Relaxed) || cancel.is_cancelled() {
-                break;
-            }
-            if passes(attempt) {
-                best.fetch_min(index, Ordering::Relaxed);
-            }
-        }
-    };
-    let available = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    thread::scope(|scope| {
-        for _ in 1..threads.min(available) {
-            scope.spawn(work);
-        }
-        work();
-    });
-    cancel.check()?;
-    Ok(attempts.get(best.into_inner()).copied())
-}
-
 /// Finds the sequence and the picture parameter set of the first stream of x264 in the file whose first picture is whole.
 pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<[Vec<u8>; 2]>> {
     let Some(first) = FirstPicture::find(data) else {
         return Ok(None);
     };
     let stated = first.settings.quantiser.unwrap_or(QP_BASE);
-    let near = [stated - 1, stated + 1, QP_BASE]
-        .into_iter()
-        .filter(|quantiser| QP_RANGE.contains(quantiser));
-    for (quantisers, finds_width) in [(vec![stated], true), (near.collect(), false)] {
+    // newer versions start two passes at another quantiser than the message says
+    let mut others: Vec<_> = QP_RANGE.filter(|&quantiser| quantiser != stated).collect();
+    others.sort_by_key(|quantiser| (quantiser - stated).abs());
+    for (quantisers, finds_width) in [(vec![stated], true), (others, false)] {
         let grid = |sizes: &[(u32, u32)]| -> Vec<_> {
             let of_format = |format| {
                 let of_quantiser = move |&quantiser: &i32| {

@@ -271,6 +271,8 @@ For new files, `encode::hardware::open` (feature `encode-hardware`) and `Transco
 
 No operation writes into its input, and `save` creates the target under a temporary name. With `TranscodeOptions::verify` the new file is decoded before it gets its name: when the number, the times or the size of its pictures are not what went in, `save` returns `Error::WrongResult` and an original of the same name stays. That costs little next to encoding. It does not tell whether the original was whole: compare `Summary::skipped_packets` with zero before you replace one. A repaired file has to be looked at with `check`.
 
+A repaired file shows damaged pictures as well: `Repaired::frames_kept` counts the whole ones and `frames_flawed` the damaged ones in it, and `verified` is only set when everything decodes without an error. Set `RepairOptions::only_whole` for a file that every decoder takes without a complaint, and `keep_gaps` when its times have to stay those of the damaged one, for subtitles in a file of their own for example.
+
 ## Bound what hostile files can take
 
 `Limits` bounds the size of pictures and packets. The defaults let every real video pass; a server that takes files from strangers should lower them to what it is willing to serve. Files with larger pictures then fail with `Error::LimitExceeded`, which is no verdict about them either.

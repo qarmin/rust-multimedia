@@ -311,6 +311,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [y, u, v].map(|sample| Plane::U8(vec![sample])),
             alpha: None,
         }
@@ -329,6 +330,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [vec![0, 255], Vec::new(), Vec::new()].map(Plane::U8),
             alpha: Some(Plane::U8(vec![7, 9])),
         };
@@ -350,6 +352,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [luma(10), luma(4), Plane::U8(vec![128, 228, 28, 128])],
             alpha: None,
         };

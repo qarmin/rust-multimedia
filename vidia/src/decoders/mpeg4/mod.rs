@@ -33,7 +33,7 @@ use header::{Layer, Refusal, Vop, VopKind};
 pub use microsoft::{MicrosoftDecoder, Version, starts_with_key_frame as starts_with_microsoft_key_frame};
 use motion::Distances;
 pub use rate::frame_rate;
-use vop::{Picture, References, Tables, decode};
+use vop::{Picture, References, Tables, decode, end_of_picture};
 
 use crate::decoders::common::{
     VideoDecoder,
@@ -132,7 +132,6 @@ pub fn without_packing_note(data: &[u8]) -> Option<Vec<u8>> {
     const PROGRAM: &[u8] = b"DivX";
     const PACKED: u8 = b'p';
     const NOT_PACKED: u8 = b'n';
-    const START_CODE: usize = 4;
     let (at, _, body) = sections(data).find(|&(_, code, body)| code == USER_DATA && body.starts_with(PROGRAM))?;
     let last = body.iter().rposition(|&byte| byte != 0)?;
     let mut changed = data.to_vec();
@@ -204,6 +203,13 @@ impl Clock {
     }
 }
 
+const START_CODE: usize = 4;
+
+/// The last byte has at least one bit of stuffing.
+const fn end_of_section(offset: u64, bits: usize) -> u64 {
+    offset + (START_CODE + bits / 8 + 1) as u64
+}
+
 pub struct Mpeg4Decoder {
     limits: Limits,
     object_version: u32,
@@ -217,6 +223,8 @@ pub struct Mpeg4Decoder {
     /// Past and future reference.
     references: [Option<Picture>; 2],
     order: Order,
+    /// Of the last picture, `None` when it is damaged.
+    end: Option<u64>,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
     /// Takes over when the stream holds pictures of H.263.
@@ -244,12 +252,19 @@ impl Mpeg4Decoder {
             clock: Clock::default(),
             references: [None, None],
             order: Order::default(),
+            end: None,
             only_checks: false,
             #[cfg(feature = "h263")]
             short: None,
         };
         decoder.configure(config)?;
         Ok(decoder)
+    }
+
+    /// Where the picture sent last ends, for data that does not tell. `None` when it is damaged.
+    #[cfg(all(feature = "repair", feature = "mp4", feature = "h263"))]
+    pub fn end_of_picture(&self) -> Option<u64> {
+        self.short.as_ref().map_or(self.end, H263Decoder::end_of_picture)
     }
 
     fn configure(&mut self, config: &[u8]) -> Result<()> {
@@ -321,7 +336,7 @@ impl Mpeg4Decoder {
             let (references, distances) = (References::default(), Distances::default());
             vop.is_coded
                 && vop.kind == VopKind::Intra
-                && decode(&TABLES, layer, &vop, references, distances, bits, false)
+                && decode(&TABLES, layer, &vop, references, distances, &mut bits, false)
                     .1
                     .is_ok()
         })
@@ -367,6 +382,7 @@ impl Mpeg4Decoder {
         let vop = Vop::parse(&mut bits, layer).map_err(|refusal| convert(refusal, offset))?;
         // stands for a picture that was packed with an earlier one, or that was left out
         if !vop.is_coded {
+            self.end = Some(end_of_section(offset, bits.position()));
             self.order.drop_surplus_time();
             return Ok(());
         }
@@ -394,7 +410,16 @@ impl Mpeg4Decoder {
                 future: newer,
             },
         };
-        let (picture, result) = decode(&TABLES, layer, &vop, references, distances, bits, !self.only_checks);
+        let (picture, result) = decode(
+            &TABLES,
+            layer,
+            &vop,
+            references,
+            distances,
+            &mut bits,
+            !self.only_checks,
+        );
+        self.end = end_of_picture(result, &bits).map(|bits| end_of_section(offset, bits));
         let size = (layer.width, layer.height);
         let mut frame = to_frame(&picture.planes, size, Chroma::Yuv420, self.color);
         frame.pixel_aspect = layer.pixel_aspect;
@@ -433,6 +458,7 @@ impl VideoDecoder for Mpeg4Decoder {
             #[cfg(not(feature = "h263"))]
             return Err(Error::Unsupported("H.263 pictures".to_owned()));
         }
+        self.end = None;
         self.order.add_time(packet.pts);
         let mut first_error = None;
         let mut has_sections = false;

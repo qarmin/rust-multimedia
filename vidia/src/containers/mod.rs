@@ -2,6 +2,8 @@
 
 #[cfg(feature = "asf")]
 pub(crate) mod asf;
+#[cfg(any(feature = "flv", feature = "mkv"))]
+mod avc_record;
 #[cfg(feature = "avi")]
 mod avi;
 #[cfg(feature = "convert")]
@@ -28,6 +30,8 @@ mod flv;
     feature = "mp4"
 ))]
 mod fourcc;
+#[cfg(any(feature = "convert", all(feature = "repair", feature = "mp4", feature = "h263")))]
+mod h263;
 #[cfg(feature = "ivf")]
 mod ivf;
 #[cfg(feature = "mkv")]
@@ -65,6 +69,8 @@ pub(crate) mod obu;
 mod ogg;
 #[cfg(feature = "rewrite")]
 pub(crate) mod output;
+#[cfg(any(feature = "avi", feature = "mp4"))]
+mod patch;
 #[cfg(feature = "vc1")]
 pub(crate) mod rcv;
 #[cfg(feature = "rewrite")]
@@ -87,6 +93,14 @@ mod telecine;
     feature = "mpegps",
     feature = "mxf"
 ))]
+#[cfg(all(
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "mkv", feature = "flv", feature = "avi"),
+    any(feature = "h264", feature = "hevc")
+))]
+pub(crate) mod undescribed;
 #[cfg_attr(
     not(any(
         feature = "h264",
@@ -107,6 +121,14 @@ use std::time::Duration;
 pub use asf::AsfDemuxer;
 #[cfg(feature = "avi")]
 pub use avi::AviDemuxer;
+#[cfg(all(
+    feature = "avi",
+    feature = "repair",
+    feature = "mp4",
+    feature = "sound",
+    any(feature = "h264", feature = "hevc")
+))]
+pub(crate) use avi::StreamKind;
 #[cfg(feature = "dv")]
 pub use dv::DvDemuxer;
 #[cfg(any(

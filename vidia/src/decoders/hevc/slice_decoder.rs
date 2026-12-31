@@ -1,7 +1,7 @@
 //! The coding tree blocks of a slice segment, ITU-T H.265 clauses 7.3.8.1 to 7.3.8.3.
 
 use crate::decoders::{
-    common::interrupt,
+    common::{Shade, interrupt},
     hevc::{
         arithmetic::{ArithmeticDecoder, Contexts},
         context_tables::context,
@@ -21,6 +21,9 @@ use crate::decoders::{
     },
 };
 
+/// The fault of a slice that goes on where the picture is over.
+pub const HAS_MORE: &str = "HEVC slice behind the end of its picture";
+
 /// Everything around a slice that does not change while it is decoded.
 pub struct SliceContext<'a, F: Format> {
     pub sequence: &'a Sequence,
@@ -30,9 +33,12 @@ pub struct SliceContext<'a, F: Format> {
     pub header: &'a SliceHeader,
     /// Raster address of the first block of the slice, not of the segment.
     pub address: usize,
+    pub most_rows: usize,
     /// Picture order count.
     pub order: i32,
     pub lists: [&'a [ListEntry<F>]; 2],
+    /// Skipped units are not predicted but filled.
+    pub shade: Option<Shade>,
 }
 
 /// Goes on from one segment of a picture to the next.
@@ -105,7 +111,7 @@ pub const fn z_order(x: usize, y: usize) -> u32 {
     SPREAD[x >> 2 & 15] as u32 | (SPREAD[y >> 2 & 15] as u32) << 1
 }
 
-const fn context_kind(header: &SliceHeader) -> usize {
+pub const fn context_kind(header: &SliceHeader) -> usize {
     match (header.kind, header.uses_other_contexts) {
         (SliceKind::Intra, _) => 0,
         (SliceKind::Forward, false) | (SliceKind::Bidirectional, true) => 1,
@@ -195,6 +201,7 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
             if layout.starts_column(column) && interrupt::requested() {
                 return Err(Fault::Invalid(interrupt::STOPPED));
             }
+            ensure(row < decoder.slice.most_rows, HAS_MORE)?;
             decoder.enter(column, row)?;
             if starts_tile || starts_row {
                 decoder.qp.previous = decoder.slice.header.qp;
@@ -210,6 +217,7 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
                 };
             }
             let result = decoder.decode_block();
+            let cut = decoder.arithmetic.cut();
             let is_end = decoder.arithmetic.terminate();
             if let Err(fault) = result.and_then(|()| decoder.arithmetic.check()) {
                 decoder.work.blocks[raster].slice = 0;
@@ -220,12 +228,15 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
                 carried.row_contexts = Some(decoder.arithmetic.contexts.clone());
             }
             index += 1;
+            if !decoder.work.has_samples {
+                decoder.work.cuts.push((index as u32, cut));
+            }
             if is_end {
                 decoder.arithmetic.finish()?;
                 break;
             }
             let Some(&next) = layout.raster.get(index) else {
-                return Err(Fault::Invalid("HEVC slice behind the end of its picture"));
+                return Err(Fault::Invalid(HAS_MORE));
             };
             let next = next as usize;
             let changes_tile = layout.tile[next] != layout.tile[raster];

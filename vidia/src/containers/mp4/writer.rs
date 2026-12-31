@@ -293,7 +293,8 @@ impl<'a> Rewrite<'a> for Mp4Demuxer<'a> {
     #[cfg(feature = "repair")]
     fn mend(&mut self, find: &mut FindPictures<'_>) -> Result<bool> {
         let is_misplaced = self.find_misplaced(find)?;
-        Ok(self.find_lost_order()? || is_misplaced)
+        let is_reordered = self.find_lost_order()? | self.find_wrong_order()?;
+        Ok(is_reordered || is_misplaced)
     }
 
     #[cfg(feature = "repair")]

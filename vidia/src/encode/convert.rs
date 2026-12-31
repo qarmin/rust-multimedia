@@ -87,6 +87,7 @@ fn frame_from_samples(image_width: u32, image_height: u32, samples: &[u8], chrom
         pixel_aspect: None,
         pts: None,
         damaged: false,
+        lost_blocks: None,
         planes: [Plane::U8(luma), Plane::U8(chroma_u), Plane::U8(chroma_v)],
         alpha: None,
     }
@@ -166,6 +167,7 @@ pub fn to_sampling(frame: &Frame, bit_depth: u8, sampling: Sampling) -> Frame {
             pixel_aspect: frame.pixel_aspect,
             pts: frame.pts,
             damaged: frame.damaged,
+            lost_blocks: frame.lost_blocks,
             alpha: frame.alpha_at(8),
             ..frame_from_samples(buffer.width, buffer.height, &buffer.pixels, chroma)
         };
@@ -324,6 +326,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [Plane::U16(vec![1023; 9]), Plane::U16(vec![]), Plane::U16(vec![])],
             alpha: None,
         };

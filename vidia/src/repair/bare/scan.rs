@@ -35,10 +35,17 @@ struct Scanner<'a> {
     limits: Limits,
     /// Places in ascending order where pictures begin according to something else.
     likely: &'a [usize],
+    /// Places in ascending order of something else, where nothing begins.
+    taken: &'a [Range<usize>],
 }
 
 impl Scanner<'_> {
     fn unit(&self, start: usize) -> Option<Unit> {
+        let before = self.taken.partition_point(|taken| taken.start <= start);
+        let is_taken = before.checked_sub(1).and_then(|last| self.taken.get(last));
+        if is_taken.is_some_and(|taken| taken.contains(&start)) {
+            return None;
+        }
         let unit = unit_at(self.data, start)?;
         if unit.len() as u64 > self.limits.max_packet_bytes {
             return None;
@@ -50,11 +57,12 @@ impl Scanner<'_> {
         })
     }
 
+    fn is_likely(&self, unit: &Unit) -> bool {
+        self.likely.binary_search(&unit.range.start).is_ok()
+    }
+
     /// A unit found by searching could be an accident: something has to speak for it.
     fn confirmed(&self, unit: &Unit, last: Option<&Slice>) -> bool {
-        if self.likely.binary_search(&unit.range.start).is_ok() {
-            return true;
-        }
         let next = self.unit(unit.range.end);
         match (unit.kind, last) {
             (UnitKind::Slice(slice), Some(last)) => slice.continues(last) || next.is_some(),
@@ -72,11 +80,37 @@ impl Scanner<'_> {
     }
 }
 
-/// Finds all units of the stream and groups them into pictures. Between them lies the data of other tracks.
+/// Slices in a row whose numbers do not go on from the last picture: where so much is lost that the numbers begin again, one of those
+/// behind it fits by chance, and would show the picture before the loss with the changes of another scene.
+#[derive(Default)]
+struct Refused {
+    last: Option<Slice>,
+    has_several: bool,
+}
+
+impl Refused {
+    /// For a slice that belongs to those that were refused, although its number may fit, whether decoding can go on with it.
+    fn accepts(&self, unit: &Unit) -> Option<bool> {
+        let (UnitKind::Slice(slice), Some(last)) = (unit.kind, self.last.filter(|_| self.has_several)) else {
+            return None;
+        };
+        slice.continues(&last).then_some(slice.is_key || slice.restarts)
+    }
+
+    fn add(&mut self, unit: &Unit) {
+        if let UnitKind::Slice(slice) = unit.kind {
+            self.has_several = self.last.is_some_and(|last| slice.continues(&last));
+            self.last = Some(slice);
+        }
+    }
+}
+
+/// Finds all units of the stream and groups them into pictures. Between them lies the data of other tracks. Pictures begin at
+/// `likely` places without another proof, and never in `taken` ones.
 pub(super) fn pictures(
     data: &[u8],
     recognizer: &Recognizer,
-    likely: &[usize],
+    (likely, taken): (&[usize], &[Range<usize>]),
     limits: Limits,
     cancel: &Cancel,
 ) -> Result<Vec<Picture>> {
@@ -85,8 +119,10 @@ pub(super) fn pictures(
         recognizer,
         limits,
         likely,
+        taken,
     };
     let mut found = Collector::default();
+    let mut refused = Refused::default();
     let mut position = 0;
     let mut is_connected = false;
     let mut steps = 0_usize;
@@ -99,10 +135,17 @@ pub(super) fn pictures(
         if steps.is_multiple_of(CANCEL_INTERVAL) {
             cancel.check()?;
         }
-        let unit = scanner
-            .unit(start)
-            .filter(|unit| is_connected || scanner.confirmed(unit, found.last_slice.as_ref()));
+        let unit = scanner.unit(start).filter(|unit| {
+            let is_wanted = is_connected
+                || scanner.is_likely(unit)
+                || (refused.accepts(unit)).unwrap_or_else(|| scanner.confirmed(unit, found.last_slice.as_ref()));
+            if !is_wanted {
+                refused.add(unit);
+            }
+            is_wanted
+        });
         if let Some(unit) = unit {
+            refused = Refused::default();
             position = unit.range.end;
             is_connected = true;
             found.add(&unit);

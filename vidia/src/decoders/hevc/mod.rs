@@ -22,6 +22,7 @@ mod deblock;
 mod edges;
 mod fault;
 mod format;
+mod guess;
 mod interpolation;
 mod intra;
 mod layout;
@@ -52,6 +53,7 @@ mod sequence_decoder;
 mod shared;
 mod slice_decoder;
 mod slice_header;
+mod stand_in;
 mod stream_decoder;
 mod transform;
 mod transform_unit;
@@ -59,6 +61,7 @@ mod unit;
 mod vui;
 mod weights;
 
+pub use guess::guess;
 pub use links::HevcFollower;
 pub use planner::{HevcPlanner, PictureJob, ScalingFacts, SegmentJob, SliceWeights, WeightedReference};
 #[cfg(test)]
@@ -81,7 +84,7 @@ use std::collections::VecDeque;
 
 use crate::decoders::{
     common::{
-        VideoDecoder,
+        Shade, StandIn, VideoDecoder,
         error::{Error, Result},
         limits::Limits,
         links::Need,
@@ -195,6 +198,8 @@ pub struct HevcDecoder {
     leaves_out: bool,
     /// See [`VideoDecoder::next_error`].
     other_errors: VecDeque<Error>,
+    /// See [`VideoDecoder::shade_next`].
+    shaded: Option<(Shade, Vec<usize>)>,
 }
 
 /// No header of a slice is longer.
@@ -208,6 +213,7 @@ impl HevcDecoder {
             framing: Framing::StartCodes,
             leaves_out: false,
             other_errors: VecDeque::new(),
+            shaded: None,
         };
         decoder.configure(config)?;
         Ok(decoder)
@@ -306,6 +312,7 @@ impl VideoDecoder for HevcDecoder {
 
     fn send_needed(&mut self, packet: &Packet<'_>, needs: &[Need]) -> Result<()> {
         self.leave_out(needs.first().is_some_and(|&need| need != Need::Everything));
+        self.stream.shade(self.shaded.take());
         self.send_units(packet)
     }
 
@@ -333,5 +340,21 @@ impl VideoDecoder for HevcDecoder {
 
     fn set_threads(&mut self, count: usize) {
         self.stream.set_threads(count.min(MAX_PICTURES_AT_ONCE));
+    }
+
+    fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
+        let units = NalUnits::new(&packet.data, self.framing, packet.offset).flatten();
+        let units: Vec<_> = units.collect();
+        let is_delimiter = |unit: &&[u8]| unit.first().is_some_and(|header| header >> 1 == kind::DELIMITER);
+        let delimiter = units.first().map(|&(_, unit)| unit).filter(is_delimiter);
+        let (slices, mut stand_in) = self.stream.stand_in(units.iter().copied())?;
+        for unit in delimiter.into_iter().chain(slices.iter().map(Vec::as_slice)) {
+            self.framing.append(unit, &mut stand_in.data);
+        }
+        Some(stand_in)
+    }
+
+    fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
+        self.shaded = Some((shade, slices.to_vec()));
     }
 }

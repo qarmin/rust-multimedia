@@ -14,7 +14,7 @@ pub use header::Dialect;
 use header::{Header, Lasting};
 use picture::decode;
 
-use super::{TABLES, header::Refusal};
+use super::{TABLES, header::Refusal, vop::end_of_picture};
 use crate::decoders::common::{
     VideoDecoder,
     blocks::{
@@ -54,6 +54,8 @@ pub struct H263Decoder {
     /// Settings that the header of the next picture may leave out.
     lasting: Option<Lasting>,
     ready: VecDeque<Frame>,
+    /// Of the last picture, `None` when it is damaged.
+    end: Option<u64>,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
 }
@@ -66,8 +68,13 @@ impl H263Decoder {
             reference: None,
             lasting: None,
             ready: VecDeque::new(),
+            end: None,
             only_checks: false,
         }
+    }
+
+    pub(super) const fn end_of_picture(&self) -> Option<u64> {
+        self.end
     }
 }
 
@@ -77,6 +84,7 @@ impl VideoDecoder for H263Decoder {
             return Ok(());
         }
         let offset = packet.offset;
+        self.end = None;
         let mut bits = BitReader::new(&packet.data);
         // a refused header leaves nothing behind that the next one could be read wrongly with
         let lasting = self.lasting.take();
@@ -95,7 +103,8 @@ impl VideoDecoder for H263Decoder {
             });
         }
         let past = past.map(|reference| &reference.planes);
-        let (planes, result) = decode(&TABLES, &header, self.dialect, past, bits, !self.only_checks);
+        let (planes, result) = decode(&TABLES, &header, self.dialect, past, &mut bits, !self.only_checks);
+        self.end = end_of_picture(result, &bits).map(|bits| offset + bits.div_ceil(8) as u64);
         let mut frame = to_frame(&planes, size, Chroma::Yuv420, ColorInfo::default());
         frame.damaged = result.is_err();
         frame.pts = packet.pts;

@@ -6,6 +6,7 @@ use super::{
     account::{write_name, write_story},
     assembly::{DEFAULT_FTYP, FTYP, add_to_box, put, write_box, write_full_box},
     boxes::{FourCc, kind},
+    stream::{AAC, MPEG1, MPEG2, write_stream},
 };
 use crate::{
     containers::convert::{NewKind, NewTrack, Pcm, PcmValue, SoundCodec, SoundFormat, Story},
@@ -38,40 +39,6 @@ fn put_all(out: &mut Vec<u8>, values: &[u32]) {
     for &value in values {
         put(out, value);
     }
-}
-
-fn write_descriptor(out: &mut Vec<u8>, tag: u8, content: &[u8]) {
-    const GROUPS: [u32; 3] = [21, 14, 7];
-    const MORE: u32 = 0x80;
-    const VALUE: u32 = 0x7F;
-    let length = content.len() as u32;
-    out.push(tag);
-    out.extend(GROUPS.map(|shift| (length >> shift & VALUE | MORE) as u8));
-    out.push((length & VALUE) as u8);
-    out.extend_from_slice(content);
-}
-
-/// `esds` of ISO/IEC 14496-14 section 5.6.
-fn write_stream(out: &mut Vec<u8>, object_type: u8, config: &[u8]) {
-    const STREAM: u8 = 3;
-    const DECODER: u8 = 4;
-    const SETTINGS: u8 = 5;
-    const SYNC: u8 = 6;
-    const PREDEFINED_FOR_MP4: u8 = 2;
-    /// With the reserved bit behind it.
-    const SOUND: u8 = 5 << 2 | 1;
-    /// The buffer and the two bit rates.
-    const UNKNOWN: [u8; 11] = [0; 11];
-    let mut decoder = vec![object_type, SOUND];
-    decoder.extend(UNKNOWN);
-    if !config.is_empty() {
-        write_descriptor(&mut decoder, SETTINGS, config);
-    }
-    // no number and no flags
-    let mut stream = vec![0; 3];
-    write_descriptor(&mut stream, DECODER, &decoder);
-    write_descriptor(&mut stream, SYNC, &[PREDEFINED_FOR_MP4]);
-    write_full_box(out, *b"esds", 0, |out| write_descriptor(out, STREAM, &stream));
 }
 
 /// `OpusSpecificBox`: the same fields as in `OpusHead`, but with the highest byte first.
@@ -114,9 +81,6 @@ fn write_pcm(out: &mut Vec<u8>, pcm: Pcm, channels: u16) {
 }
 
 fn write_sound(out: &mut Vec<u8>, sound: &SoundFormat) -> Result<()> {
-    const AAC: u8 = 0x40;
-    const MPEG1: u8 = 0x6B;
-    const MPEG2: u8 = 0x69;
     const LOWEST_MPEG1_RATE: u32 = 32_000;
     const BITS: u16 = 16;
     const FLAC_NAME: usize = 4;

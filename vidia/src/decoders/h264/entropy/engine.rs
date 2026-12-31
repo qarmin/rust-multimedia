@@ -40,6 +40,33 @@ static NEXT_STATES: [u8; 2 * STATES] = {
     next
 };
 
+/// `pStateIdx` with `valMPS` as the lowest bit, clause 9.3.1.1.
+fn first_state((slope, offset): (i8, i8), quantiser: i32) -> u8 {
+    let value = (((i32::from(slope) * quantiser) >> 4) + i32::from(offset)).clamp(1, 126);
+    if value <= 63 {
+        ((63 - value) * 2) as u8
+    } else {
+        ((value - 64) * 2 + 1) as u8
+    }
+}
+
+/// One context, for writing.
+pub(crate) struct Context(u8);
+
+impl Context {
+    pub(crate) fn new(index: usize, table: usize, quantiser: i32) -> Self {
+        Self(first_state(CONTEXT_STARTS[table][index], quantiser.max(0)))
+    }
+
+    /// What [`ArithmeticWriter::decide`](crate::decoders::common::arithmetic_writer::ArithmeticWriter::decide) needs for a bin.
+    pub(crate) fn code(&mut self, bin: bool) -> ([u8; 4], bool) {
+        let state = usize::from(self.0);
+        let is_least = bin != (state & 1 != 0);
+        self.0 = NEXT_STATES[state + usize::from(is_least) * WAS_LEAST];
+        (LEAST_RANGES[state / 2], is_least)
+    }
+}
+
 /// Where the engine is in the data, small enough for the registers of the processor.
 #[derive(Clone, Copy)]
 pub(crate) struct Progress {
@@ -158,13 +185,8 @@ impl<'a> Engine<'a> {
         const LARGEST_QUANTISER: i32 = 51;
         let quantiser = quantiser.clamp(0, LARGEST_QUANTISER);
         let mut states = [0; CONTEXTS];
-        for (state, &(slope, offset)) in states.iter_mut().zip(&CONTEXT_STARTS[table]) {
-            let value = (((i32::from(slope) * quantiser) >> 4) + i32::from(offset)).clamp(1, 126);
-            *state = if value <= 63 {
-                (63 - value) * 2
-            } else {
-                (value - 64) * 2 + 1
-            } as u8;
+        for (state, &start) in states.iter_mut().zip(&CONTEXT_STARTS[table]) {
+            *state = first_state(start, quantiser);
         }
         Self {
             data,
@@ -181,6 +203,11 @@ impl<'a> Engine<'a> {
     /// Bits of the data that were used.
     pub(crate) const fn position(&self) -> usize {
         (self.progress.next * 8).wrapping_add_signed(-(self.progress.spare as isize))
+    }
+
+    /// `codIRange` and `codIOffset`
+    pub(crate) const fn interval(&self) -> (u32, u32) {
+        (self.progress.range, (self.progress.value >> SHIFT) as u32)
     }
 
     /// Whether more bits were used than there are.

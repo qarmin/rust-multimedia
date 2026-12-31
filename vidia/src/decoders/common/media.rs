@@ -495,6 +495,19 @@ pub enum Plane {
     U16(Vec<u16>),
 }
 
+/// The part of a picture that could not be decoded. Something else is shown there, mostly the picture before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostBlocks {
+    /// Of the square blocks that the picture is coded in, in samples of luma.
+    pub side: u32,
+    /// Number of the first one that is lost, counted row by row from the upper left corner of the coded picture. The damage in the
+    /// file is in the data of this block or of one shortly before it.
+    pub first: u32,
+    pub count: u32,
+    /// Blocks of the whole picture.
+    pub total: u32,
+}
+
 /// A decoded picture, cropped to its display size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -509,6 +522,9 @@ pub struct Frame {
     /// Part of this picture could not be decoded. Pictures predicted from it are not marked, but those of H.264 that lack
     /// samples because decoding began between two key pictures are.
     pub damaged: bool,
+    /// How much of the picture is lost, where the decoder counts it: that of H.264 does. `None` also for pictures that are only
+    /// `damaged` because they lack a reference, or in which all blocks could be read in spite of an error.
+    pub lost_blocks: Option<LostBlocks>,
     pub planes: [Plane; 3],
     /// How much of the picture covers what is below it, for every sample of luma, from 0 to the largest number of `bit_depth`
     /// bits. `None` when it covers everything, as it does with nearly all videos.
@@ -611,6 +627,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [Plane::U8(plane(4, 4)), Plane::U8(plane(2, 2)), Plane::U8(plane(2, 2))],
             alpha: None,
         };
@@ -631,6 +648,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [vec![0; 4], Vec::new(), Vec::new()].map(Plane::U16),
             alpha: None,
         };

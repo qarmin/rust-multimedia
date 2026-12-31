@@ -14,7 +14,7 @@ Copied from `vendor/rav1d` of imagia, which vendors the commit named in `VENDORE
 - `loop_filter` in `loopfilter.rs` filters the four samples along an edge at once.
 - Functions behind pointers are `extern "C-unwind"`, so that a panic in them reaches `Guarded` instead of ending the process. A panic in a worker thread is caught in `rav1d_worker_task`, and `TaskThreadData::wait` passes it on to the thread that waits for the picture.
 - `cdef.rs` and `cdef_apply.rs` are rewritten: `CdefRows` copies a whole row of blocks with its surroundings before the filter, instead of a copy of the surroundings for each block, the filter writes straight into the picture, and there are no functions behind pointers.
-- Sizes of frames may pass the maximums of the sequence header up to the next whole block (`obu.rs`), as SVT-AV1 writes them with superres.
+- Sizes of frames may pass the maximums of the sequence header up to the next whole block (`obu.rs`), as SVT-AV1 writes them with superres. A frame beyond that is `InvalidArgument` and not `OutOfRange`, which would name a damaged file an unsupported one.
 - `Rav1dContext::stop` is the flag of `vidia_decode_common::interrupt`, asked by all threads once for every superblock or task.
 - One picture is decoded at a time (`max_frame_delay` 1), also on several threads. With several, damaged streams lost frames before the damage, named other packets and sometimes never ended.
 - With `Rav1dSettings::has_samples` off (`VideoDecoder::only_check`) all syntax is read, also in the pass that otherwise reconstructs at once, but nothing is predicted, transformed or filtered (`read_coef_blocks` and the `rav1d_filter_sbrow_*` functions of `recon.rs`).

@@ -12,7 +12,7 @@ use super::{
     residual::Coefficients,
 };
 use crate::decoders::{
-    common::interrupt,
+    common::{Shade, interrupt},
     h264::{
         entropy::{Entropy, Levels},
         fault::{Fault, Result},
@@ -42,6 +42,8 @@ pub(super) struct SliceContext<'a, S> {
     pub(super) has_samples: bool,
     /// Numbers of coefficients of inter macroblocks do not count for intra macroblocks, which can be read without them.
     pub(super) hides_inter_counts: bool,
+    /// See [`CodedSlice::shade`](super::CodedSlice::shade).
+    pub(super) shade: Option<Shade>,
 }
 
 pub(super) struct SliceDecoder<'a, S: Sample, E> {
@@ -158,6 +160,7 @@ impl<'a, S: Sample, E: Entropy> SliceDecoder<'a, S, E> {
             }
             self.entropy.check()?;
             self.leave(1);
+            self.note_cut(next, count);
             if self.entropy.is_last() {
                 return self.entropy.finish();
             }
@@ -215,10 +218,19 @@ impl<'a, S: Sample, E: Entropy> SliceDecoder<'a, S, E> {
                 self.entropy.check()?;
             }
             self.leave(2);
+            self.note_cut(next, count);
             if self.entropy.is_last() {
                 return self.entropy.finish();
             }
             next = self.behind(next, count);
+        }
+    }
+
+    fn note_cut(&mut self, current: usize, count: usize) {
+        if self.canvas.cuts.is_some() {
+            let cut = self.entropy.cut();
+            let next = self.behind(current, count) as u32;
+            self.canvas.cuts.iter_mut().for_each(|cuts| cuts.push((next, cut)));
         }
     }
 

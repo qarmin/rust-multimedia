@@ -131,6 +131,7 @@ impl Picture {
             pixel_aspect: None,
             pts,
             damaged,
+            lost_blocks: None,
             planes: self.planes.clone(),
             alpha: self.extra.clone(),
         }

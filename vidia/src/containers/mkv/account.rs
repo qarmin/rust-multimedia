@@ -37,29 +37,43 @@ fn alac_settings(private: &[u8]) -> &[u8] {
 impl MkvDemuxer<'_> {
     fn entry(&self, track: u32) -> Option<Element> {
         let entries = self.find_top_level(id::TRACKS)?;
-        entries.children(self.data).map_while(Result::ok).find(|entry| {
-            let number = entry
-                .child(self.data, id::TRACK_NUMBER)
-                .and_then(|number| number.unsigned(self.data));
-            entry.id == id::TRACK_ENTRY && number == Some(track.into())
-        })
+        entries
+            .children(self.bytes_at(entries.offset))
+            .map_while(Result::ok)
+            .find(|entry| {
+                let number = entry
+                    .child(self.bytes_at(entry.offset), id::TRACK_NUMBER)
+                    .and_then(|number| number.unsigned(self.bytes_at(number.offset)));
+                entry.id == id::TRACK_ENTRY && number == Some(track.into())
+            })
     }
 
     pub(super) fn settings_of_sound(&self, track: u32) -> Option<SoundSettings> {
         const DEFAULT_BITS: u64 = 16;
         let entry = self.entry(track).filter(|_| self.is_readable(track))?;
-        let payload = |id| Some(entry.child(self.data, id)?.payload(self.data));
+        let payload = |id| {
+            Some(
+                entry
+                    .child(self.bytes_at(entry.offset), id)?
+                    .payload(self.bytes_at(entry.offset)),
+            )
+        };
         let private = || payload(id::CODEC_PRIVATE).unwrap_or_default();
         let pcm = |is_big_endian, value| {
-            let depth = entry
-                .child(self.data, id::AUDIO)
-                .and_then(|audio| audio.child(self.data, id::BIT_DEPTH)?.unsigned(self.data));
+            let depth = entry.child(self.bytes_at(entry.offset), id::AUDIO).and_then(|audio| {
+                audio
+                    .child(self.bytes_at(audio.offset), id::BIT_DEPTH)?
+                    .unsigned(self.bytes_at(audio.offset))
+            });
             let bits = u16::try_from(depth.unwrap_or(DEFAULT_BITS)).ok()?;
             Pcm::new(bits, is_big_endian, value)
                 .or_else(|| Pcm::new(bits, is_big_endian, PcmValue::Unsigned))
                 .map(|pcm| SoundSettings::Codec(SoundCodec::Pcm(pcm)))
         };
-        match entry.child(self.data, id::CODEC_ID)?.string(self.data) {
+        match entry
+            .child(self.bytes_at(entry.offset), id::CODEC_ID)?
+            .string(self.bytes_at(entry.offset))
+        {
             b"A_ALAC" => Some(SoundSettings::Codec(SoundCodec::Alac(
                 alac_settings(private()).to_vec(),
             ))),
@@ -79,7 +93,10 @@ impl MkvDemuxer<'_> {
 
     pub(super) fn text_format_of(&self, track: u32) -> Option<TextFormat> {
         let entry = self.entry(track).filter(|_| self.is_readable(track))?;
-        match entry.child(self.data, id::CODEC_ID)?.string(self.data) {
+        match entry
+            .child(self.bytes_at(entry.offset), id::CODEC_ID)?
+            .string(self.bytes_at(entry.offset))
+        {
             b"S_TEXT/UTF8" | b"S_TEXT/ASCII" => Some(TextFormat::Plain),
             b"S_TEXT/ASS" | b"S_TEXT/SSA" | b"S_ASS" | b"S_SSA" => Some(TextFormat::SubStation),
             b"S_TEXT/WEBVTT" => Some(TextFormat::WebCue),
@@ -89,7 +106,9 @@ impl MkvDemuxer<'_> {
     }
 
     fn text(&self, parent: &Element, id: u32) -> Option<String> {
-        let bytes = parent.child(self.data, id)?.string(self.data);
+        let bytes = parent
+            .child(self.bytes_at(parent.offset), id)?
+            .string(self.bytes_at(parent.offset));
         Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
@@ -97,10 +116,10 @@ impl MkvDemuxer<'_> {
         let Some(entry) = self.entry(track) else {
             return Label::default();
         };
-        let language = entry.child(self.data, id::LANGUAGE);
+        let language = entry.child(self.bytes_at(entry.offset), id::LANGUAGE);
         Label {
             language: language.map_or(Language::ENGLISH, |code| {
-                Language::new(code.string(self.data)).unwrap_or_default()
+                Language::new(code.string(self.bytes_at(code.offset))).unwrap_or_default()
             }),
             name: self.text(&entry, id::NAME).unwrap_or_default(),
         }
@@ -124,14 +143,15 @@ impl MkvDemuxer<'_> {
             id::TAG_CHAPTER_UID,
             id::TAG_ATTACHMENT_UID,
         ];
-        let Some(targets) = tag.child(self.data, id::TARGETS) else {
+        let Some(targets) = tag.child(self.bytes_at(tag.offset), id::TARGETS) else {
             return true;
         };
-        let level = targets.child(self.data, id::TARGET_TYPE_VALUE);
-        let level = level.and_then(|level| level.unsigned(self.data));
-        let mut parts = targets.children(self.data).map_while(Result::ok);
+        let level = targets.child(self.bytes_at(targets.offset), id::TARGET_TYPE_VALUE);
+        let level = level.and_then(|level| level.unsigned(self.bytes_at(level.offset)));
+        let mut parts = targets.children(self.bytes_at(targets.offset)).map_while(Result::ok);
         // number 0 stands for all tracks, editions and so on
-        let names_a_part = parts.any(|part| UIDS.contains(&part.id) && part.unsigned(self.data) != Some(0));
+        let names_a_part =
+            parts.any(|part| UIDS.contains(&part.id) && part.unsigned(self.bytes_at(part.offset)) != Some(0));
         level.unwrap_or(WHOLE_FILE) == WHOLE_FILE && !names_a_part
     }
 
@@ -139,9 +159,9 @@ impl MkvDemuxer<'_> {
         let Some(tags) = self.find_top_level(id::TAGS) else {
             return;
         };
-        let tags = tags.children(self.data).map_while(Result::ok);
+        let tags = tags.children(self.bytes_at(tags.offset)).map_while(Result::ok);
         for tag in tags.filter(|tag| tag.id == id::TAG && self.is_about_the_file(tag)) {
-            let lines = tag.children(self.data).map_while(Result::ok);
+            let lines = tag.children(self.bytes_at(tag.offset)).map_while(Result::ok);
             for line in lines.filter(|line| line.id == id::SIMPLE_TAG) {
                 let name = self.text(&line, id::TAG_NAME).unwrap_or_default();
                 let known = TOPICS.iter().find(|(_, known)| name.eq_ignore_ascii_case(known));
@@ -156,16 +176,22 @@ impl MkvDemuxer<'_> {
         const MOST: usize = 10_000;
         let edition = self
             .find_top_level(id::CHAPTERS)
-            .and_then(|chapters| chapters.child(self.data, id::EDITION_ENTRY));
+            .and_then(|chapters| chapters.child(self.bytes_at(chapters.offset), id::EDITION_ENTRY));
         let Some(edition) = edition else { return Vec::new() };
-        let atoms = edition.children(self.data).map_while(Result::ok).take(MOST);
-        let number = |atom: &Element, id| atom.child(self.data, id).and_then(|child| child.unsigned(self.data));
+        let atoms = edition
+            .children(self.bytes_at(edition.offset))
+            .map_while(Result::ok)
+            .take(MOST);
+        let number = |atom: &Element, id| {
+            atom.child(self.bytes_at(atom.offset), id)
+                .and_then(|child| child.unsigned(self.bytes_at(child.offset)))
+        };
         let moved = self.seconds_moved();
         let seconds = |atom: &Element, id| number(atom, id).map(|time| time as f64 / f64::from(NANOSECONDS) + moved);
         let mut chapters: Vec<_> = atoms
             .filter(|atom| atom.id == id::CHAPTER_ATOM && number(atom, id::CHAPTER_FLAG_HIDDEN).unwrap_or(0) == 0)
             .map(|atom| {
-                let display = atom.child(self.data, id::CHAPTER_DISPLAY);
+                let display = atom.child(self.bytes_at(atom.offset), id::CHAPTER_DISPLAY);
                 let title = display.and_then(|display| self.text(&display, id::CHAPTER_STRING));
                 Chapter {
                     start: seconds(&atom, id::CHAPTER_START).unwrap_or(0.0),

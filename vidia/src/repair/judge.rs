@@ -1,19 +1,24 @@
 //! Finding the pictures of a track that decode without errors.
 
+mod beginning;
+mod stand_ins;
+
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ops::Range,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
 
+use self::beginning::{beginning, has_whole_beginning, shows_nothing, stands_alone};
 use super::{
     RepairOptions,
-    salvage::{Beginning, Judgement, name},
+    losses::Doubts,
+    salvage::{Judgement, name},
 };
 use crate::{
     check::{self, ProblemKind, Report},
-    codecs::{self, Missing, Prelude, Restart, Segmenter, VideoDecoder, parameters},
+    codecs::{self, Prelude, Segmenter, VideoDecoder, parameters},
     control::{Stage, Unit},
     error::{Error, Result},
     media::{Packet, Track, VideoCodec},
@@ -28,6 +33,8 @@ struct Segment {
     packets: Range<usize>,
     prelude: Prelude,
     is_suspicious: bool,
+    /// Another one begins behind it.
+    is_followed: bool,
 }
 
 /// What the checker found wrong, as offsets in the file.
@@ -59,7 +66,7 @@ impl Suspicions {
 pub(super) fn judge(
     track: &Track,
     packets: &[Packet<'_>],
-    damaged: &HashSet<u64>,
+    doubts: &Doubts,
     report: Option<&Report>,
     options: &RepairOptions,
     share: f64,
@@ -67,16 +74,15 @@ pub(super) fn judge(
     let keep_all = |verified| Judgement {
         fates: packets.iter().map(|packet| (name(packet), Some(packet.key))).collect(),
         kept: packets.len() as u64,
-        lost: 0,
         verified,
-        beginning: None,
+        ..Judgement::default()
     };
     match codecs::open(track, options.limits, options.control.flag()) {
         Ok(_) => {}
         Err(Error::Unsupported(_) | Error::LimitExceeded { .. }) => return Ok(keep_all(false)),
         Err(error) => return Err(error),
     }
-    let segments = segments(track, packets, damaged, report);
+    let segments = segments(track, packets, doubts, report);
     let suspicious = segments.iter().filter(|segment| segment.is_suspicious);
     let total = suspicious.map(|segment| segment.packets.len() as u64).sum();
     let meter = options.control.stage(Stage::Decoding, Unit::Pictures, total, share);
@@ -86,7 +92,10 @@ pub(super) fn judge(
         while let Some(segment) = segments.get(next.fetch_add(1, Ordering::Relaxed)) {
             let packets = packets.get(segment.packets.clone()).unwrap_or_default();
             let bad = if segment.is_suspicious {
-                let bad = bad_packets(track, packets, damaged, segment, options)?;
+                let mut bad = bad_packets(track, packets, doubts, segment, options)?;
+                if let Some(bad) = bad.as_mut() {
+                    stand_ins::rescue(track, packets, doubts, segment, options, bad)?;
+                }
                 meter.add(packets.len() as u64);
                 bad
             } else {
@@ -110,52 +119,79 @@ pub(super) fn judge(
         verified: true,
         ..Judgement::default()
     };
+    let empty = without_picture(track, packets);
     for (range, bad) in judged {
         judgement.verified &= bad.as_ref().is_some_and(|bad| !bad.leaves_doubt);
-        let bad = bad.unwrap_or_default().places;
+        let bad = bad.unwrap_or_default();
         for (place, packet) in packets.get(range).unwrap_or_default().iter().enumerate() {
-            let is_kept = options.keep_damaged || !bad.contains(&place);
-            judgement.verified &= !(is_kept && bad.contains(&place));
-            *(if is_kept {
+            let is_whole = !bad.places.contains(&place);
+            *(if is_whole {
                 &mut judgement.kept
             } else {
                 &mut judgement.lost
             }) += 1;
-            judgement.fates.insert(name(packet), is_kept.then_some(packet.key));
+            let is_unproven = bad.is_left_out(place);
+            let stays =
+                !is_unproven || !options.only_whole && !bad.hinders.contains(&place) && !empty.contains(&name(packet));
+            if stays && !is_whole {
+                judgement.verified &= !is_unproven;
+                judgement.flawed.insert(name(packet));
+            }
+            judgement.fates.insert(name(packet), stays.then_some(packet.key));
+            let stand_in = bad.stand_ins.get(&place).cloned();
+            judgement.stand_ins.extend(stand_in.map(|data| (name(packet), data)));
         }
     }
+    leave_out_before_key(track, packets, &mut judgement);
+    let is_seen = report.is_some_and(|report| report.frames > 0);
+    if !is_seen && shows_nothing(track, packets, &judgement, options)? {
+        return Ok(Judgement {
+            fates: packets.iter().map(|packet| (name(packet), None)).collect(),
+            lost: packets.len() as u64,
+            ..Judgement::default()
+        });
+    }
     judgement.beginning = beginning(track, packets, &judgement);
+    // the settings may be damaged themselves, which was no fault of the packets behind them
+    if let Some(beginning) = &judgement.beginning
+        && !has_whole_beginning(track, beginning, options)?
+    {
+        if stands_alone(track, packets, &judgement, options)? {
+            judgement.beginning = None;
+        } else {
+            judgement.verified = false;
+        }
+    }
     Ok(judgement)
 }
 
-/// The first packet that stays, when it has to take over settings that only the packets lost in front of it had.
-fn beginning(track: &Track, packets: &[Packet<'_>], judgement: &Judgement) -> Option<Beginning> {
-    if !track.codec_config.is_empty() {
-        return None;
-    }
+/// Packets in which damage left nothing that a decoder could show.
+fn without_picture(track: &Track, packets: &[Packet<'_>]) -> HashSet<super::salvage::Name> {
     let mut segmenter = Segmenter::new(track);
-    for packet in packets {
-        if judgement.fate(packet).is_none() {
-            segmenter.observe(packet);
-            continue;
-        }
-        let settings = segmenter.known().data;
-        if settings.is_empty() {
-            return None;
-        }
-        let missing = Missing {
-            data: &settings,
-            ..Missing::default()
-        };
-        return Some(Beginning {
-            offset: packet.offset,
-            data: Restart::new(track).data(packet, missing)?,
-        });
-    }
-    None
+    let is_empty = |packet: &&Packet<'_>| {
+        segmenter.observe(packet);
+        check::is_wiped(track, packet) || !segmenter.may_hold_picture(packet)
+    };
+    packets.iter().filter(is_empty).map(name).collect()
 }
 
-fn segments(track: &Track, packets: &[Packet<'_>], damaged: &HashSet<u64>, report: Option<&Report>) -> Vec<Segment> {
+/// Damaged pictures in front of the first key picture show nothing but grey.
+fn leave_out_before_key(track: &Track, packets: &[Packet<'_>], judgement: &mut Judgement) {
+    let stays = |packet: &&Packet<'_>| judgement.fate(packet).is_some();
+    let is_start =
+        |packet: &Packet<'_>| !judgement.flawed.contains(&name(packet)) || packet.key && is_key(track, packet);
+    let Some(start) = packets.iter().filter(stays).position(is_start) else {
+        return;
+    };
+    let early: Vec<_> = packets.iter().filter(stays).take(start).map(name).collect();
+    for name in early {
+        judgement.fates.insert(name, None);
+        judgement.stand_ins.remove(&name);
+        judgement.flawed.remove(&name);
+    }
+}
+
+fn segments(track: &Track, packets: &[Packet<'_>], doubts: &Doubts, report: Option<&Report>) -> Vec<Segment> {
     let suspicions = report.map(|report| Suspicions::new(track, report)).unwrap_or_default();
     let mut segmenter = Segmenter::new(track);
     let mut segments: Vec<Segment> = Vec::new();
@@ -167,13 +203,14 @@ fn segments(track: &Track, packets: &[Packet<'_>], damaged: &HashSet<u64>, repor
                 packets: index..index,
                 prelude: prelude.unwrap_or_default(),
                 is_suspicious: false,
+                is_followed: false,
             });
         }
         if let Some(segment) = segments.last_mut() {
             segment.packets.end = index + 1;
             let problems = suspicions.count_in(packet);
             explained += problems;
-            segment.is_suspicious |= problems > 0 || damaged.contains(&packet.offset);
+            segment.is_suspicious |= problems > 0 || doubts.contains(packet.offset);
         }
     }
     // a problem outside all packets leaves every segment in doubt, as does a check that gave up
@@ -185,6 +222,11 @@ fn segments(track: &Track, packets: &[Packet<'_>], damaged: &HashSet<u64>, repor
     }
     if segmenter.has_leading_pictures() {
         segments = join_behind_damage(segments);
+    }
+    if let Some((_, others)) = segments.split_last_mut() {
+        for segment in others {
+            segment.is_followed = true;
+        }
     }
     segments
 }
@@ -287,19 +329,31 @@ impl<'t> Run<'t> {
 #[derive(Default)]
 struct Bad {
     places: HashSet<usize>,
+    /// Data that takes the place of some of them.
+    stand_ins: BTreeMap<usize, Vec<u8>>,
+    /// Those that stay nevertheless, as others need them.
+    flawed: HashSet<usize>,
+    /// Those without which the pictures behind them are known to be whole.
+    hinders: HashSet<usize>,
     /// Some pictures of the rest may still not decode.
     leaves_doubt: bool,
+}
+
+impl Bad {
+    fn is_left_out(&self, place: usize) -> bool {
+        self.places.contains(&place) && !self.flawed.contains(&place) && !self.stand_ins.contains_key(&place)
+    }
 }
 
 /// `None` when the decoder gave up.
 fn bad_packets(
     track: &Track,
     packets: &[Packet<'_>],
-    damaged: &HashSet<u64>,
+    doubts: &Doubts,
     segment: &Segment,
     options: &RepairOptions,
 ) -> Result<Option<Bad>> {
-    let find = |resumption| settle(track, packets, damaged, segment, (options, resumption));
+    let find = |resumption| settle(track, packets, doubts, segment, (options, resumption));
     let Some(bad) = find(Resumption::Everywhere)? else {
         return Ok(None);
     };
@@ -343,18 +397,18 @@ enum Resumption {
 fn settle(
     track: &Track,
     packets: &[Packet<'_>],
-    damaged: &HashSet<u64>,
+    doubts: &Doubts,
     segment: &Segment,
     (options, resumption): (&RepairOptions, Resumption),
 ) -> Result<Option<Bad>> {
-    let is_damaged = |(place, packet): (usize, &Packet<'_>)| damaged.contains(&packet.offset).then_some(place);
+    let is_damaged = |(place, packet): (usize, &Packet<'_>)| doubts.damaged.contains(&packet.offset).then_some(place);
     let mut bad = Bad {
         places: packets.iter().enumerate().filter_map(is_damaged).collect(),
-        leaves_doubt: false,
+        ..Bad::default()
     };
     for _ in 0..MAX_ROUNDS {
         let before = bad.places.len();
-        if !find_bad(track, packets, segment, (options, resumption), &mut bad)? {
+        if !find_bad(track, packets, doubts, segment, (options, resumption), &mut bad)? {
             return Ok(None);
         }
         if bad.places.len() == before {
@@ -363,7 +417,7 @@ fn settle(
     }
     Ok(Some(Bad {
         places: (0..packets.len()).collect(),
-        leaves_doubt: false,
+        ..Bad::default()
     }))
 }
 
@@ -371,6 +425,7 @@ fn settle(
 fn find_bad(
     track: &Track,
     packets: &[Packet<'_>],
+    doubts: &Doubts,
     segment: &Segment,
     (options, resumption): (&RepairOptions, Resumption),
     bad: &mut Bad,
@@ -386,7 +441,8 @@ fn find_bad(
     // a decoder runs already unless this is the start of the track
     let mut is_running = segment.packets.start > 0;
     // set after a lost reference, until a key packet makes the pictures before it irrelevant
-    let begins_late = packets.first().is_some_and(|first| !first.key) && packets.iter().any(starts);
+    let has_start = segment.is_followed || packets.iter().any(starts);
+    let begins_late = packets.first().is_some_and(|first| !first.key) && has_start;
     let mut is_waiting = !is_running && begins_late;
     let mut key_time = None;
     let mut is_behind_key = false;
@@ -399,6 +455,7 @@ fn find_bad(
         segmenter.observe(packet);
         is_behind_key &= segmenter.is_leading(packet);
         let leads = is_behind_key || is_leading(packet, key_time);
+        is_waiting |= doubts.behind_loss.contains(&packet.offset) && (resumes_cleanly(track) || !starts(packet));
         if bad.places.contains(&place) {
             is_waiting |= !segmenter.is_disposable(packet) && !leads;
             continue;

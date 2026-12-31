@@ -137,11 +137,13 @@ impl FlvDemuxer<'_> {
                 Ok(None) => break,
                 Err(_) => continue,
             };
-            let data = self.data.get(tag.body()..tag.end()).unwrap_or_default();
             if tag.kind == SCRIPT {
-                script = if script.is_empty() { data } else { script };
+                if script.is_empty() {
+                    script = self.data.get(tag.body()..tag.end()).unwrap_or_default();
+                }
                 continue;
             }
+            let data = &*self.body(tag);
             if start.is_some_and(|start| tag.time.saturating_sub(start) > PROBE_TIME) {
                 break;
             }

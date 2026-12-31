@@ -425,6 +425,29 @@ fn bare_streams_can_be_cut() {
     }
 }
 
+#[test]
+fn bare_streams_get_the_rate_that_is_asked_for() {
+    let options = |rate| TrimOptions {
+        frame_rate: Some(rate),
+        ..TrimOptions::default()
+    };
+    for name in ["bare/quarter_samples.m4v", "bare/interlaced.m2v", "bare/aom.obu"] {
+        let data = sample(name);
+        for container in [ContainerFormat::Mp4, ContainerFormat::Matroska] {
+            let file = copied(&data, container, options((12, 1))).unwrap();
+            let seen_new = seen(&file).unwrap();
+            assert_eq!(seen_new.pictures, seen(&data).unwrap().pictures, "{name}");
+            let steps = seen_new.times.windows(2).map(|pair| pair[1] - pair[0]);
+            let is_right = |step: f64| (step * 12.0 - 1.0).abs() < 0.02;
+            assert!(steps.into_iter().all(is_right), "{name}: {:?}", seen_new.times);
+        }
+        assert!(copied(&data, ContainerFormat::Mp4, options((0, 1))).is_err(), "{name}");
+    }
+    let with_times = sample("mp4/rotated.mp4");
+    let refused = copied(&with_times, ContainerFormat::Matroska, options((12, 1)));
+    assert!(matches!(refused, Err(Error::Unsupported(_))));
+}
+
 /// MP4 -> Matroska -> MP4, both of which describe the way in which pictures are turned on their own.
 #[test]
 fn turned_and_mirrored_videos_stay_so() {

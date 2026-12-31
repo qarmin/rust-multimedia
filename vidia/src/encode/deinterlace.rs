@@ -205,6 +205,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [
                 Plane::U8(samples.collect()),
                 Plane::U8(Vec::new()),

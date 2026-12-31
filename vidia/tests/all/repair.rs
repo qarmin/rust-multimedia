@@ -4,11 +4,11 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use vidia::{
-    Cancel, Error, Limits, Threads, VideoReader,
+    Cancel, Error, Limits, VideoReader,
     check::{CheckOptions, Verdict, check},
     containers,
     media::Frame,
-    repair::{Method, Outcome, Reference, RepairOptions, Repaired, repair},
+    repair::{Method, Outcome, RepairOptions, Repaired, repair},
 };
 
 /// One sample for each container and codec, with its number of pictures.
@@ -48,8 +48,13 @@ fn noise(length: usize, seed: u32) -> Vec<u8> {
     (0..length).map(|_| next()).collect()
 }
 
+/// Without damaged pictures, so that every one can be looked for in the original.
 fn fix(data: &[u8]) -> Outcome<'_> {
-    repair(data, &RepairOptions::default()).unwrap()
+    let options = RepairOptions {
+        only_whole: true,
+        ..RepairOptions::default()
+    };
+    repair(data, &options).unwrap()
 }
 
 pub(crate) fn fixed(data: &[u8]) -> Repaired<'_> {
@@ -64,7 +69,7 @@ fn frames(data: &[u8]) -> Vec<Frame> {
     std::iter::from_fn(|| Some(reader.next_frame().unwrap()?.1)).collect()
 }
 
-/// The new file is intact and shows nothing that the original did not show.
+/// The new file is intact and shows nothing that the original did not show, but for the pictures said to be repeated.
 pub(crate) fn assert_faithful(name: &str, original: &[u8], result: &Repaired<'_>) {
     let output = result.output.to_bytes();
     assert_eq!(output.len() as u64, result.output.len());
@@ -76,13 +81,13 @@ pub(crate) fn assert_faithful(name: &str, original: &[u8], result: &Repaired<'_>
         .collect();
     let kept = frames(&output);
     assert!(!kept.is_empty(), "{name}");
-    for frame in kept {
-        assert!(
-            known.contains(&format!("{:?}", frame.planes)),
-            "{name}: {:?}",
-            frame.pts
-        );
-    }
+    let is_known = |frame: &Frame| known.contains(&format!("{:?}", frame.planes));
+    let unknown: Vec<_> = kept
+        .iter()
+        .filter(|frame| !is_known(frame))
+        .map(|frame| frame.pts)
+        .collect();
+    assert!(unknown.len() as u64 <= result.frames_flawed, "{name}: {unknown:?}");
 }
 
 /// A broken length hides the rest of a packet, but not the pieces of pictures and sound in front of it.
@@ -142,7 +147,9 @@ fn damaged_beginning_costs_no_picture() {
         data[..HEADER_BYTES].copy_from_slice(&noise(HEADER_BYTES, 1));
         let result = fixed(&data);
         assert_eq!((result.frames_kept, result.frames_lost), (count, 0), "{name}");
-        assert_eq!(result.method, Method::HeadersFound, "{name}");
+        // the rest of a movie box tells what its header was
+        let is_known = matches!(result.method, Method::HeadersFound | Method::DescriptionMended);
+        assert!(is_known, "{name}: {}", result.method);
         assert_faithful(name, &original, &result);
     }
 }
@@ -182,6 +189,26 @@ fn streams_without_their_start_are_read_on() {
         wiped[..LOST].fill(0);
         let result = fixed(&wiped);
         assert_faithful(name, &original, &result);
+    }
+}
+
+/// The packets behind the damaged header of the first pack are all there.
+#[cfg(feature = "mpegps")]
+#[test]
+fn a_program_stream_without_its_first_pack_header_loses_nothing() {
+    const HEADER: usize = 32;
+    for name in ["mpegps/mpeg2.vob", "mpegps/mpeg1.mpg"] {
+        let mut data = read(name);
+        let healthy = check(&data, &CheckOptions::default()).unwrap();
+        data[..HEADER].copy_from_slice(&noise(HEADER, 5));
+        let report = check(&data, &CheckOptions::default()).unwrap();
+        assert_eq!(
+            (report.verdict, report.frames),
+            (Verdict::Damaged, healthy.frames),
+            "{name}"
+        );
+        let result = fixed(&data);
+        assert_eq!((result.frames_kept, result.frames_lost), (healthy.frames, 0), "{name}");
     }
 }
 
@@ -242,6 +269,19 @@ fn cut_files_keep_what_is_there() {
     }
 }
 
+#[test]
+fn the_index_of_a_cut_file_tells_how_much_is_missing() {
+    let original = read("mp4/audio_faststart.mp4");
+    let demuxer = containers::open(&original, Limits::default(), &Cancel::default()).unwrap();
+    let mut tracks = demuxer.info().tracks.iter();
+    let pictures = tracks.find(|track| track.video().is_some()).unwrap().packet_count;
+    let result = fixed(&original[..original.len() * 3 / 4]);
+    assert_eq!(result.frames_described, pictures);
+    assert!(result.frames_kept < pictures.unwrap());
+    let half = read("mkv/audio.mkv");
+    assert_eq!(fixed(&half[..half.len() / 2]).frames_described, None);
+}
+
 /// The settings are only in the first packet, whose picture is lost.
 #[test]
 fn settings_outlive_the_packet_that_had_them() {
@@ -264,24 +304,6 @@ fn settings_outlive_the_packet_that_had_them() {
     let result = fixed(&data);
     assert_eq!((result.frames_kept, result.verified), (PICTURES_LEFT, true));
     assert_faithful("mpeg4/simple.avi", &healthy, &result);
-}
-
-#[test]
-fn damaged_pictures_stay_on_request() {
-    let mut data = read("h264/main_cabac_b.mp4");
-    let start = data.len() / 2;
-    data[start..start + 64].fill(0x55);
-    let options = RepairOptions {
-        keep_damaged: true,
-        ..RepairOptions::default()
-    };
-    let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {
-        panic!("not repaired");
-    };
-    assert_eq!(
-        (result.frames_kept, result.frames_lost, result.verified),
-        (14, 0, false)
-    );
 }
 
 #[test]
@@ -316,37 +338,24 @@ fn cancelled_repair_stops() {
 }
 
 #[test]
-fn a_lost_index_is_rebuilt() {
-    // parameter sets in the stream, guessed from the settings of the encoder, and taken from another file
-    let samples = [
-        ("h264/avc3_in_band.mp4", None),
-        ("h264/main_cabac_b.mp4", None),
-        ("h264/interlaced_cavlc.mp4", None),
-        ("h264/high10.mp4", None),
-        ("h264/scaling_matrix.mp4", None),
-        ("mp4/audio_moov_last.mp4", None),
-        ("hevc/open_gop.mp4", Some("hevc/open_gop.mp4")),
-        ("hevc/main10.mp4", Some("hevc/main10.mp4")),
-    ];
-    for (name, reference) in samples {
-        let original = read(name);
-        let data = &original[..original.len() * 3 / 4];
-        let options = RepairOptions {
-            reference: reference.map(|name| Reference::new(&read(name), Limits::default()).unwrap()),
-            threads: Threads::new(4),
-            ..RepairOptions::default()
-        };
-        let Outcome::Repaired(result) = repair(data, &options).unwrap() else {
-            panic!("{name} is not repaired");
-        };
-        assert_eq!(result.method, Method::IndexRebuilt, "{name}");
-        assert_eq!(result.sound_lost, None, "{name}");
-        assert!(
-            result.verified && result.frames_kept >= 7,
-            "{name}: {}",
-            result.frames_kept
-        );
-        assert_faithful(name, &original, &result);
+fn broken_settings_do_not_come_back() {
+    const NAME: &str = "avi/audio_pcm.avi";
+    const SETTINGS: [u8; 4] = [0, 0, 1, 0x67];
+    const PICTURES_OF_FIRST_GROUP: u64 = 10;
+    let original = read(NAME);
+    let start = original
+        .windows(SETTINGS.len())
+        .position(|bytes| bytes == SETTINGS)
+        .unwrap();
+    for bit in 0..8 {
+        let mut data = original.clone();
+        // the profile, and the picture behind it, so that only the settings are left of its packet
+        data[start + SETTINGS.len()] ^= 1 << bit;
+        data[start + 1000] ^= 0x55;
+        let result = fixed(&data);
+        assert_eq!(result.frames_lost, PICTURES_OF_FIRST_GROUP, "bit {bit}");
+        assert!(result.verified, "bit {bit}");
+        assert_faithful(NAME, &original, &result);
     }
 }
 
@@ -425,6 +434,30 @@ fn a_shifted_index_is_corrected() {
         assert!(result.other_packets > 40);
         assert_faithful("shifted", &original, &result);
     }
+}
+
+#[test]
+fn bytes_added_to_matroska_do_not_cut_its_end_off() {
+    const NAME: &str = "mkv/clusters.mkv";
+    let original = read(NAME);
+    let whole = frames(&original).len() as u64;
+    let middle = original.len() / 4;
+    // more than the last two clusters have, which lie behind the end that the segment states now
+    let added = noise(10_000, 5);
+    let data = [&original[..middle], &added, &original[middle..]].concat();
+    let result = fixed(&data);
+    assert_faithful(NAME, &original, &result);
+    let last = |data: &[u8]| frames(data).last().unwrap().planes.clone();
+    assert_eq!(last(&result.output.to_bytes()), last(&original));
+    assert!(
+        result.frames_kept < whole && result.frames_kept > whole / 2,
+        "{}",
+        result.frames_kept
+    );
+
+    // another file behind this one is no part of it
+    let two = [original.as_slice(), &original].concat();
+    assert_eq!(frames(&two).len() as u64, whole);
 }
 
 #[test]

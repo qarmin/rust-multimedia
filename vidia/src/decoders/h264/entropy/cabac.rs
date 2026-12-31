@@ -1,7 +1,7 @@
 //! Binarizations and contexts of CABAC, clauses 9.3.2 and 9.3.3.
 
 use super::{
-    BlockKind, Coded, Entropy, Levels, TypeContexts,
+    BlockKind, Coded, Cut, Entropy, Levels, TypeContexts,
     engine::Engine,
     levels::{BLOCK_CONTEXTS, block, category, exponential},
 };
@@ -328,6 +328,13 @@ impl Entropy for Cabac<'_> {
 
     fn resume(&mut self, position: usize) {
         self.engine.restart(position / 8);
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        Some(Cut {
+            position: self.engine.position(),
+            arithmetic: Some(self.engine.interval()),
+        })
     }
 
     #[inline]

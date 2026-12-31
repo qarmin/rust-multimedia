@@ -1,13 +1,13 @@
 //! Coding quadtree and coding units, ITU-T H.265 clauses 7.3.8.4, 7.3.8.5 and 7.3.8.7.
 
 use crate::decoders::{
-    common::bit_reader::BitReader,
+    common::{Shade, bit_reader::BitReader},
     hevc::{
         context_tables::context,
         fault::Outcome,
         format::{Format, Sample},
         intra::{DC, HORIZONTAL, PLANAR, VERTICAL},
-        picture::{Exemption, Motion, Work},
+        picture::{Exemption, Motion, Vector, Work},
         slice_decoder::SliceDecoder,
         slice_header::SliceKind,
     },
@@ -193,6 +193,9 @@ impl<F: Format> SliceDecoder<'_, F> {
         if is_skipped {
             unit.is_intra = false;
             self.decode_prediction(&unit, 0, true)?;
+            if let Some(shade) = self.slice.shade {
+                self.shade(&unit, shade);
+            }
             self.mark_transform_edges(x, y, side);
         } else {
             unit.is_intra = !has_inter || self.arithmetic.bin(context::PREDICTION_MODE);
@@ -389,6 +392,36 @@ impl<F: Format> SliceDecoder<'_, F> {
         let start = self.work.unit_at(x, y);
         let stride = self.work.units;
         Work::<F>::fill(&mut self.work.motion, stride, start, (width >> 2, height >> 2), motion);
+    }
+
+    /// Gives a unit samples and motion that no prediction makes.
+    fn shade(&mut self, unit: &CodingUnit, shade: Shade) {
+        const FAR: Vector = Vector { x: 256, y: 128 };
+        let side = unit.side();
+        let vector = match shade {
+            Shade::Dark => Vector::default(),
+            Shade::Bright => FAR,
+        };
+        let motion = Motion {
+            vectors: [vector, Vector::default()],
+            ..Motion::UNKNOWN
+        };
+        self.fill_motion(unit.x, unit.y, (side, side), motion);
+        for (index, plane) in self.work.planes.iter_mut().enumerate() {
+            let size = plane.size;
+            if size.width == 0 {
+                continue;
+            }
+            let sample = match shade {
+                Shade::Dark => 0,
+                Shade::Bright => (1 << self.slice.sequence.depths[usize::from(index > 0)]) - 1,
+            };
+            let stride = plane.stride;
+            let samples = plane.at(unit.x >> size.across, unit.y >> size.down);
+            for row in samples.chunks_mut(stride).take(side >> size.down) {
+                row[..side >> size.across].fill(F::Sample::new(sample));
+            }
+        }
     }
 
     /// `pcm_sample()`: samples that are stored as they are.

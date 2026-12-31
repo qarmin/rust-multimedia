@@ -10,14 +10,14 @@ const WHAT: &str = "HEVC prediction weights";
 const MAX_REFERENCES: usize = 16;
 const PLANES: usize = 3;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Weight {
     pub factor: i32,
     /// For samples of the depth of the picture.
     pub offset: i32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Weights {
     /// Shifts for luma and chroma, `log2WD` without the part of the depth.
     pub log2_denominators: [u32; 2],

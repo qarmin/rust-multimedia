@@ -99,6 +99,7 @@ mod tests {
             pixel_aspect: None,
             pts: None,
             damaged: false,
+            lost_blocks: None,
             planes: [Plane::U16(vec![WHITE_10_BIT; 15]), neutral.clone(), neutral],
             alpha: None,
         }

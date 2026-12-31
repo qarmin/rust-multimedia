@@ -12,7 +12,7 @@ use crate::decoders::{
         fault::Fault,
         format::{Format, Sample},
         picture::{PlaneSize, Reference},
-        picture_decoder::Report,
+        picture_decoder::{Report, Trace},
         planner::Planned,
         pool::{Job, Pool},
         sequence::Sequence,
@@ -76,6 +76,7 @@ impl<F: Format> Shown for ShownPicture<F> {
             pixel_aspect: PixelAspect::from_vui(sequence.vui.aspect),
             pts: self.pts,
             damaged: self.report.wait().is_some(),
+            lost_blocks: None,
             planes: [plane(0), plane(1), plane(2)],
             alpha: None,
         }
@@ -116,6 +117,10 @@ pub const fn chroma_of(sequence: &Sequence) -> Chroma {
 pub struct Stage {
     /// Nobody asks for samples.
     pub only_checks: bool,
+    /// The edges of blocks are to be seen as they are.
+    pub leaves_edges: bool,
+    /// Rows of tree blocks behind which a slice is not read any more.
+    pub most_rows: usize,
     pool: Pool,
     /// Pictures in decoding.
     running: VecDeque<Arc<Report>>,
@@ -127,6 +132,8 @@ pub struct Stage {
     links: Vec<PictureLinks>,
     /// Pictures that something else decodes, `None` when they are decoded here.
     planned: Option<Vec<Planned>>,
+    /// Of the picture that was finished last.
+    traces: Vec<Trace>,
 }
 
 /// Numbers of a picture and of those that it was predicted from.
@@ -136,6 +143,8 @@ impl Stage {
     pub fn new(threads: usize) -> Self {
         Self {
             only_checks: false,
+            leaves_edges: false,
+            most_rows: usize::MAX,
             pool: Pool::new(threads),
             running: VecDeque::new(),
             first_running: 0,
@@ -143,6 +152,7 @@ impl Stage {
             faults: Vec::new(),
             links: Vec::new(),
             planned: None,
+            traces: Vec::new(),
         }
     }
 
@@ -170,6 +180,7 @@ impl Stage {
         if let Some(report) = self.running.pop_front() {
             self.faults.extend(report.wait());
             self.first_running += 1;
+            self.traces = report.take_traces();
         }
     }
 
@@ -228,6 +239,10 @@ impl Stage {
 
     pub fn take_links(&mut self) -> Vec<PictureLinks> {
         std::mem::take(&mut self.links)
+    }
+
+    pub fn traces(&self) -> &[Trace] {
+        &self.traces
     }
 
     pub fn take_faults(&mut self) -> Vec<(Fault, u64)> {

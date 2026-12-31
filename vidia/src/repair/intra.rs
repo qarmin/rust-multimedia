@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use super::{Reference, RepairOptions};
+use super::{Reference, RepairOptions, is_mp4};
 use crate::{
     containers::mp4::bare::{BareDemuxer, BareSample, SampleEntry},
     error::Result,
@@ -46,8 +46,8 @@ struct Picture {
     frame_time: Option<TimeBase>,
 }
 
-/// Finds the pictures when enough of the file consists of them.
-pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<BareDemuxer<'a>>> {
+/// Finds the pictures when enough of the file consists of them, and whether their rate is known.
+pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<(BareDemuxer<'a>, bool)>> {
     /// Of the file; the rest may be sound that is not coded.
     const LEAST_PART: usize = 4;
     const LEAST_PICTURES: usize = 2;
@@ -65,7 +65,8 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
         let shape = first.shape;
         let given = options.reference.as_ref().filter(|reference| reference.codec == codec);
         let given = given.map(|Reference { frame_time, .. }| *frame_time);
-        let frame_time = first.frame_time.or(given).unwrap_or(DEFAULT_FRAME_TIME);
+        let known = first.frame_time.or(given);
+        let frame_time = known.unwrap_or(DEFAULT_FRAME_TIME);
         let video = VideoTrack {
             codec,
             width: shape.width,
@@ -81,14 +82,8 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
             key: true,
             rank: Some(rank),
         });
-        return Ok(Some(BareDemuxer::new(
-            data,
-            video,
-            shape.entry,
-            Vec::new(),
-            frame_time,
-            samples.collect(),
-        )));
+        let demuxer = BareDemuxer::new(data, video, shape.entry, Vec::new(), frame_time, samples.collect());
+        return Ok(Some((demuxer, known.is_some())));
     }
     Ok(None)
 }
@@ -251,13 +246,6 @@ fn dnxhd(data: &[u8], options: &RepairOptions) -> Vec<Picture> {
         };
         Some((frame.size, shape, None))
     })
-}
-
-/// Many other files hold photographs.
-fn is_mp4(data: &[u8]) -> bool {
-    const HEAD: usize = 4096;
-    let head = data.get(..HEAD).unwrap_or(data);
-    head.windows(4).any(|name| matches!(name, b"ftyp" | b"mdat"))
 }
 
 fn motion_jpeg(data: &[u8], options: &RepairOptions) -> Vec<Picture> {
