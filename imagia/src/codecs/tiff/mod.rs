@@ -390,7 +390,14 @@ fn decompress(codec: &Codec, ifd: &Ifd, g: &Geometry, data: &[u8], width: usize,
             ccitt::decode(data, width, rows, codec.ccitt_mode(), codec.options.strict)?
         }
         #[cfg(feature = "jpeg")]
-        JPEG => return jpeg_chunk(codec, ifd, data, g, width, rows),
+        JPEG => {
+            let samples = jpeg_chunk(codec, ifd, data, g, width, rows)?;
+            return if samples.len() < g.row_bytes(width) * rows {
+                Err(corrupt("JPEG chunk does not match the bits per sample"))
+            } else {
+                Ok(samples)
+            };
+        }
         #[cfg(feature = "webp")]
         WEBP => return embedded_chunk(&super::webp::decode(data, &codec.options)?, g, width, rows),
         #[cfg(feature = "jpeg2000")]
