@@ -137,7 +137,6 @@ Found by `mmfix check` on a phone recording (`Q.mp4`: HEVC 1920x1080 with rotati
 - MPEG-2: a leading B picture behind the first key picture of a file without its start stays and shows a wrong picture (`ZEROHEAD` of `tt.mpg`, one picture).
 - `vidia repair` shows 100% and "0 of 0" while it guesses the settings of a file without an index.
 - A file that lost its beginning keeps the time in front of its first picture (`CUTHEAD10` of Matroska), as `src/repair/gaps.rs` only shortens gaps between pictures.
-- AVI: `SCATTER` of an MPEG-4 file that ffmpeg still opens (15 whole pictures) ends in "nothing describes its content".
 - A single run of `mmfix check Q.mp4` shows which of these are solved: the rows of `NOT FIXED` and `MIXED`, and `ffmpeg_msgs` of `compare_frames.py` with `Q.mp4` as the original, are the measure.
 
 ## Verify
