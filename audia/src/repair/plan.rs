@@ -21,7 +21,11 @@ pub(super) struct Plan {
 
 impl Plan {
     /// `None` when there is nothing that could be repaired.
-    pub(super) fn new(input: &mut Input<'_>, report: &Report) -> Result<Option<Self>> {
+    pub(super) fn new(
+        input: &mut Input<'_>,
+        report: &Report,
+        expected: Option<ContainerFormat>,
+    ) -> Result<Option<Self>> {
         #[cfg(any(
             feature = "adx",
             feature = "aiff",
@@ -124,6 +128,20 @@ impl Plan {
                 is_described: false,
             }));
         }
+        #[cfg(feature = "wav")]
+        if expected == Some(ContainerFormat::Wav)
+            && !containers::is_other_file(input.up_to(start, containers::DETECT_BYTES)?)
+        {
+            return Ok(Some(Self {
+                format: ContainerFormat::Wav,
+                start,
+                has_tag: start > 0,
+                #[cfg(any(feature = "caf", feature = "mp4"))]
+                is_described: false,
+            }));
+        }
+        #[cfg(not(feature = "wav"))]
+        let _ = expected;
         Ok(None)
     }
 }

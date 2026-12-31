@@ -49,6 +49,8 @@ mod gap;
 mod gaps;
 #[cfg(feature = "gsm")]
 mod gsm;
+#[cfg(feature = "wav")]
+mod headless;
 #[cfg(any(
     feature = "adx",
     feature = "au",
@@ -77,7 +79,7 @@ mod ogg;
 mod plan;
 #[cfg(feature = "mpegps")]
 mod ps_silence;
-#[cfg(feature = "mp4")]
+#[cfg(any(feature = "mp4", feature = "wav"))]
 mod reference;
 #[cfg(any(
     feature = "aac",
@@ -122,7 +124,7 @@ use std::{
 };
 
 pub use self::changes::{Change, ChangeKind, Changes};
-#[cfg(feature = "mp4")]
+#[cfg(any(feature = "mp4", feature = "wav"))]
 pub use self::reference::Reference;
 use self::{
     embedded::{Embedded, Rest},
@@ -160,8 +162,10 @@ pub struct RepairOptions {
     pub trim_start: bool,
     /// Drop damaged sound behind the last good frame.
     pub trim_end: bool,
-    /// Tells how the sound of an MP4 is coded that has lost its description. Without it the codec, channels and sample rate are guessed from the sound.
-    #[cfg(feature = "mp4")]
+    /// What the file was, as its name may tell. Without it a file that has lost its header and all other marks of its format is unsupported. Only used for [`ContainerFormat::Wav`].
+    pub expected_format: Option<ContainerFormat>,
+    /// Tells how the sound of an MP4 or WAV is coded that has lost its description. Without it the codec, channels and sample rate are guessed from the sound.
+    #[cfg(any(feature = "mp4", feature = "wav"))]
     pub reference: Option<Reference>,
 }
 
@@ -171,7 +175,7 @@ pub enum Outcome {
     Intact,
     /// The new file has no damage.
     Repaired,
-    /// The new file is better, but still has the damage that [`Repair::after`] lists.
+    /// The new file is better, but still has the damage that [`Repair::after`] lists, or how it plays is only a guess ([`ChangeKind::DescriptionGuessed`]).
     Improved,
     /// Nothing useful is left; the text tells why.
     Unrecoverable(String),
@@ -306,7 +310,7 @@ fn repair_into<W: Read + Write + Seek + Send>(
             ..repair
         });
     }
-    let plan = Plan::new(&mut input, &left)?;
+    let plan = Plan::new(&mut input, &left, options.expected_format)?;
     let Some(plan) = plan else {
         repair.outcome = if repair.before.verdict == Verdict::Damaged {
             Outcome::Unrecoverable("no sound was found in the file".to_owned())
@@ -343,7 +347,12 @@ fn repair_into<W: Read + Write + Seek + Send>(
         // Of damage inside of the chunks nothing was told when they are put in order.
         repair.changes.push(Change::new(ChangeKind::Kept, None));
     }
-    repair.outcome = if after.verdict == Verdict::Damaged {
+    let is_guessed = repair
+        .changes
+        .listed()
+        .iter()
+        .any(|change| change.kind == ChangeKind::DescriptionGuessed);
+    repair.outcome = if after.verdict == Verdict::Damaged || is_guessed {
         Outcome::Improved
     } else {
         Outcome::Repaired
@@ -488,6 +497,10 @@ fn write(
             }
             let second = options.pass(&mut input, 1, 2);
             matroska::write(input, (plan.start, is_length_wrong), output, &second, changes)
+        }
+        #[cfg(feature = "wav")]
+        ContainerFormat::Wav if crate::containers::wav::remains::is_headless(&mut input, plan.start)? => {
+            headless::write(input, plan.start, output, options, changes)
         }
         #[cfg(feature = "wav")]
         ContainerFormat::Wav | ContainerFormat::Wave64 => {

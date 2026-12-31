@@ -261,7 +261,13 @@ impl<'a> Input<'a> {
         feature = "tags",
         all(
             feature = "repair",
-            any(feature = "ape", feature = "avi", feature = "musepack", feature = "tta")
+            any(
+                feature = "ape",
+                feature = "mp4",
+                feature = "musepack",
+                feature = "tta",
+                feature = "wav"
+            )
         )
     ))]
     pub(crate) fn take(&mut self, offset: u64, len: usize, what: &'static str) -> Result<Vec<u8>> {

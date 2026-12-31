@@ -2,7 +2,7 @@
 //! it, so a hang, a crash or an out of memory kill of a library costs one row of the table and nothing more.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError},
@@ -10,7 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use audia::repair::{Outcome as AudioOutcome, RepairOptions as AudioOptions, repair_file};
+use audia::{
+    containers::ContainerFormat,
+    repair::{Outcome as AudioOutcome, RepairOptions as AudioOptions, repair_file},
+};
 use imagia::{Decode, FillMode, Verdict as ImageVerdict};
 use serde::{Deserialize, Serialize};
 use vidia::{
@@ -207,7 +210,12 @@ fn repair_video(input: &Path, target: &Path) -> Result<Attempt, String> {
 }
 
 fn repair_audio(input: &Path, target: &Path) -> Result<Attempt, String> {
-    let repair = repair_file(input, target, &AudioOptions::default()).map_err(|error| error.to_string())?;
+    let extension = input.extension().and_then(OsStr::to_str);
+    let options = AudioOptions {
+        expected_format: extension.and_then(ContainerFormat::of_extension),
+        ..AudioOptions::default()
+    };
+    let repair = repair_file(input, target, &options).map_err(|error| error.to_string())?;
     for change in repair.changes.listed() {
         step(&format!("change: {change}"));
     }

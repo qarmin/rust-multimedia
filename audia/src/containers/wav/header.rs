@@ -128,6 +128,27 @@ pub(in crate::containers) fn parse_little_endian(data: &[u8], offset: u64, limit
     parse(data, offset, Endian::Little, limits)
 }
 
+/// The fields that every description has, for PCM of this kind.
+#[cfg(feature = "repair")]
+pub(super) fn plain(layout: PcmLayout, channels: u16, sample_rate: u32) -> Vec<u8> {
+    let tag = match layout.encoding {
+        PcmEncoding::Signed | PcmEncoding::Unsigned => TAG_PCM,
+        PcmEncoding::Float => TAG_FLOAT,
+        PcmEncoding::ALaw => TAG_ALAW,
+        PcmEncoding::MuLaw => TAG_MULAW,
+    };
+    let bytes = u16::from(layout.bytes);
+    let block = bytes.saturating_mul(channels);
+    let mut out = Vec::new();
+    out.extend(tag.to_le_bytes());
+    out.extend(channels.to_le_bytes());
+    out.extend(sample_rate.to_le_bytes());
+    out.extend(sample_rate.saturating_mul(block.into()).to_le_bytes());
+    out.extend(block.to_le_bytes());
+    out.extend((bytes * BITS_PER_BYTE).to_le_bytes());
+    out
+}
+
 /// The format tag of a codec with this GUID, which mostly begins with it.
 fn tag_of_guid(guid: [u8; 16], endian: Endian) -> Option<u16> {
     if let Some((_, tag)) = OTHER_GUIDS.iter().find(|(other, _)| *other == guid) {

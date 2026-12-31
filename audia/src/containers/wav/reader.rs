@@ -14,8 +14,8 @@ use crate::{
     problem::{Problem, Problems},
 };
 
-const FORMAT: ChunkId = *b"fmt ";
-const DATA: ChunkId = *b"data";
+pub(super) const FORMAT: ChunkId = *b"fmt ";
+pub(super) const DATA: ChunkId = *b"data";
 const FACT: ChunkId = *b"fact";
 /// Sizes of 64 bits for a file whose other sizes are 0xFFFFFFFF.
 const LONG_SIZES: ChunkId = *b"ds64";
@@ -105,7 +105,7 @@ pub(in crate::containers) fn read(input: &mut Input<'_>, start: u64, problems: &
             (DATA, None) => {
                 return Err(Error::damaged("the sound comes without a format chunk", current.start));
             }
-            (FORMAT, None) => format = Some(read_format(input, &form, current)?),
+            (FORMAT, None) => format = Some(read_format(input, form.chunks, current)?),
             (LONG_SIZES, found) if form.chunks == Chunks::Riff(Endian::Little) => {
                 format = found;
                 let bytes = input.exactly(current.start, LONG_SIZES_BYTES, "the chunk of long sizes")?;
@@ -157,11 +157,11 @@ fn long_size_fields(file_body: u64, long_sizes: u64) -> [SizeField; 3] {
     ]
 }
 
-fn read_format(input: &mut Input<'_>, form: &Form, chunk: Chunk) -> Result<BlockFormat> {
+pub(super) fn read_format(input: &mut Input<'_>, chunks: Chunks, chunk: Chunk) -> Result<BlockFormat> {
     let len = usize::try_from(chunk.size).unwrap_or(usize::MAX).min(MAX_FORMAT_BYTES);
     let limits = input.control().limits;
     let bytes = input.exactly(chunk.start, len, "the format chunk")?;
-    header::parse(bytes, chunk.start, form.chunks.endian(), &limits)
+    header::parse(bytes, chunk.start, chunks.endian(), &limits)
 }
 
 fn describe(

@@ -7,6 +7,8 @@ pub(crate) mod gap;
 mod header;
 mod look;
 mod reader;
+#[cfg(feature = "repair")]
+pub(crate) mod remains;
 #[cfg(feature = "std")]
 mod writer;
 

@@ -29,6 +29,7 @@ mod fingerprint;
 mod flac_damage;
 mod flv_damage;
 mod hash;
+mod headless_wav;
 mod hostile;
 mod lost_start;
 mod matroska_damage;
