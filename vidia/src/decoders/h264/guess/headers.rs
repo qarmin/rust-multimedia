@@ -1,6 +1,6 @@
 //! Finding out how the headers of slices are written: with wrong lengths of their fields hardly any of the first pictures makes sense.
 
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 use super::{
     settings::{Format, HeaderFields, MAX_REFERENCE_FRAMES, Order, QP_BASE, Settings, Weights, YUV_420},
@@ -18,8 +18,7 @@ use crate::decoders::{
             picture_set::{BidirectionalWeights, PictureSet},
             sequence::{ExpectedOrder, OrderCount, Sequence},
         },
-        references::{Finished, Numbers, References},
-        slice_header::{ListChange, Parity, SliceHeader, SliceKind},
+        slice_header::{Parity, SliceHeader, SliceKind},
     },
 };
 
@@ -57,7 +56,7 @@ impl Head {
         })
     }
 
-    fn parse(&self, set: &Arc<PictureSet>) -> Option<(SliceHeader, usize)> {
+    pub(super) fn parse(&self, set: &Arc<PictureSet>) -> Option<(SliceHeader, usize)> {
         let mut fields = Fields::new(&self.payload);
         let header = SliceHeader::parse(&mut fields, self.unit_header, |id| {
             debug_assert_eq!(id, self.set, "the set was read before");
@@ -129,7 +128,7 @@ impl HeaderSets {
         Some(Self { sequence, picture })
     }
 
-    fn of(&self, choice: &HeaderFields) -> Arc<PictureSet> {
+    pub(super) fn of(&self, choice: &HeaderFields) -> Arc<PictureSet> {
         let sequence = Sequence {
             frame_num_bits: choice.frame_num_bits,
             frames_only: choice.frames_only,
@@ -359,78 +358,6 @@ pub(super) fn fitting(sets: &HeaderSets, heads: &[Head], threads: usize, cancel:
     let mut rated = kept(&choices, threads, cancel, |choice| rate(sets, choice, heads))?;
     rated.sort_by_key(|&(_, cost)| cost);
     Ok(rated.into_iter().map(|(choice, _)| choice).collect())
-}
-
-/// Frames in the lists of a picture. One may be in a list more than once, with other weights.
-fn different_frames(header: &SliceHeader, settings: &Settings) -> [u32; 2] {
-    if header.field.is_some() {
-        return [0; 2];
-    }
-    let cycle = 1_i64 << settings.header.frame_num_bits;
-    let of_list = |count: u32, changes: &[ListChange]| {
-        let mut number = i64::from(header.frame_num);
-        let mut named = HashSet::new();
-        let repeated = changes.iter().filter(|change| match change {
-            ListChange::Short(difference) => {
-                number = (number + i64::from(*difference)).rem_euclid(cycle);
-                !named.insert((true, number))
-            }
-            ListChange::Long(index) => !named.insert((false, i64::from(*index))),
-        });
-        count.saturating_sub(repeated.count() as u32)
-    };
-    let [forward, backward] = &header.changes;
-    [
-        of_list(header.references[0], forward),
-        of_list(header.references[1], backward),
-    ]
-}
-
-/// The fewest frames to keep with which the pictures that headers name as no longer needed are there.
-pub(super) fn least_references(settings: &Settings, sets: &HeaderSets, heads: &[Head]) -> u32 {
-    let set = sets.of(&settings.header);
-    let headers: Vec<_> = heads
-        .iter()
-        .filter_map(|head| head.parse(&set))
-        .map(|(header, _)| header)
-        .collect();
-    let contradictions = |capacity: u32| {
-        let mut references = References::default();
-        references.set_capacity(capacity);
-        let mut last: Option<&SliceHeader> = None;
-        for header in headers.iter().filter(|header| header.is_reference) {
-            let is_second_field = last.is_some_and(|last| {
-                last.frame_num == header.frame_num
-                    && last.field.is_some()
-                    && last.field.map(Parity::opposite) == header.field
-            });
-            let finished = Finished {
-                numbers: Numbers {
-                    current: header.frame_num,
-                    cycle: 1 << settings.header.frame_num_bits,
-                },
-                field: header.field,
-                orders: [0; 2],
-                is_second_field,
-                is_absent: false,
-            };
-            references.finish((), &finished, &header.markings);
-            last = (!is_second_field).then_some(header);
-        }
-        references.contradictions()
-    };
-    // pictures predicted from two sides need one on each
-    let sides = if heads.iter().any(|head| head.kind() == Some(SliceKind::B)) {
-        2
-    } else {
-        1
-    };
-    let of_headers = headers.iter().flat_map(|header| different_frames(header, settings));
-    let named = (settings.header.references.into_iter().chain(of_headers).max())
-        .unwrap_or(1)
-        .clamp(sides, MAX_REFERENCE_FRAMES);
-    let least = (1..=MAX_REFERENCE_FRAMES).min_by_key(|&capacity| contradictions(capacity));
-    least.map_or(named, |least| least.max(named))
 }
 
 /// Adds how many pictures are decoded before others that are shown earlier.

@@ -9,6 +9,7 @@
 mod headers;
 mod padding;
 mod probe;
+mod references;
 mod samples;
 mod settings;
 mod sizes;
@@ -25,7 +26,7 @@ use units::{Picture, find_pictures};
 use crate::decoders::{
     common::{
         error::Result,
-        guessing::{first_passing, kept, passing},
+        guessing::{kept, passing},
         limits::Cancel,
     },
     h264::slice_header::SliceKind,
@@ -40,8 +41,6 @@ const TRIED_PICTURES: usize = 48;
 /// Pictures to begin with that are tried, as one may be damaged or black.
 const KEY_PICTURES: usize = 3;
 const MIN_PICTURES: usize = 2;
-/// One in this many of the pictures has to be readable for settings to be believed.
-const MIN_SHARE: usize = 4;
 /// Ways to read the headers that go on to the search for the size.
 const MAX_CHOICES: usize = 256;
 const MAX_READINGS: usize = 32;
@@ -272,51 +271,6 @@ impl<'a> Search<'a> {
         };
         let candidates = candidates.iter().take(MAX_CHOICES).flat_map(of_b).collect();
         self.sieve(candidates, |kind| kind == SliceKind::B)
-    }
-
-    /// Decodes the pictures one after the other, which tells how many of them have to be kept.
-    fn with_references(&self, candidates: &[Settings]) -> Result<Option<Found>> {
-        const TRIED: usize = 3;
-        let all: Vec<_> = self.pictures.iter().collect();
-        let mut attempts = Vec::new();
-        for allows_gaps in [false, true] {
-            for settings in candidates.iter().take(TRIED) {
-                let least = headers::least_references(settings, &self.sets, self.stream_heads);
-                attempts.extend((least..=MAX_REFERENCE_FRAMES).map(|reference_frames| Settings {
-                    reference_frames,
-                    allows_gaps,
-                    ..*settings
-                }));
-            }
-        }
-        let passes = |settings: &Settings| decode(settings, &all, true).is_good();
-        if let Some(found) = first_passing(&attempts, self.threads, self.cancel, passes)? {
-            return Ok(Some(Found {
-                settings: found,
-                fits_all: true,
-            }));
-        }
-        // where a picture is missing none passes, and more frames do no harm
-        let few: Vec<_> = attempts
-            .into_iter()
-            .filter(|settings| settings.reference_frames.is_power_of_two())
-            .collect();
-        let counted = kept(&few, self.threads, self.cancel, |settings| {
-            Some(decode(settings, &all, true).pictures)
-        })?;
-        // of those that are equally good the first
-        let best = counted.into_iter().rev().max_by_key(|&(_, count)| count);
-        let is_believable = |settings: &Settings| {
-            let readable = all
-                .iter()
-                .filter(|picture| decode(settings, &[picture], false).is_good());
-            readable.count() * MIN_SHARE >= all.len()
-        };
-        let best = best.map(|(settings, _)| settings).filter(is_believable);
-        Ok(best.map(|settings| Found {
-            settings,
-            fits_all: false,
-        }))
     }
 
     /// Pictures of 10 bits can mostly be read as ones of 8, except where their quantisers are lower than those may be.
