@@ -206,6 +206,66 @@ pub(super) fn place(
     is_mended
 }
 
+/// Puts the only chain there is at the end of the picture.
+pub(super) fn place_at_end(layout: &Layout, mcus: &Mcus, chain: Chain, coefficients: &mut Coefficients) {
+    let edges = Edges::new(layout, mcus, coefficients);
+    let total = layout.mcus_x * layout.mcus_y;
+    let mut canvas = Canvas {
+        layout,
+        edges: &edges,
+        slots: vec![None; total],
+        offsets: Vec::new(),
+    };
+    canvas.put(
+        chain,
+        total - chain.count,
+        black_offsets(&edges, chain, coefficients.comps.len()),
+    );
+    write(&canvas, mcus, coefficients);
+}
+
+/// Nothing above the chain tells its brightness, but nearly every picture has something black: the darkest samples become that, and their colour gray.
+fn black_offsets(edges: &Edges, chain: Chain, components: usize) -> Offsets {
+    /// One MCU in so many counts as dark, and one in so many may be beyond the range.
+    const DARK: usize = 50;
+    const OUTLIERS: usize = 200;
+    const BLACK: i32 = -126;
+    const WHITE: i32 = 127;
+    let of_component = |mcu: usize, component: usize| {
+        let groups = edges.top(mcu).as_chunks::<SIDE>().0.iter().zip(&edges.components);
+        groups
+            .filter(move |&(_, &of)| of == component)
+            .flat_map(|(samples, _)| samples.iter().map(|&sample| i32::from(sample)))
+    };
+    let mean = |mcu: usize, component: usize| {
+        let (sum, count) = of_component(mcu, component).fold((0, 0), |(sum, count), sample| (sum + sample, count + 1));
+        sum / count.max(1)
+    };
+    let mut mcus: Vec<usize> = (chain.first..chain.first + chain.count).collect();
+    let mut offsets = Offsets::default();
+    mcus.sort_by_cached_key(|&mcu| mean(mcu, 0));
+    let lowest = |mcu: usize| of_component(mcu, 0).min().unwrap_or(0);
+    let highest = |mcu: usize| of_component(mcu, 0).max().unwrap_or(0);
+    let outliers = mcus.len() / OUTLIERS;
+    let mut lows: Vec<i32> = mcus.iter().map(|&mcu| lowest(mcu)).collect();
+    let mut highs: Vec<i32> = mcus.iter().map(|&mcu| highest(mcu)).collect();
+    let (low, high) = (
+        *lows.select_nth_unstable(outliers).1,
+        *highs.select_nth_unstable(mcus.len() - 1 - outliers).1,
+    );
+    offsets[0] = if high - low > WHITE - BLACK {
+        -i32::midpoint(low, high)
+    } else {
+        BLACK - low
+    };
+    let dark = &mcus[..mcus.len().div_ceil(DARK)];
+    for (component, offset) in offsets.iter_mut().enumerate().take(components).skip(1) {
+        let mut colours: Vec<i32> = dark.iter().map(|&mcu| mean(mcu, component)).collect();
+        *offset = -median(&mut colours);
+    }
+    offsets
+}
+
 impl Canvas<'_> {
     fn total(&self) -> usize {
         self.slots.len()

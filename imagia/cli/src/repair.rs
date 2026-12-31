@@ -1,7 +1,10 @@
-use std::{ffi::OsStr, path::PathBuf};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 use clap::{Args, ValueEnum};
-use imagia::{Decode, Description, Error, FillMode, Format};
+use imagia::{Decode, Description, Error, FillMode, Format, RepairOptions};
 
 use crate::error::{CliError, Result};
 
@@ -34,13 +37,30 @@ pub struct RepairArgs {
     /// Format of the input when its start is destroyed (extension such as png, tga, qoi); without it the extension of the input is taken when nothing in the file tells the format
     #[arg(long)]
     format: Option<String>,
+    /// Healthy picture of the same camera and settings, for a JPEG file whose start is lost; may be given several times
+    #[arg(long)]
+    reference: Vec<PathBuf>,
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|source| CliError::Read {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 pub fn run(args: &RepairArgs) -> Result<()> {
-    let bytes = std::fs::read(&args.input).map_err(|source| CliError::Read {
-        path: args.input.clone(),
-        source,
-    })?;
+    let bytes = read(&args.input)?;
+    let references = args
+        .reference
+        .iter()
+        .map(|path| read(path))
+        .collect::<Result<Vec<_>>>()?;
+    let references: Vec<&[u8]> = references.iter().map(Vec::as_slice).collect();
+    let options = RepairOptions {
+        fill: args.fill.into(),
+        references: &references,
+    };
     let mut decode = Decode::new(&bytes);
     if let Some(ext) = &args.format {
         let format = Format::from_extension(ext).ok_or_else(|| CliError::UnknownExtension { ext: ext.clone() })?;
@@ -48,10 +68,10 @@ pub fn run(args: &RepairArgs) -> Result<()> {
     }
     let extension = args.input.extension().and_then(OsStr::to_str);
     let fixed = match (
-        decode.clone().repair(args.fill.into()),
+        decode.clone().repair_with(&options),
         extension.and_then(Format::from_extension),
     ) {
-        (Err(Error::UnknownFormat), Some(expected)) => decode.format(expected).repair(args.fill.into()),
+        (Err(Error::UnknownFormat), Some(expected)) => decode.format(expected).repair_with(&options),
         (repaired, _) => repaired,
     }
     .map_err(CliError::Decode)?;
@@ -73,8 +93,14 @@ pub fn run(args: &RepairArgs) -> Result<()> {
             "lossy rewrite"
         }
     );
-    if fixed.description == Description::Guessed {
-        eprintln!("the size and the form of the picture are guessed, the file no longer has them");
+    match fixed.description {
+        Description::Stored => {}
+        Description::Guessed => {
+            eprintln!("the size and the form of the picture are guessed, the file no longer has them");
+        }
+        Description::Reference => {
+            eprintln!("size and tables come from the reference, brightness and colours are a guess");
+        }
     }
     Ok(())
 }

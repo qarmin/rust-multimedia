@@ -55,6 +55,26 @@ pub enum Description {
     Stored,
     /// Worked out from the picture, as the file no longer says it: likely, but not certain.
     Guessed,
+    /// From one of [`RepairOptions::references`], with its tables: right when that picture was taken with the same settings.
+    Reference,
+}
+
+/// How [`Decode::repair_with`] repairs.
+#[derive(Debug, Clone, Copy)]
+pub struct RepairOptions<'a> {
+    /// What replaces the rows that could not be read.
+    pub fill: FillMode,
+    /// Healthy files of the same source, as another picture of the same camera: a JPEG file that lost its size and its tables cannot be read without them.
+    pub references: &'a [&'a [u8]],
+}
+
+impl Default for RepairOptions<'_> {
+    fn default() -> Self {
+        Self {
+            fill: FillMode::Gray,
+            references: &[],
+        }
+    }
 }
 
 /// A damaged file written back as a valid one by [`Decode::repair`].
@@ -181,7 +201,58 @@ fn metadata_of(bytes: &[u8], format: Format, image: &Image) -> Option<Metadata> 
     (metadata.exif.is_some() || metadata.xmp.is_some() || metadata.icc.is_some()).then_some(metadata)
 }
 
+/// The largest picture that `bytes` and the tables of a reference give.
+#[cfg(feature = "jpeg")]
+fn repaired_with_reference(decode: &Decode<'_>, references: &[&[u8]]) -> Option<(u64, Repaired)> {
+    let (bytes, _) = decode.input();
+    let limits = decode.current_limits();
+    references
+        .iter()
+        .filter_map(|reference| {
+            let file = crate::codecs::jpeg::transform::repair_with_reference(bytes, reference, &limits)?;
+            let image = decode.with_input(&file).format(Format::Jpeg).strict(true).run().ok()?;
+            let repaired = Repaired {
+                bytes: file,
+                verdict: Verdict::Partial,
+                extent: None,
+                encoder: None,
+                lossless: true,
+                frames: None,
+                description: Description::Reference,
+            };
+            Some((u64::from(image.width()) * u64::from(image.height()), repaired))
+        })
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
+}
+
+#[cfg(not(feature = "jpeg"))]
+fn repaired_with_reference(_: &Decode<'_>, _: &[&[u8]]) -> Option<(u64, Repaired)> {
+    None
+}
+
 impl Decode<'_> {
+    /// [`Decode::repair`] with [`RepairOptions::references`] for what a file no longer says about itself. A reference is only used when the file alone gives nothing or a much smaller picture (a lost JPEG often still has its preview); what is missing of it is gray, whatever [`RepairOptions::fill`] says.
+    pub fn repair_with(self, options: &RepairOptions<'_>) -> Result<Repaired> {
+        /// More than any preview has of its picture.
+        const PREVIEW_SHARE: u64 = 4;
+        let (bytes, forced) = self.input();
+        let own = self.clone().repair(options.fill);
+        let is_whole = own.as_ref().is_ok_and(|own| own.verdict != Verdict::Partial);
+        let may_be_jpeg = matches!(forced.or_else(|| Format::detect(bytes)), None | Some(Format::Jpeg));
+        if options.references.is_empty() || is_whole || !may_be_jpeg {
+            return own;
+        }
+        let own_area = own
+            .as_ref()
+            .ok()
+            .and_then(|own| crate::info(&own.bytes).ok())
+            .map_or(0, |info| u64::from(info.width) * u64::from(info.height));
+        match repaired_with_reference(&self, options.references) {
+            Some((area, repaired)) if area > own_area.saturating_mul(PREVIEW_SHARE) => Ok(repaired),
+            _ => own,
+        }
+    }
+
     /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. Bytes without any header are taken for the rows of an uncompressed bitmap only when [`Decode::format`] says [`Format::Bmp`], see [`Repaired::description`]. A file with no recoverable picture gives the error of the partial decode.
     pub fn repair(self, fill: FillMode) -> Result<Repaired> {
         let (bytes, forced) = self.input();

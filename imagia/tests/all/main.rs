@@ -122,6 +122,7 @@ mod jpeg_hierarchical;
 mod jpeg_lossless_extended;
 #[cfg(feature = "jpeg-ls")]
 mod jpeg_lossless_partial;
+mod jpeg_reference;
 mod jpeg_restart;
 mod jpeg_resume;
 #[cfg(feature = "jpeg")]

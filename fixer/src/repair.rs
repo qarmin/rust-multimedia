@@ -256,6 +256,7 @@ fn repair_image(input: &Path, target: &Path) -> Result<Attempt, String> {
     let how = match (fixed.lossless, fixed.description) {
         (true, Description::Stored) => "lossless rewrite",
         (true, Description::Guessed) => "lossless rewrite, size and form of the picture are guessed",
+        (true, Description::Reference) => "lossless rewrite with the tables of a reference",
         (false, _) => "lossy rewrite",
     };
     let status = if fixed.verdict == ImageVerdict::Tolerated {

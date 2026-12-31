@@ -1,5 +1,6 @@
 //! What follows a damaged stretch in a sequential scan without restart markers. The codes fall into step again after it, but nothing tells which block that is nor its brightness, as every DC value is a difference to the one before. The readable chains are found here and put in their place by [`place`].
 
+pub(in crate::codecs::jpeg) mod borrowed;
 mod edges;
 mod place;
 mod seams;
@@ -218,14 +219,19 @@ struct Chains<'a> {
 }
 
 impl<'a> Chains<'a> {
-    fn read_all(scan: &'a Scan, layout: &'a Layout) -> (Mcus, Vec<Chain>) {
-        let mut chains = Self {
+    fn new(scan: &'a Scan, layout: &'a Layout) -> Self {
+        Self {
             scan,
             layout,
             mcus: Mcus::default(),
             probed: 0,
-        };
-        let found = chains.all();
+        }
+    }
+
+    /// Chains of at most `longest` MCUs.
+    fn read_all(scan: &'a Scan, layout: &'a Layout, longest: usize) -> (Mcus, Vec<Chain>) {
+        let mut chains = Self::new(scan, layout);
+        let found = chains.all(longest);
         (chains.mcus, found)
     }
 
@@ -278,7 +284,7 @@ impl<'a> Chains<'a> {
         true
     }
 
-    fn all(&mut self) -> Vec<Chain> {
+    fn all(&mut self, longest: usize) -> Vec<Chain> {
         let mut chains = Vec::new();
         let mut at = 0;
         let mut stretches = self.scan.unreadable.iter().copied().peekable();
@@ -288,7 +294,7 @@ impl<'a> Chains<'a> {
             let (end, behind) = stretches
                 .peek()
                 .map_or((self.limit(), self.limit()), |&(from, to)| (from * 8, to * 8));
-            let (chain, stop) = self.read(at, end, most);
+            let (chain, stop) = self.read(at, end, longest);
             if chain.count > 0 {
                 chains.push(chain);
             }
@@ -347,12 +353,19 @@ fn is_flat(layout: &Layout, byte: u8) -> bool {
     })
 }
 
-/// The coefficients of a damaged sequential file with what follows the damage in its place; `None` when nothing follows it or the file is of another kind.
-pub(in crate::codecs::jpeg) fn resumed(data: &[u8], limits: &Limits) -> Option<Coefficients> {
-    let mut coefficients = super::read_coefficients_with(data, limits, super::Damage::Keep).ok()?;
+/// A file whose picture is a single sequential scan.
+struct Opened {
+    /// As they are read up to the first damage.
+    coefficients: Coefficients,
+    layout: Layout,
+    start: usize,
+    restart_interval: usize,
+}
+
+fn opened(data: &[u8], limits: &Limits) -> Option<Opened> {
+    let coefficients = super::read_coefficients_with(data, limits, super::Damage::Keep).ok()?;
     let (frame, parser, first) = read_header(data, true, None).ok()?;
-    let is_plain = frame.process == Process::Sequential && first.restart_interval == 0;
-    if !is_plain || first.comps.len() != frame.comps.len() {
+    if frame.process != Process::Sequential || first.comps.len() != frame.comps.len() {
         return None;
     }
     let stream = &parser.stream;
@@ -388,19 +401,45 @@ pub(in crate::codecs::jpeg) fn resumed(data: &[u8], limits: &Limits) -> Option<C
     if layout.quant.iter().flatten().any(|&step| step > MAX_QUANT) {
         return None;
     }
-    let mut scan = unstuffed(data, first.start);
-    let (flat, others): (Vec<_>, Vec<_>) = runs_of_one_byte(&scan.bytes)
+    Some(Opened {
+        coefficients,
+        layout,
+        start: first.start,
+        restart_interval: first.restart_interval,
+    })
+}
+
+/// The data from `start` on without the long runs of one byte that no picture gives, and the runs that an empty part of it may give.
+fn scan_of(data: &[u8], start: usize, layout: &Layout) -> (Scan, Vec<(usize, usize)>) {
+    let mut scan = unstuffed(data, start);
+    let (flat, others) = runs_of_one_byte(&scan.bytes)
         .into_iter()
-        .partition(|&(from, _)| is_flat(&layout, scan.bytes[from]));
+        .partition(|&(from, _)| is_flat(layout, scan.bytes[from]));
     scan.exclude(others);
-    let (mut mcus, mut chains) = Chains::read_all(&scan, &layout);
+    (scan, flat)
+}
+
+/// The coefficients of a damaged sequential file with what follows the damage in its place; `None` when nothing follows it or the file is of another kind.
+pub(in crate::codecs::jpeg) fn resumed(data: &[u8], limits: &Limits) -> Option<Coefficients> {
+    let Opened {
+        mut coefficients,
+        layout,
+        start,
+        restart_interval,
+    } = opened(data, limits)?;
+    if restart_interval != 0 {
+        return None;
+    }
+    let (mut scan, flat) = scan_of(data, start, &layout);
+    let total = layout.mcus_x * layout.mcus_y;
+    let (mut mcus, mut chains) = Chains::read_all(&scan, &layout, total);
     let count: usize = chains.iter().map(|chain| chain.count).sum();
-    if count > layout.mcus_x * layout.mcus_y
+    if count > total
         && let Some(run) = longest_by_far(&flat)
     {
         // more than the picture has: the run is no empty part of it
         scan.exclude(vec![run]);
-        (mcus, chains) = Chains::read_all(&scan, &layout);
+        (mcus, chains) = Chains::read_all(&scan, &layout, total);
     }
     place::place(&layout, &mcus, &chains, scan.has_end, &mut coefficients).then_some(coefficients)
 }
