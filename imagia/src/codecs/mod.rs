@@ -20,7 +20,7 @@ mod bcn_enc_bc6h;
 #[cfg(feature = "dds")]
 mod bcn_enc_subsets;
 #[cfg(feature = "bmp")]
-mod bmp;
+pub(crate) mod bmp;
 #[cfg(any(
     feature = "jxl",
     feature = "svg",
@@ -105,6 +105,8 @@ pub mod raw_own;
 mod realign;
 #[cfg(feature = "rle")]
 pub(crate) mod rle;
+#[cfg(feature = "bmp")]
+mod row_len;
 pub(crate) mod strict;
 #[cfg(feature = "htj2k")]
 mod target_size;

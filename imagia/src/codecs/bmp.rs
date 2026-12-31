@@ -5,6 +5,7 @@
 use super::DecodeOptions;
 use crate::{ColorType, Decode, Error, Format, Image, Result, prelude::*};
 
+pub(crate) mod headless;
 mod rle;
 
 const CODEC: &str = "bmp";

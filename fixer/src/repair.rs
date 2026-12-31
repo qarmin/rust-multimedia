@@ -14,7 +14,7 @@ use audia::{
     containers::ContainerFormat,
     repair::{Outcome as AudioOutcome, RepairOptions as AudioOptions, repair_file},
 };
-use imagia::{Decode, FillMode, Verdict as ImageVerdict};
+use imagia::{Decode, Description, Error as ImageError, FillMode, Format, Verdict as ImageVerdict};
 use serde::{Deserialize, Serialize};
 use vidia::{
     Control, Existing, MappedFile,
@@ -230,7 +230,16 @@ fn repair_audio(input: &Path, target: &Path) -> Result<Attempt, String> {
 
 fn repair_image(input: &Path, target: &Path) -> Result<Attempt, String> {
     let bytes = fs::read(input).map_err(|error| error.to_string())?;
-    let fixed = match Decode::new(&bytes).repair(FillMode::Gray) {
+    let extension = input.extension().and_then(OsStr::to_str);
+    let decode = Decode::new(&bytes);
+    let fixed = match (
+        decode.clone().repair(FillMode::Gray),
+        extension.and_then(Format::from_extension),
+    ) {
+        (Err(ImageError::UnknownFormat), Some(expected)) => decode.format(expected).repair(FillMode::Gray),
+        (repaired, _) => repaired,
+    };
+    let fixed = match fixed {
         Ok(fixed) => fixed,
         Err(error) => return Ok(none(Status::Unrecoverable, error.to_string())),
     };
@@ -244,10 +253,10 @@ fn repair_image(input: &Path, target: &Path) -> Result<Attempt, String> {
             frames.whole, frames.damaged, frames.lost
         ));
     }
-    let how = if fixed.lossless {
-        "lossless rewrite"
-    } else {
-        "lossy rewrite"
+    let how = match (fixed.lossless, fixed.description) {
+        (true, Description::Stored) => "lossless rewrite",
+        (true, Description::Guessed) => "lossless rewrite, size and form of the picture are guessed",
+        (false, _) => "lossy rewrite",
     };
     let status = if fixed.verdict == ImageVerdict::Tolerated {
         Status::Repaired
