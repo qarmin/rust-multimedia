@@ -58,7 +58,7 @@ impl<F: Format> PictureFilter<F> {
             return;
         }
         while self.filtered < layout.rows && self.decoded[self.filtered] == layout.columns {
-            if work.has_samples {
+            if work.has_samples && work.smooths_edges {
                 deblock::filter_row(work, sequence, set, self.filtered);
             }
             self.filtered += 1;

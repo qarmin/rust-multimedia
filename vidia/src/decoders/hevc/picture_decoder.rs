@@ -102,6 +102,10 @@ pub struct PictureJob<F: Format> {
     pub substitute: Option<Arc<Reference<F>>>,
     /// See [`Work::has_samples`].
     pub has_samples: bool,
+    /// See [`Work::smooths_edges`].
+    pub smooths_edges: bool,
+    /// See [`crate::decoders::hevc::output::Stage::most_rows`].
+    pub most_rows: usize,
     /// Found before the blocks were looked at.
     pub fault: Option<(Fault, u64)>,
 }
@@ -126,6 +130,7 @@ impl<F: Format> PictureJob<F> {
         let (sequence, set, layout) = (&*self.sequence, &*self.set, &*self.layout);
         work.reset();
         work.has_samples = self.has_samples;
+        work.smooths_edges = self.smooths_edges;
         // what a picture takes from itself has to be decoded already, which only the vectors tell
         let mut headers = self.segments.iter().map(|segment| &segment.slice.header);
         let refers_to_itself = sequence.screen.refers_to_itself || headers.any(|header| header.refers_to_itself);
@@ -150,6 +155,7 @@ impl<F: Format> PictureJob<F> {
                 layout,
                 header: &slice.header,
                 address: slice.address,
+                most_rows: self.most_rows,
                 order: self.order,
                 lists: slice.lists.each_ref().map(Vec::as_slice),
             };

@@ -4,11 +4,11 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use vidia::{
-    Cancel, Error, Limits, Threads, VideoReader,
+    Cancel, Error, Limits, VideoReader,
     check::{CheckOptions, Verdict, check},
     containers,
     media::Frame,
-    repair::{Method, Outcome, Reference, RepairOptions, Repaired, repair},
+    repair::{Method, Outcome, RepairOptions, Repaired, repair},
 };
 
 /// One sample for each container and codec, with its number of pictures.
@@ -351,67 +351,6 @@ fn cancelled_repair_stops() {
 }
 
 #[test]
-fn a_lost_index_is_rebuilt() {
-    // parameter sets in the stream, guessed from the settings of the encoder, and taken from another file
-    let samples = [
-        ("h264/avc3_in_band.mp4", None),
-        ("h264/main_cabac_b.mp4", None),
-        ("h264/interlaced_cavlc.mp4", None),
-        ("h264/high10.mp4", None),
-        ("h264/scaling_matrix.mp4", None),
-        ("mp4/audio_moov_last.mp4", None),
-        ("hevc/open_gop.mp4", Some("hevc/open_gop.mp4")),
-        ("hevc/main10.mp4", Some("hevc/main10.mp4")),
-    ];
-    for (name, reference) in samples {
-        let original = read(name);
-        let data = &original[..original.len() * 3 / 4];
-        let options = RepairOptions {
-            reference: reference.map(|name| Reference::new(&read(name), Limits::default()).unwrap()),
-            threads: Threads::new(4),
-            ..RepairOptions::default()
-        };
-        let Outcome::Repaired(result) = repair(data, &options).unwrap() else {
-            panic!("{name} is not repaired");
-        };
-        assert_eq!(result.method, Method::IndexRebuilt, "{name}");
-        assert_eq!(result.sound_lost, None, "{name}");
-        assert!(reference.is_none() || !result.has_guessed_settings, "{name}");
-        assert!(
-            result.verified && result.frames_kept >= 7,
-            "{name}: {}",
-            result.frames_kept
-        );
-        assert_faithful(name, &original, &result);
-    }
-}
-
-#[test]
-fn settings_of_hevc_are_found_by_decoding() {
-    for name in [
-        "hevc/main.mp4",
-        "hevc/main10.mp4",
-        "hevc/open_gop.mp4",
-        "hevc/slices.mp4",
-    ] {
-        let original = read(name);
-        let options = RepairOptions {
-            threads: Threads::new(4),
-            ..RepairOptions::default()
-        };
-        let Outcome::Repaired(result) = repair(&original[..original.len() * 3 / 4], &options).unwrap() else {
-            panic!("{name} is not repaired");
-        };
-        assert!(
-            result.has_guessed_settings && result.verified && result.frames_kept >= 7,
-            "{name}: {}",
-            result.frames_kept
-        );
-        assert_faithful(name, &original, &result);
-    }
-}
-
-#[test]
 fn broken_settings_do_not_come_back() {
     const NAME: &str = "avi/audio_pcm.avi";
     const SETTINGS: [u8; 4] = [0, 0, 1, 0x67];
@@ -508,6 +447,30 @@ fn a_shifted_index_is_corrected() {
         assert!(result.other_packets > 40);
         assert_faithful("shifted", &original, &result);
     }
+}
+
+#[test]
+fn bytes_added_to_matroska_do_not_cut_its_end_off() {
+    const NAME: &str = "mkv/clusters.mkv";
+    let original = read(NAME);
+    let whole = frames(&original).len() as u64;
+    let middle = original.len() / 4;
+    // more than the last two clusters have, which lie behind the end that the segment states now
+    let added = noise(10_000, 5);
+    let data = [&original[..middle], &added, &original[middle..]].concat();
+    let result = fixed(&data);
+    assert_faithful(NAME, &original, &result);
+    let last = |data: &[u8]| frames(data).last().unwrap().planes.clone();
+    assert_eq!(last(&result.output.to_bytes()), last(&original));
+    assert!(
+        result.frames_kept < whole && result.frames_kept > whole / 2,
+        "{}",
+        result.frames_kept
+    );
+
+    // another file behind this one is no part of it
+    let two = [original.as_slice(), &original].concat();
+    assert_eq!(frames(&two).len() as u64, whole);
 }
 
 #[test]

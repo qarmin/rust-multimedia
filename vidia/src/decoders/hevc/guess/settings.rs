@@ -6,6 +6,8 @@ use crate::decoders::common::bit_writer::{BitWriter, escape};
 const USUAL_QP: i32 = 26;
 /// Added to the quantiser of chroma in 4:4:4 by x265, the encoder of nearly all such files.
 const CHROMA_OFFSET_OF_444: i32 = 6;
+/// Among the formats of chroma.
+pub(super) const MONOCHROME: u32 = 0;
 const ANNOUNCED_PICTURES: u32 = 16;
 const EXTENDED_FORMATS: u32 = 4;
 
@@ -83,6 +85,41 @@ impl Prediction {
     };
 }
 
+/// What changes samples but not the way slices are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent flags of the format")]
+pub(super) struct Samples {
+    /// Coefficients are scaled by the matrices of the standard.
+    pub(super) has_matrices: bool,
+    pub(super) smooths_strongly: bool,
+    pub(super) constrains_intra: bool,
+    pub(super) chroma_offsets: [i32; 2],
+    pub(super) log2_parallel_merge: u32,
+    pub(super) leaves_edges: bool,
+    /// Of beta and tc, as they are written.
+    pub(super) filter_offsets: [i32; 2],
+}
+
+impl Samples {
+    pub(super) const USUAL: Self = Self {
+        has_matrices: false,
+        smooths_strongly: true,
+        constrains_intra: false,
+        chroma_offsets: [0; 2],
+        log2_parallel_merge: 2,
+        leaves_edges: false,
+        filter_offsets: [0; 2],
+    };
+
+    pub(super) const fn of_format(chroma_format: u32) -> Self {
+        let offset = if chroma_format == 3 { CHROMA_OFFSET_OF_444 } else { 0 };
+        Self {
+            chroma_offsets: [offset; 2],
+            ..Self::USUAL
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Settings {
     /// Shown size.
@@ -96,6 +133,7 @@ pub(super) struct Settings {
     pub(super) blocks: Blocks,
     pub(super) header: HeaderFields,
     pub(super) prediction: Prediction,
+    pub(super) samples: Samples,
     /// Pictures that are decoded before one that is shown earlier.
     pub(super) reordered: u32,
     pub(super) temporal_layers: u32,
@@ -191,9 +229,12 @@ impl Settings {
             .ue(blocks.largest_transform - SMALLEST_TRANSFORM)
             .ue(self.prediction.depth_inter)
             .ue(blocks.depth_intra);
-        // no matrices, and no samples without coding
-        bits.u(1, 0)
-            .u(1, u32::from(self.prediction.has_asymmetric))
+        bits.u(1, u32::from(self.samples.has_matrices));
+        if self.samples.has_matrices {
+            bits.u(1, 0);
+        }
+        // no samples without coding
+        bits.u(1, u32::from(self.prediction.has_asymmetric))
             .u(1, u32::from(self.header.has_offsets))
             .u(1, 0);
         match self.prediction.references {
@@ -205,13 +246,13 @@ impl Settings {
             bits.ue(0);
         }
         bits.u(1, u32::from(self.prediction.has_temporal_motion));
-        // strong smoothing, which all known encoders use; no additional information and no extension
-        bits.u(1, 1).u(1, 0).u(1, 0);
+        // no additional information and no extension
+        bits.u(1, u32::from(self.samples.smooths_strongly)).u(1, 0).u(1, 0);
         unit(0x42, &mut bits)
     }
 
     fn picture_set(&self) -> Vec<u8> {
-        let (blocks, header, prediction) = (&self.blocks, &self.header, &self.prediction);
+        let (blocks, header, prediction, samples) = (&self.blocks, &self.header, &self.prediction, &self.samples);
         let mut bits = BitWriter::default();
         // no dependent segments, all pictures shown, no additional bits
         bits.ue(0).ue(0).u(1, 0).u(1, 0).u(3, 0);
@@ -220,34 +261,34 @@ impl Settings {
             .ue(prediction.active[0] - 1)
             .ue(prediction.active[1] - 1)
             .se(USUAL_QP - 26)
-            .u(1, 0)
+            .u(1, u32::from(samples.constrains_intra))
             .u(1, u32::from(blocks.skips_transforms))
             .u(1, u32::from(blocks.qp_depth.is_some()));
         if let Some(depth) = blocks.qp_depth {
             bits.ue(depth);
         }
-        let offset = if self.chroma_format == 3 {
-            CHROMA_OFFSET_OF_444
-        } else {
-            0
-        };
-        bits.se(offset)
-            .se(offset)
+        bits.se(samples.chroma_offsets[0])
+            .se(samples.chroma_offsets[1])
             .u(1, u32::from(header.has_chroma_offsets))
             .u(1, u32::from(prediction.weights[0]))
             .u(1, u32::from(prediction.weights[1]));
         // blocks without loss, tiles
         bits.u(1, 0).u(1, 0);
         bits.u(1, u32::from(header.has_wavefronts))
-            .u(1, u32::from(header.filters_across))
-            .u(1, u32::from(header.overrides_deblocking));
-        if header.overrides_deblocking {
-            bits.u(1, 1).u(1, 0).se(0).se(0);
+            .u(1, u32::from(header.filters_across));
+        let is_unusual = samples.leaves_edges || samples.filter_offsets != [0; 2];
+        bits.u(1, u32::from(header.overrides_deblocking || is_unusual));
+        if header.overrides_deblocking || is_unusual {
+            bits.u(1, u32::from(header.overrides_deblocking))
+                .u(1, u32::from(samples.leaves_edges));
+            if !samples.leaves_edges {
+                bits.se(samples.filter_offsets[0]).se(samples.filter_offsets[1]);
+            }
         }
-        // matrices, lists, merging in parallel, extensions
+        // no own matrices and no extensions
         bits.u(1, 0)
             .u(1, u32::from(prediction.modifies_lists))
-            .ue(0)
+            .ue(samples.log2_parallel_merge - 2)
             .u(1, 0)
             .u(1, 0);
         unit(0x44, &mut bits)
@@ -298,6 +339,15 @@ mod tests {
                 active: [3, 2],
                 ..Prediction::USUAL
             },
+            samples: Samples {
+                has_matrices: true,
+                smooths_strongly: false,
+                constrains_intra: true,
+                chroma_offsets: [2, -3],
+                log2_parallel_merge: 4,
+                leaves_edges: false,
+                filter_offsets: [-2, 5],
+            },
             reordered: 2,
             temporal_layers: 3,
         };
@@ -311,10 +361,14 @@ mod tests {
         assert_eq!(sequence.reference_sets.len(), 1);
         assert_eq!(sequence.reference_sets[0].before[0].distance, -1);
         assert_eq!(sequence.buffering.reordered, 2);
-        assert!(sequence.has_temporal_motion && sequence.has_strong_smoothing);
+        assert!(sequence.has_temporal_motion && !sequence.has_strong_smoothing);
+        assert!(sequence.scaling.is_some());
         let picture = PictureSet::parse(&payload(&picture)).unwrap();
         assert_eq!((picture.default_active, picture.initial_qp), ([3, 2], 26));
         assert_eq!(picture.qp_depth, Some(1));
+        assert_eq!((picture.chroma_qp_offsets, picture.log2_parallel_merge), ([2, -3], 4));
+        assert_eq!((picture.deblocking.beta, picture.deblocking.tc), (-4, 10));
+        assert!(picture.is_intra_constrained && !picture.deblocking.is_disabled);
         assert!(picture.has_wavefronts && picture.overrides_deblocking && picture.hides_signs);
     }
 }

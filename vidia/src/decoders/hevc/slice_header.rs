@@ -22,14 +22,14 @@ pub enum SliceKind {
 }
 
 /// What stands in front of all fields that need the parameter sets.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SliceStart {
     pub is_first: bool,
     pub discards_earlier: bool,
     pub picture_set: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LongTerm {
     /// Distance from the current picture when `has_whole_order`, else the lower bits of the picture order count.
     pub order: i32,
@@ -37,14 +37,14 @@ pub struct LongTerm {
     pub is_used: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Collocated {
     pub list: usize,
     pub index: usize,
 }
 
 /// Fields of a slice, which its dependent segments share.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "independent flags of the format")]
 pub struct SliceHeader {
     pub kind: SliceKind,
@@ -78,6 +78,7 @@ pub struct SliceHeader {
 }
 
 /// A slice segment: its place and, unless it continues the slice before it, the header of a slice.
+#[derive(PartialEq, Eq)]
 pub struct Segment {
     pub start: SliceStart,
     /// Raster address of its first coding tree block.

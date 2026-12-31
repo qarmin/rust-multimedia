@@ -3,9 +3,12 @@
 //! Slices of HEVC are arithmetically coded: with a wrong setting the decoder soon reads something else than what was
 //! written, and does not reach the last block of the picture just where its data ends. So the settings are tried out,
 //! first those that key pictures depend on, then those that only predicted pictures need. What changes samples but not
-//! the way they are read (offsets of the chroma quantiser, matrices, smoothing) stays at the usual values.
+//! the way they are read (offsets of the chroma quantiser, matrices, smoothing) is found by what the pictures look like
+//! (`samples.rs`), unless the encoder says it (`message.rs`).
 
 mod choices;
+mod message;
+mod samples;
 mod settings;
 mod units;
 
@@ -15,7 +18,7 @@ use choices::{
     DEEPEST, FORMATS, MAX_HEIGHT, MAX_WIDTH, Rated, USUAL_BLOCKS, WIDTH_STEP, any_sizes, block_settings, common_sizes,
     header_fields, is_of_key_picture, predictions, too_tall,
 };
-use settings::{Blocks, HeaderFields, Prediction, Settings};
+use settings::{Blocks, HeaderFields, Prediction, Samples, Settings};
 use units::{Picture, find_pictures};
 
 use crate::decoders::{
@@ -38,7 +41,7 @@ use crate::decoders::{
 
 /// Data in which pictures are looked for.
 const SEARCHED_BYTES: usize = 64 << 20;
-const PICTURES: usize = 48;
+const PICTURES: usize = 600;
 /// Key pictures that are tried, as the first one found may be damaged.
 const KEY_PICTURES: usize = 3;
 /// Settings of the blocks that go on to the search for those of predicted pictures.
@@ -117,14 +120,16 @@ impl From<Fault> for Ending {
 /// Decodes pictures one after the other as long as nothing is wrong, and tells how many did.
 fn decode(settings: &Settings, pictures: &[&Picture<'_>]) -> (usize, Ending) {
     let slices: Vec<_> = pictures.iter().map(|picture| picture.slices.as_slice()).collect();
-    decode_slices(settings, &slices)
+    decode_slices(settings, &slices, usize::MAX)
 }
 
-fn decode_slices(settings: &Settings, pictures: &[&[&[u8]]]) -> (usize, Ending) {
+/// Reads so many rows of tree blocks at most.
+fn decode_slices(settings: &Settings, pictures: &[&[&[u8]]], most_rows: usize) -> (usize, Ending) {
     let run = || {
         let limits = Limits::default();
         let mut decoder = StreamDecoder::new(&limits);
         decoder.leave_out_samples();
+        decoder.read_rows(most_rows);
         for set in settings.sets() {
             if decoder.decode(&set, 0).is_err() {
                 return (0, Ending::Bad);
@@ -157,9 +162,9 @@ fn passes(settings: &Settings, pictures: &[&Picture<'_>]) -> bool {
 
 /// Whether the first rows decode. Most attempts end here, without memory for a whole picture.
 fn begins_well(settings: &Settings, key: &Picture<'_>) -> bool {
-    const FIRST_ROWS: u32 = 4;
-    let height = FIRST_ROWS << settings.blocks.tree;
-    if settings.header.has_wavefronts || settings.size.1 <= height {
+    const FIRST_ROWS: usize = 4;
+    let height = (FIRST_ROWS as u32) << settings.blocks.tree;
+    if settings.size.1 <= height {
         return true;
     }
     let low = Settings {
@@ -167,7 +172,9 @@ fn begins_well(settings: &Settings, key: &Picture<'_>) -> bool {
         is_height_known: true,
         ..*settings
     };
-    match decode_slices(&low, &[&key.slices[..1]]).1 {
+    // with wavefronts the header names every row, so that the picture cannot be taken for a lower one
+    let tried = if settings.header.has_wavefronts { settings } else { &low };
+    match decode_slices(tried, &[&key.slices[..1]], FIRST_ROWS).1 {
         Ending::HasMore => true,
         // of a picture whose height is not known, or of its first slice, that may be all
         Ending::Good | Ending::LacksBlocks => !settings.is_height_known || key.slices.len() > 1,
@@ -218,6 +225,7 @@ fn readings(key: &Picture<'_>, headers: &[HeaderFields]) -> Vec<Rated<(Settings,
             let settings = Settings {
                 chroma_format,
                 depth,
+                samples: Samples::of_format(chroma_format),
                 ..settings
             };
             rated.push((rating, (settings, parts)));
@@ -236,6 +244,7 @@ const USUAL: Settings = Settings {
     blocks: USUAL_BLOCKS,
     header: HeaderFields::USUAL,
     prediction: Prediction::USUAL,
+    samples: Samples::USUAL,
     reordered: 0,
     temporal_layers: 1,
 };
@@ -266,6 +275,36 @@ impl Search<'_> {
             let sets = parsed_sets(&settings);
             sets.is_some_and(|(sequence, set)| heads.iter().rev().all(|head| head.parse(&sequence, &set).is_some()))
         })
+    }
+
+    /// One of the choices for each way to read the first pictures, that with which most of all pictures can be read first.
+    fn different(&self, choices: &[HeaderChoice], group: &[Picture<'_>]) -> Vec<HeaderChoice> {
+        let tried: Vec<_> = group.iter().take(LAST_ROUND + 1).filter_map(SliceHead::new).collect();
+        let all: Vec<_> = self.pictures.iter().filter_map(SliceHead::new).collect();
+        let mut rated: Vec<_> = choices
+            .iter()
+            .filter_map(|&(header, prediction)| {
+                let sets = parsed_sets(&Settings {
+                    header,
+                    prediction,
+                    ..USUAL
+                })?;
+                let is_readable = |head: &&SliceHead| head.parse(&sets.0, &sets.1).is_some();
+                Some((all.iter().filter(is_readable).count(), (header, prediction), sets))
+            })
+            .collect();
+        rated.sort_by_key(|&(count, ..)| std::cmp::Reverse(count));
+        let mut readings = Vec::new();
+        let mut found = Vec::new();
+        for (_, choice, (sequence, set)) in rated {
+            let segments: Vec<_> = tried.iter().map(|head| head.parse(&sequence, &set)).collect();
+            let reading = (choice.0.has_wavefronts, segments);
+            if !readings.contains(&reading) {
+                readings.push(reading);
+                found.push(choice);
+            }
+        }
+        found
     }
 
     /// Settings with which a key picture decodes to its end, all for the same size.
@@ -419,7 +458,7 @@ fn with_height(settings: Settings, key: &Picture<'_>) -> Option<Settings> {
         let mut heights = (highest - steps + 1..=highest).rev().map(of_rows);
         return heights.find(|settings| passes(settings, &[key]));
     }
-    let ending = decode_slices(&settings, &[&key.slices[..1]]).1;
+    let ending = decode_slices(&settings, &[&key.slices[..1]], usize::MAX).1;
     if key.slices.len() > 1 {
         // the header of the second slice tells its place in as many bits as the size of the picture needs
         let is_worth_it = ending == Ending::LacksBlocks;
@@ -456,7 +495,17 @@ pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<Sets
         let mut headers: Vec<_> = fitting.iter().map(|&(header, _)| header).collect();
         headers.dedup();
         let bases = search.of_key_picture(key, &headers)?;
+        let fitting = search.different(&fitting, group);
         if let Some(settings) = search.with_prediction(&bases, group, &fitting)? {
+            let chooser = samples::Chooser {
+                pictures: &search.pictures,
+                threads,
+                cancel,
+            };
+            let settings = match message::samples(searched, settings.samples) {
+                Some(samples) => chooser.with_matrices(Settings { samples, ..settings })?,
+                None => chooser.with_samples(settings)?,
+            };
             return Ok(Some(settings.sets()));
         }
     }

@@ -33,6 +33,7 @@ pub struct SliceContext<'a, F: Format> {
     pub header: &'a SliceHeader,
     /// Raster address of the first block of the slice, not of the segment.
     pub address: usize,
+    pub most_rows: usize,
     /// Picture order count.
     pub order: i32,
     pub lists: [&'a [ListEntry<F>]; 2],
@@ -198,6 +199,7 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
             if layout.starts_column(column) && interrupt::requested() {
                 return Err(Fault::Invalid(interrupt::STOPPED));
             }
+            ensure(row < decoder.slice.most_rows, HAS_MORE)?;
             decoder.enter(column, row)?;
             if starts_tile || starts_row {
                 decoder.qp.previous = decoder.slice.header.qp;

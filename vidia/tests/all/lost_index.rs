@@ -1,4 +1,4 @@
-//! MP4 files without an index whose video says nothing about itself, as those of phones and cameras.
+//! MP4 files without an index or with a wrong one, also those whose video says nothing about itself, as of phones and cameras.
 #![cfg(all(feature = "repair", feature = "containers", feature = "codecs", feature = "h264"))]
 
 use vidia::{
@@ -7,7 +7,7 @@ use vidia::{
     repair::{Method, Outcome, Reference, RepairOptions, Repaired, repair},
 };
 
-use crate::repair::{assert_faithful, read};
+use crate::repair::{assert_faithful, fixed, read};
 
 const SAMPLES: [&str; 10] = [
     "h264/baseline_cavlc.mp4",
@@ -250,5 +250,118 @@ fn pictures_of_av1_are_told_from_the_sound_between_them() {
         assert!(samples(&output) == whole, "{name} with sound");
         let expected = sound.len().min(2 * pictures.len());
         assert_eq!(packets(&output, false), sound[..expected], "{name}");
+    }
+}
+
+#[test]
+fn settings_of_x264_are_found_when_it_does_not_tell_them() {
+    const NAME: &str = "h264/many_references.mp4";
+    let original = read(NAME);
+    // a quantiser other than the one it began with, and no message at all
+    for (stated, other) in [("crf=27.0", "crf=39.0"), ("x264 - core", "**** - ****")] {
+        let mut data = original[..original.len() * 3 / 4].to_vec();
+        let place = find(&data, stated.as_bytes()).unwrap();
+        data[place..place + other.len()].copy_from_slice(other.as_bytes());
+        let options = options();
+        let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {
+            panic!("not repaired without {stated}");
+        };
+        assert!(
+            result.has_guessed_settings && result.verified && result.frames_kept >= 30,
+            "{stated}: {}",
+            result.frames_kept
+        );
+        assert_faithful(NAME, &original, &result);
+    }
+}
+
+#[test]
+fn settings_of_hevc_are_found_by_decoding() {
+    for name in [
+        "hevc/main.mp4",
+        "hevc/main10.mp4",
+        "hevc/open_gop.mp4",
+        "hevc/slices.mp4",
+        "hevc/unusual_samples.mp4",
+    ] {
+        let original = read(name);
+        let options = options();
+        let Outcome::Repaired(result) = repair(&original[..original.len() * 3 / 4], &options).unwrap() else {
+            panic!("{name} is not repaired");
+        };
+        assert!(
+            result.has_guessed_settings && result.verified && result.frames_kept >= 7,
+            "{name}: {}",
+            result.frames_kept
+        );
+        assert_faithful(name, &original, &result);
+    }
+}
+
+#[test]
+fn pictures_in_front_of_the_first_key_picture_are_lost() {
+    const NAME: &str = "h264/many_references.mp4";
+    const PICTURES_BEHIND_THE_KEY: u64 = 19;
+    let original = read(NAME);
+    let options = options();
+    // neither the first key picture nor the index are left
+    let data = &original[original.len() / 5..original.len() * 3 / 4];
+    let Outcome::Repaired(result) = repair(data, &options).unwrap() else {
+        panic!("not repaired");
+    };
+    assert_eq!(result.method, Method::IndexRebuilt);
+    assert_eq!(result.frames_kept, PICTURES_BEHIND_THE_KEY);
+    assert!(result.verified && result.frames_lost > 0);
+    assert_faithful(NAME, &original, &result);
+}
+
+#[test]
+fn swapped_parts_of_a_file_are_found_at_their_new_places() {
+    const NAME: &str = "h264/many_references.mp4";
+    let original = read(NAME);
+    let length = original.len() / 5;
+    let (first, second) = (original.len() / 10, original.len() * 6 / 10);
+    let mut data = original.clone();
+    data[first..first + length].copy_from_slice(&original[second..second + length]);
+    data[second..second + length].copy_from_slice(&original[first..first + length]);
+    let result = fixed(&data);
+    assert_eq!(result.method, Method::Relinked);
+    assert!(result.frames_kept >= 30, "{}", result.frames_kept);
+    assert_faithful(NAME, &original, &result);
+}
+
+#[test]
+fn a_lost_index_is_rebuilt() {
+    // parameter sets in the stream, guessed from the settings of the encoder, and taken from another file
+    let samples = [
+        ("h264/avc3_in_band.mp4", None),
+        ("h264/main_cabac_b.mp4", None),
+        ("h264/interlaced_cavlc.mp4", None),
+        ("h264/high10.mp4", None),
+        ("h264/scaling_matrix.mp4", None),
+        ("mp4/audio_moov_last.mp4", None),
+        ("hevc/open_gop.mp4", Some("hevc/open_gop.mp4")),
+        ("hevc/main10.mp4", Some("hevc/main10.mp4")),
+    ];
+    for (name, reference) in samples {
+        let original = read(name);
+        let data = &original[..original.len() * 3 / 4];
+        let options = RepairOptions {
+            reference: reference.map(|name| Reference::new(&read(name), Limits::default()).unwrap()),
+            threads: Threads::new(4),
+            ..RepairOptions::default()
+        };
+        let Outcome::Repaired(result) = repair(data, &options).unwrap() else {
+            panic!("{name} is not repaired");
+        };
+        assert_eq!(result.method, Method::IndexRebuilt, "{name}");
+        assert_eq!(result.sound_lost, None, "{name}");
+        assert!(reference.is_none() || !result.has_guessed_settings, "{name}");
+        assert!(
+            result.verified && result.frames_kept >= 7,
+            "{name}: {}",
+            result.frames_kept
+        );
+        assert_faithful(name, &original, &result);
     }
 }

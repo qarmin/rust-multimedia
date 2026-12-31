@@ -1,6 +1,6 @@
 //! Finding out how the headers of slices are written: with wrong lengths of their fields hardly any of the first pictures makes sense.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use super::{
     settings::{Format, HeaderFields, MAX_REFERENCE_FRAMES, Order, QP_BASE, Settings, Weights, YUV_420},
@@ -19,7 +19,7 @@ use crate::decoders::{
             sequence::{ExpectedOrder, OrderCount, Sequence},
         },
         references::{Finished, Numbers, References},
-        slice_header::{Parity, SliceHeader, SliceKind},
+        slice_header::{ListChange, Parity, SliceHeader, SliceKind},
     },
 };
 
@@ -87,6 +87,18 @@ impl Head {
             1 => Some(SliceKind::B),
             _ => Some(SliceKind::I),
         }
+    }
+
+    /// Whether the header leaves the lengths of the lists to the parameter set.
+    pub(super) fn has_usual_lengths(&self, sets: &HeaderSets, choice: &HeaderFields) -> bool {
+        let lengths = |references: [u32; 2]| {
+            let choice = HeaderFields { references, ..*choice };
+            let (header, _) = self.parse(&sets.of(&choice))?;
+            Some(header.references)
+        };
+        let short = lengths([1; 2]);
+        // with weights a header cannot be read at all with wrong lengths
+        short.is_none() || short != lengths([2; 2])
     }
 
     /// The bits in front of arithmetically coded data fill up a byte with ones, in a few old encoders with zeros.
@@ -194,7 +206,7 @@ impl Settings {
 /// All ways in which headers may be written. Lengths of the lists only matter for them when there are weights.
 fn choices(has_b: bool) -> Vec<HeaderFields> {
     const BITS: std::ops::RangeInclusive<u32> = 4..=16;
-    const WEIGHTED_LENGTHS: std::ops::RangeInclusive<u32> = 1..=8;
+    const WEIGHTED_LENGTHS: std::ops::RangeInclusive<u32> = 1..=MAX_REFERENCE_FRAMES;
     const BACKWARD_LENGTHS: [u32; 2] = [1, 2];
     const FLAGS: [bool; 2] = [false, true];
     let none = Weights {
@@ -349,6 +361,31 @@ pub(super) fn fitting(sets: &HeaderSets, heads: &[Head], threads: usize, cancel:
     Ok(rated.into_iter().map(|(choice, _)| choice).collect())
 }
 
+/// Frames in the lists of a picture. One may be in a list more than once, with other weights.
+fn different_frames(header: &SliceHeader, settings: &Settings) -> [u32; 2] {
+    if header.field.is_some() {
+        return [0; 2];
+    }
+    let cycle = 1_i64 << settings.header.frame_num_bits;
+    let of_list = |count: u32, changes: &[ListChange]| {
+        let mut number = i64::from(header.frame_num);
+        let mut named = HashSet::new();
+        let repeated = changes.iter().filter(|change| match change {
+            ListChange::Short(difference) => {
+                number = (number + i64::from(*difference)).rem_euclid(cycle);
+                !named.insert((true, number))
+            }
+            ListChange::Long(index) => !named.insert((false, i64::from(*index))),
+        });
+        count.saturating_sub(repeated.count() as u32)
+    };
+    let [forward, backward] = &header.changes;
+    [
+        of_list(header.references[0], forward),
+        of_list(header.references[1], backward),
+    ]
+}
+
 /// The fewest frames to keep with which the pictures that headers name as no longer needed are there.
 pub(super) fn least_references(settings: &Settings, sets: &HeaderSets, heads: &[Head]) -> u32 {
     let set = sets.of(&settings.header);
@@ -388,11 +425,8 @@ pub(super) fn least_references(settings: &Settings, sets: &HeaderSets, heads: &[
     } else {
         1
     };
-    let named = settings
-        .header
-        .references
-        .into_iter()
-        .max()
+    let of_headers = headers.iter().flat_map(|header| different_frames(header, settings));
+    let named = (settings.header.references.into_iter().chain(of_headers).max())
         .unwrap_or(1)
         .clamp(sides, MAX_REFERENCE_FRAMES);
     let least = (1..=MAX_REFERENCE_FRAMES).min_by_key(|&capacity| contradictions(capacity));

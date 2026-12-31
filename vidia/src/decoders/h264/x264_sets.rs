@@ -174,10 +174,10 @@ pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<[Vec
         return Ok(None);
     };
     let stated = first.settings.quantiser.unwrap_or(QP_BASE);
-    let near = [stated - 1, stated + 1, QP_BASE]
-        .into_iter()
-        .filter(|quantiser| QP_RANGE.contains(quantiser));
-    for (quantisers, finds_width) in [(vec![stated], true), (near.collect(), false)] {
+    // newer versions start two passes at another quantiser than the message says
+    let mut others: Vec<_> = QP_RANGE.filter(|&quantiser| quantiser != stated).collect();
+    others.sort_by_key(|quantiser| (quantiser - stated).abs());
+    for (quantisers, finds_width) in [(vec![stated], true), (others, false)] {
         let grid = |sizes: &[(u32, u32)]| -> Vec<_> {
             let of_format = |format| {
                 let of_quantiser = move |&quantiser: &i32| {

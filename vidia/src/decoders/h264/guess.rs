@@ -11,21 +11,21 @@ mod padding;
 mod probe;
 mod samples;
 mod settings;
+mod sizes;
 mod units;
 
 use std::ops::RangeInclusive;
 
 use headers::{Head, HeaderSets, Reading, fitting};
 use probe::{decode, of_first_rows};
-use settings::{
-    Format, HeaderFields, MACROBLOCK, MAX_REFERENCE_FRAMES, MONOCHROME, QP_BASE, Settings, YUV_420, YUV_422, YUV_444,
-};
+use settings::{Format, HeaderFields, MAX_REFERENCE_FRAMES, MONOCHROME, QP_BASE, Settings, YUV_420, YUV_422, YUV_444};
+use sizes::{is_common_width, rating_of_size, with_height};
 use units::{Picture, find_pictures};
 
 use crate::decoders::{
     common::{
         error::Result,
-        guessing::{COMMON_SIZES, first_passing, kept, passing},
+        guessing::{first_passing, kept, passing},
         limits::Cancel,
     },
     h264::slice_header::SliceKind,
@@ -51,9 +51,8 @@ const MAX_SIZES: usize = 16;
 const MAX_CANDIDATES: usize = 1 << 15;
 /// Pictures with which candidates are tried, more in every round.
 const ROUNDS: [usize; 5] = [1, 3, 8, 20, TRIED_PICTURES];
-/// Wider pictures do not exist, taller ones neither.
+/// Wider pictures do not exist.
 const MAX_COLUMNS: u32 = 512;
-const MAX_ROWS: u32 = 512;
 const MIN_COLUMNS: u32 = 4;
 const QUANTISERS: RangeInclusive<i32> = 0..=51;
 
@@ -69,6 +68,9 @@ const FORMATS: [Format; 7] = [
 ];
 
 struct Search<'a> {
+    /// Also those in front of the key picture.
+    stream: &'a [Picture<'a>],
+    stream_heads: &'a [Head],
     all: &'a [Picture<'a>],
     pictures: &'a [Picture<'a>],
     /// Of all pictures.
@@ -159,13 +161,29 @@ impl<'a> Search<'a> {
             .collect())
     }
 
-    /// Leaves the candidates with which most of the first pictures of some kinds can be read, each picture for itself.
+    /// Leaves the candidates with which most of the first pictures of some kinds can be read, and of those anywhere that depend
+    /// on the usual lengths of the lists: most headers have lengths of their own.
     fn sieve(&self, mut candidates: Vec<Settings>, is_wanted: impl Fn(SliceKind) -> bool) -> Result<Vec<Settings>> {
         let wanted: Vec<_> = (self.pictures.iter().zip(&self.heads).skip(1))
             .filter(|(_, head)| head.kind().is_some_and(&is_wanted))
             .map(|(picture, _)| picture)
             .collect();
         candidates.truncate(MAX_CANDIDATES);
+        let candidates = self.sieve_with(candidates, &wanted)?;
+        let Some(first) = candidates.first().filter(|_| candidates.len() > 1) else {
+            return Ok(candidates);
+        };
+        let dependent = self.stream.iter().filter(|picture| {
+            Head::new(picture).is_some_and(|head| {
+                head.kind().is_some_and(&is_wanted) && head.has_usual_lengths(&self.sets, &first.header)
+            })
+        });
+        let dependent: Vec<_> = dependent.take(TRIED_PICTURES).collect();
+        self.sieve_with(candidates, &dependent)
+    }
+
+    /// Leaves the candidates with which most of these pictures can be read, each for itself.
+    fn sieve_with(&self, mut candidates: Vec<Settings>, wanted: &[&Picture<'_>]) -> Result<Vec<Settings>> {
         let mut tried = 0;
         for count in ROUNDS {
             let pictures = wanted.get(tried..count.min(wanted.len())).unwrap_or_default();
@@ -173,15 +191,25 @@ impl<'a> Search<'a> {
                 break;
             }
             tried = count;
+            let is_readable =
+                |settings: &Settings, picture: &Picture<'_>| decode(settings, &[picture], false).is_good();
             let next = passing(&candidates, self.threads, self.cancel, |settings| {
-                pictures
-                    .iter()
-                    .all(|picture| decode(settings, &[picture], false).is_good())
+                pictures.iter().all(|picture| is_readable(settings, picture))
             })?;
-            // a picture may be damaged
-            if !next.is_empty() {
-                candidates = next;
-            }
+            candidates = if next.is_empty() {
+                // a picture may be damaged, and the others still tell the candidates apart
+                let counted = kept(&candidates, self.threads, self.cancel, |settings| {
+                    Some(pictures.iter().filter(|picture| is_readable(settings, picture)).count())
+                })?;
+                let most = counted.iter().map(|&(_, count)| count).max();
+                counted
+                    .into_iter()
+                    .filter(|&(_, count)| Some(count) == most)
+                    .map(|(settings, _)| settings)
+                    .collect()
+            } else {
+                next
+            };
         }
         Ok(candidates)
     }
@@ -253,7 +281,7 @@ impl<'a> Search<'a> {
         let mut attempts = Vec::new();
         for allows_gaps in [false, true] {
             for settings in candidates.iter().take(TRIED) {
-                let least = headers::least_references(settings, &self.sets, &self.heads);
+                let least = headers::least_references(settings, &self.sets, self.stream_heads);
                 attempts.extend((least..=MAX_REFERENCE_FRAMES).map(|reference_frames| Settings {
                     reference_frames,
                     allows_gaps,
@@ -311,7 +339,10 @@ impl<'a> Search<'a> {
 
     /// Quantisers of the parameter set with which that of no slice is out of range.
     fn quantisers_of_all(&self, header: &HeaderFields) -> RangeInclusive<i32> {
-        let readings = self.heads.iter().filter_map(|head| head.reading(&self.sets, header));
+        let readings = self
+            .stream_heads
+            .iter()
+            .filter_map(|head| head.reading(&self.sets, header));
         let (lowest, highest) = readings.fold((0, 0), |(lowest, highest), reading| {
             (
                 reading.quantiser_delta.min(lowest),
@@ -331,7 +362,7 @@ impl<'a> Search<'a> {
             return Ok(None);
         };
         let settings = self.with_depth(settings)?;
-        let found = headers::with_reordering(settings, &self.sets, &self.heads);
+        let found = headers::with_reordering(settings, &self.sets, self.stream_heads);
         let chooser = samples::Chooser {
             all: self.all,
             tried: self.pictures.len(),
@@ -361,48 +392,28 @@ fn quantisers(reading: &Reading) -> Vec<i32> {
     found
 }
 
-fn is_common_width(columns: u32) -> bool {
-    let is_side = |side: u32| side.div_ceil(MACROBLOCK) == columns;
-    COMMON_SIZES
-        .iter()
-        .any(|&(width, height)| is_side(width) || is_side(height))
-}
-
-fn rating_of_size(columns: u32, rows: u32) -> u32 {
-    const UNCOMMON: u32 = 1000;
-    let coded = |side: u32| side.div_ceil(MACROBLOCK);
-    let is_size = |&(width, height): &(u32, u32)| {
-        [(coded(width), coded(height)), (coded(height), coded(width))].contains(&(columns, rows))
-    };
-    // among the others those nearest to a usual shape
-    let shape = (columns * 9).abs_diff(rows * 16) / (columns + rows);
-    COMMON_SIZES
-        .iter()
-        .position(is_size)
-        .map_or(UNCOMMON + shape, |place| place as u32)
-}
-
-/// Between a picture that is too low, where the data does not end, and one that is too tall lies the right one.
-fn with_height(settings: &Settings, key: &Picture<'_>) -> Option<u32> {
-    let unit = settings.unit_rows();
-    let of_rows = |units: u32| settings.with_size(settings.columns, units * unit);
-    let (mut low, mut high) = (0, MAX_ROWS / unit);
-    if !decode(&of_rows(high), &[key], true).lacks_macroblocks() {
-        return None;
-    }
-    while high - low > 1 {
-        let middle = u32::midpoint(low, high);
-        let outcome = decode(&of_rows(middle), &[key], true);
-        if outcome.is_good() {
-            return Some(middle * unit);
+/// The settings with which most of the pictures can be read, the first of equal ones.
+fn reading_most(
+    mut found: Vec<Settings>,
+    pictures: &[Picture<'_>],
+    threads: usize,
+    cancel: &Cancel,
+) -> Result<Option<Settings>> {
+    const LOOKED_AT: usize = 240;
+    if found.len() > 1 {
+        let pictures: Vec<_> = pictures.iter().take(LOOKED_AT).collect();
+        let mut most = 0;
+        for settings in std::mem::take(&mut found) {
+            let readable = passing(&pictures, threads, cancel, |picture| {
+                decode(&settings, &[picture], false).is_good()
+            })?;
+            if found.is_empty() || readable.len() > most {
+                most = readable.len();
+                found = vec![settings];
+            }
         }
-        *(if outcome.lacks_macroblocks() {
-            &mut high
-        } else {
-            &mut low
-        }) = middle;
     }
-    None
+    Ok(found.pop())
 }
 
 /// Finds parameter sets with which the pictures of the first stream in the data can be decoded.
@@ -416,7 +427,9 @@ pub(super) fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Opti
         .collect();
     // larger ones tell more
     starts.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
-    let mut best: Option<Settings> = None;
+    let stream_heads: Vec<_> = pictures.iter().filter_map(Head::new).collect();
+    let mut unsure: Vec<Settings> = Vec::new();
+    let mut sure = None;
     for (start, _) in starts.into_iter().take(KEY_PICTURES) {
         let run = &pictures[start..pictures.len().min(start + TRIED_PICTURES)];
         let heads: Vec<_> = pictures[start..].iter().map_while(Head::new).collect();
@@ -424,6 +437,8 @@ pub(super) fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Opti
             continue;
         };
         let search = Search {
+            stream: &pictures,
+            stream_heads: &stream_heads,
             all: &pictures[start..],
             pictures: run,
             heads,
@@ -432,15 +447,21 @@ pub(super) fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Opti
             cancel,
         };
         if let Some(found) = search.find()? {
-            let is_sure = found.fits_all;
-            best = best.filter(|_| !is_sure).or(Some(found.settings));
-            if is_sure {
+            if found.fits_all {
+                sure = Some(found.settings);
                 break;
+            }
+            if !unsure.contains(&found.settings) {
+                unsure.push(found.settings);
             }
         }
     }
     let mut numbers: Vec<_> = pictures.iter().map(|picture| picture.set).collect();
     numbers.sort_unstable();
     numbers.dedup();
-    Ok(best.map(|settings| settings.sets(&numbers)))
+    let settings = match sure {
+        Some(settings) => Some(settings),
+        None => reading_most(unsure, &pictures, threads, cancel)?,
+    };
+    Ok(settings.map(|settings| settings.sets(&numbers)))
 }

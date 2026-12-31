@@ -107,6 +107,16 @@ impl StreamDecoder {
         self.stage.only_checks = true;
     }
 
+    /// Leaves out the filter that hides the edges of blocks.
+    pub const fn leave_edges(&mut self) {
+        self.stage.leaves_edges = true;
+    }
+
+    /// Slices end behind so many rows of tree blocks, with the error of data behind the end of the picture.
+    pub const fn read_rows(&mut self, most: usize) {
+        self.stage.most_rows = most;
+    }
+
     /// References of the pictures since these were asked for the last time.
     pub fn take_links(&mut self) -> Vec<PictureLinks> {
         self.stage.take_links()

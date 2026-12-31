@@ -282,6 +282,8 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
             output: current.output,
             substitute: self.buffer.substitute(current.order),
             has_samples: !stage.only_checks,
+            smooths_edges: !stage.leaves_edges,
+            most_rows: stage.most_rows,
             fault: current.fault,
         };
         let new = NewPicture {

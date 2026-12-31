@@ -29,6 +29,8 @@ struct Segment {
     packets: Range<usize>,
     prelude: Prelude,
     is_suspicious: bool,
+    /// Another one begins behind it.
+    is_followed: bool,
 }
 
 /// What the checker found wrong, as offsets in the file.
@@ -242,6 +244,7 @@ fn segments(track: &Track, packets: &[Packet<'_>], doubts: &Doubts, report: Opti
                 packets: index..index,
                 prelude: prelude.unwrap_or_default(),
                 is_suspicious: false,
+                is_followed: false,
             });
         }
         if let Some(segment) = segments.last_mut() {
@@ -260,6 +263,11 @@ fn segments(track: &Track, packets: &[Packet<'_>], doubts: &Doubts, report: Opti
     }
     if segmenter.has_leading_pictures() {
         segments = join_behind_damage(segments);
+    }
+    if let Some((_, others)) = segments.split_last_mut() {
+        for segment in others {
+            segment.is_followed = true;
+        }
     }
     segments
 }
@@ -462,7 +470,8 @@ fn find_bad(
     // a decoder runs already unless this is the start of the track
     let mut is_running = segment.packets.start > 0;
     // set after a lost reference, until a key packet makes the pictures before it irrelevant
-    let begins_late = packets.first().is_some_and(|first| !first.key) && packets.iter().any(starts);
+    let has_start = segment.is_followed || packets.iter().any(starts);
+    let begins_late = packets.first().is_some_and(|first| !first.key) && has_start;
     let mut is_waiting = !is_running && begins_late;
     let mut key_time = None;
     let mut is_behind_key = false;

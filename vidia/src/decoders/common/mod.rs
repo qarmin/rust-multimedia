@@ -31,6 +31,7 @@ pub mod parallel;
 pub mod reader;
 mod resize;
 pub mod rgb;
+pub mod roughness;
 mod scale;
 mod scanning;
 pub mod simd;

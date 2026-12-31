@@ -117,6 +117,10 @@ pub const fn chroma_of(sequence: &Sequence) -> Chroma {
 pub struct Stage {
     /// Nobody asks for samples.
     pub only_checks: bool,
+    /// The edges of blocks are to be seen as they are.
+    pub leaves_edges: bool,
+    /// Rows of tree blocks behind which a slice is not read any more.
+    pub most_rows: usize,
     pool: Pool,
     /// Pictures in decoding.
     running: VecDeque<Arc<Report>>,
@@ -137,6 +141,8 @@ impl Stage {
     pub fn new(threads: usize) -> Self {
         Self {
             only_checks: false,
+            leaves_edges: false,
+            most_rows: usize::MAX,
             pool: Pool::new(threads),
             running: VecDeque::new(),
             first_running: 0,
