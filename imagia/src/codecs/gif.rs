@@ -12,7 +12,9 @@ use super::{
 };
 use crate::{ColorType, Error, Image, Pixels, Quantizer, Result, collections::HashMap, prelude::*};
 
+pub(crate) mod headless;
 mod repair;
+pub(crate) mod rewrite;
 
 const CODEC: &str = "gif";
 const SIGNATURE_LEN: usize = 6;

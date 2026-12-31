@@ -221,7 +221,7 @@ pub use ops::Filter;
 #[cfg(feature = "std")]
 pub use recipes::thumbnail_file;
 pub use recipes::{Thumbnail, thumbnail, thumbnail_image, transcode};
-pub use repair::Repaired;
+pub use repair::{FrameCounts, Repaired};
 pub use report::{DecodeReport, Extent, FillMode, Verdict};
 pub use save::DEFAULT_QUALITY;
 #[cfg(all(feature = "fuzzing", feature = "avif", target_arch = "x86_64"))]

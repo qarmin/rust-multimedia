@@ -370,6 +370,10 @@ impl<'a> Decode<'a> {
         other
     }
 
+    pub(crate) const fn current_limits(&self) -> Limits {
+        self.limits
+    }
+
     /// Skips detection; needed for `Format::Raw`.
     pub fn format(mut self, format: Format) -> Self {
         self.format = Some(format);

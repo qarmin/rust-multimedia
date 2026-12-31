@@ -26,7 +26,7 @@ pub struct Health {
     pub errors: u64,
     /// Why nothing could be read, or what was not checked.
     pub note: Option<String>,
-    /// For videos whose original is there.
+    /// For videos and animations whose original is there.
     pub shown: Option<Shown>,
 }
 
@@ -48,7 +48,7 @@ impl Health {
 
     /// Adds which pictures of the original the file shows.
     pub fn with_shown(mut self, path: &Path, originals: Option<&Originals>) -> Self {
-        self.shown = originals.map(|originals| originals.shown_by(path));
+        self.shown = originals.map(|originals| originals.shown_by(self.kind, path));
         self
     }
 }
@@ -115,6 +115,30 @@ fn audio(path: &Path) -> Result<Health, String> {
     })
 }
 
+/// What an animation shows; the report of a picture is only about its first frame.
+struct Frames {
+    /// Of all frames together.
+    rows: u64,
+    /// Fewer frames can be read than the file has.
+    is_cut: bool,
+}
+
+impl Frames {
+    fn of(bytes: &[u8]) -> Option<Self> {
+        let expected = imagia::frame_count(bytes).ok().filter(|&count| count > 1)?;
+        let heights: Vec<u64> = Decode::new(bytes)
+            .frame_iter()
+            .ok()?
+            .map_while(Result::ok)
+            .map(|frame| u64::from(frame.image.height()))
+            .collect();
+        Some(Self {
+            rows: heights.iter().sum(),
+            is_cut: heights.len() < expected,
+        })
+    }
+}
+
 fn image(path: &Path) -> Result<Health, String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let report = Decode::new(&bytes).run_report();
@@ -127,6 +151,10 @@ fn image(path: &Path) -> Result<Health, String> {
             (true, units, 1)
         }
         ImageVerdict::Lost => (false, 0, 1),
+    };
+    let (units, errors) = match Frames::of(&bytes) {
+        Some(frames) if readable => (frames.rows.max(units), errors.max(u64::from(frames.is_cut))),
+        _ => (units, errors),
     };
     let note = report
         .partial_error
@@ -141,4 +169,28 @@ fn image(path: &Path) -> Result<Health, String> {
         note,
         shown: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use imagia::{ColorType, Encode, Frame, Image};
+
+    use super::*;
+
+    const SIDE: u32 = 8;
+
+    #[test]
+    fn the_rows_of_all_frames_of_an_animation_count() {
+        let frames: Vec<Frame> = (0..3_u8)
+            .map(|n| Frame {
+                image: Image::from_u8(SIDE, SIDE, ColorType::Gray, vec![n * 80; (SIDE * SIDE) as usize]).unwrap(),
+                delay_ms: 100,
+            })
+            .collect();
+        let file = imagia::encode_frames(&frames, Encode::Gif, 0).unwrap();
+        let found = Frames::of(&file).unwrap();
+        assert_eq!((found.rows, found.is_cut), (u64::from(SIDE) * 3, false));
+        let still = frames[0].image.encode(Encode::Gif).unwrap();
+        assert!(Frames::of(&still).is_none());
+    }
 }

@@ -230,6 +230,12 @@ fn repair_image(input: &Path, target: &Path) -> Result<Attempt, String> {
         return Ok(none(Status::Healthy, "intact"));
     }
     fs::write(target, &fixed.bytes).map_err(|error| error.to_string())?;
+    if let Some(frames) = fixed.frames {
+        step(&format!(
+            "frames: {} whole, {} damaged, {} lost",
+            frames.whole, frames.damaged, frames.lost
+        ));
+    }
     let how = if fixed.lossless {
         "lossless rewrite"
     } else {

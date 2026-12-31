@@ -208,6 +208,8 @@ mod raw_encode;
 mod raw_makers;
 mod raw_own;
 mod repair;
+#[cfg(all(feature = "gif", feature = "png", feature = "webp"))]
+mod repair_frames;
 mod repair_png;
 mod report_extent;
 #[cfg(all(feature = "png", feature = "gif", feature = "jpeg"))]

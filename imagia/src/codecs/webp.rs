@@ -8,6 +8,8 @@ use super::{
 };
 use crate::{ColorType, Error, Image, Result, prelude::*};
 
+pub(crate) mod rewrite;
+
 const CODEC: &str = "webp";
 
 type Chunks<'a> = Vec<([u8; 4], &'a [u8])>;

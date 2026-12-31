@@ -14,6 +14,7 @@ pub(crate) use deflate::Deflate;
 mod filter;
 pub(super) mod placed;
 pub(crate) mod raw;
+pub(crate) mod rewrite;
 mod stream;
 pub(crate) mod text;
 use adam7::{Pass, passes};

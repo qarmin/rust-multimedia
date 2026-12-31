@@ -13,7 +13,7 @@ pub(super) const DISPOSE_PREVIOUS: u8 = 2;
 const BLEND_OVER: u8 = 1;
 pub(super) const COLOR_RGB: u8 = 2;
 pub(super) const COLOR_RGBA: u8 = 6;
-const FCTL_LEN: usize = 26;
+pub(super) const FCTL_LEN: usize = 26;
 
 /// `delay_num` and `delay_den` of an `fcTL` chunk.
 pub(super) fn delay_fraction(delay_ms: u32) -> [u8; 4] {

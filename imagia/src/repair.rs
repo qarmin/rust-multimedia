@@ -5,6 +5,49 @@ use crate::{
 
 const REPAIR_JPEG_QUALITY: u8 = 95;
 
+/// The frames of a damaged picture, of which a still one has a single one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameCounts {
+    /// As they were stored, without being encoded again.
+    pub whole: usize,
+    /// With rows or colours missing.
+    pub damaged: usize,
+    /// Found, but nothing of them could be read; their time is added to the frame before them.
+    pub lost: usize,
+}
+
+impl FrameCounts {
+    /// Frames of the new file.
+    pub const fn written(self) -> usize {
+        self.whole + self.damaged
+    }
+}
+
+/// What a codec makes of a damaged file frame by frame.
+pub(crate) struct RewrittenFrames {
+    pub bytes: Vec<u8>,
+    pub frames: FrameCounts,
+    /// Nothing between the frames was lost, nor the end of the file.
+    pub is_gapless: bool,
+    /// The file has or had more than one frame.
+    pub is_animation: bool,
+}
+
+impl RewrittenFrames {
+    fn is_complete(&self) -> bool {
+        self.is_gapless && self.frames.damaged + self.frames.lost == 0
+    }
+
+    /// What the frames say about the file, whose first picture alone gave `first`.
+    fn verdict(&self, first: Verdict) -> Verdict {
+        let is_only_frame_whole = !self.is_animation && self.frames.damaged + self.frames.lost == 0;
+        match first {
+            Verdict::Intact | Verdict::Tolerated if self.is_complete() || is_only_frame_whole => first,
+            _ => Verdict::Partial,
+        }
+    }
+}
+
 /// A damaged file written back as a valid one by [`Decode::repair`].
 #[derive(Debug)]
 pub struct Repaired {
@@ -17,6 +60,8 @@ pub struct Repaired {
     pub encoder: Option<Encode>,
     /// Whether the new file has exactly the samples that were recovered (a damaged JPEG is rewritten from its coefficients with `FillMode::Gray`); false when the format has no lossless encoder here (JPEG is written at quality 95, formats without an encoder, and pictures the encoder of the format does not take, become PNG).
     pub lossless: bool,
+    /// Of GIF, WebP and animated PNG files, when they were taken over one by one; `None` when only one picture was written.
+    pub frames: Option<FrameCounts>,
 }
 
 /// The encoder that writes the picture of a file of `format` back in the same format, and whether it keeps the samples.
@@ -59,14 +104,10 @@ fn same_format(format: Format, bits: u8) -> (Encode, bool) {
         Format::Hdr => (Encode::Hdr, true),
         Format::Dpx => (Encode::Dpx, true),
         Format::Heif => (Encode::HeifUncompressed, true),
-        Format::Gif
-        | Format::Ico
-        | Format::Icns
-        | Format::Avif
-        | Format::Svg
-        | Format::Raw
-        | Format::Rle
-        | Format::Custom => (Encode::Png, false),
+        Format::Gif => (Encode::Gif, true),
+        Format::Ico | Format::Icns | Format::Avif | Format::Svg | Format::Raw | Format::Rle | Format::Custom => {
+            (Encode::Png, false)
+        }
     }
 }
 
@@ -131,7 +172,7 @@ fn metadata_of(bytes: &[u8], format: Format, image: &Image) -> Option<Metadata> 
 }
 
 impl Decode<'_> {
-    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks; GIF, ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. A file with no recoverable picture gives the error of the partial decode.
+    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. A file with no recoverable picture gives the error of the partial decode.
     pub fn repair(self, fill: FillMode) -> Result<Repaired> {
         let (bytes, forced) = self.input();
         let Some(format) = forced.or_else(|| Format::detect(bytes)) else {
@@ -139,8 +180,9 @@ impl Decode<'_> {
             let format = Format::detect(&file).ok_or(Error::UnknownFormat)?;
             let mut repaired = self.with_input(&file).format(format).repair(fill)?;
             // samples of a TIFF have no checksum that would tell whether some are lost
+            let has_new_header = matches!(file, alloc::borrow::Cow::Owned(_));
             repaired.verdict = match repaired.verdict {
-                _ if format == Format::Tiff => Verdict::Partial,
+                _ if format == Format::Tiff || has_new_header => Verdict::Partial,
                 Verdict::Intact => Verdict::Tolerated,
                 other => other,
             };
@@ -154,13 +196,29 @@ impl Decode<'_> {
             .scale(Scale::Full);
         let report = whole.clone().run_report();
         let (verdict, extent) = (report.verdict, report.extent);
-        if verdict == Verdict::Intact {
+        let limits = whole.current_limits();
+        let rewritten = crate::codecs::rewrite_frames(format, bytes, fill, &limits);
+        let is_whole = |file: &RewrittenFrames| file.verdict(verdict) == Verdict::Intact;
+        if verdict == Verdict::Intact && rewritten.as_ref().is_none_or(is_whole) {
             return Ok(Repaired {
                 bytes: bytes.to_vec(),
                 verdict,
                 extent,
                 encoder: None,
                 lossless: true,
+                frames: rewritten.map(|file| file.frames),
+            });
+        }
+        if let Some(file) = rewritten
+            && whole.with_input(&file.bytes).strict(true).run().is_ok()
+        {
+            return Ok(Repaired {
+                verdict: file.verdict(verdict),
+                extent,
+                encoder: Some(same_format(format, 8).0),
+                lossless: true,
+                frames: Some(file.frames),
+                bytes: file.bytes,
             });
         }
         if format == Format::Jpeg
@@ -173,6 +231,7 @@ impl Decode<'_> {
                 extent,
                 encoder: None,
                 lossless: true,
+                frames: None,
             });
         }
         if format == Format::Png
@@ -186,6 +245,7 @@ impl Decode<'_> {
                 extent: if is_lost { Some(own_extent) } else { extent },
                 encoder: Some(Encode::Png),
                 lossless: true,
+                frames: None,
             });
         }
         #[cfg(feature = "tiff")]
@@ -258,5 +318,6 @@ fn written_back(
         extent,
         encoder: Some(encoder),
         lossless,
+        frames: None,
     })
 }

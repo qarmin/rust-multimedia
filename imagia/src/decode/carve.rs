@@ -23,6 +23,10 @@ pub(crate) fn from_picture<'a>(decode: &super::Decode<'_>, bytes: &'a [u8]) -> O
             .into_iter()
             .map(Cow::Owned),
     );
+    #[cfg(feature = "gif")]
+    let later = later.chain(crate::codecs::gif::headless::headless(bytes).map(Cow::Owned));
+    #[cfg(feature = "webp")]
+    let later = later.chain(crate::codecs::webp::rewrite::headless(bytes).map(Cow::Owned));
     #[cfg(feature = "tiff")]
     let later = later.chain(crate::codecs::tiff::rebase::rebased(bytes).map(Cow::Owned));
     let mut best = None;

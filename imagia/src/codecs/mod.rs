@@ -40,7 +40,7 @@ pub(crate) use exr::attributes as exr_attributes;
 #[cfg(any(feature = "tiff", feature = "zstd"))]
 mod fail;
 #[cfg(feature = "gif")]
-mod gif;
+pub(crate) mod gif;
 #[cfg(feature = "gif")]
 mod gif_placed;
 #[cfg(any(feature = "exr", feature = "pnm"))]
@@ -119,7 +119,7 @@ mod vp8l_enc;
 #[cfg(feature = "webp")]
 mod vp8l_parse;
 #[cfg(feature = "webp")]
-mod webp;
+pub(crate) mod webp;
 #[cfg(feature = "webp")]
 mod webp_placed;
 #[cfg(any(feature = "tiff", feature = "zstd"))]
@@ -250,6 +250,25 @@ pub(crate) use gif::Frames as GifFrames;
 #[cfg(feature = "gif")]
 pub(crate) fn gif_frame_iter(bytes: &[u8], options: &DecodeOptions) -> Result<gif::Frames> {
     guard("gif", || gif::Frames::open(bytes, options))
+}
+
+/// The whole frames of a damaged file as they are stored and the readable parts of the others, for the formats whose container is rebuilt.
+#[allow(unused_variables, reason = "only the enabled formats read the bytes")]
+pub(crate) fn rewrite_frames(
+    format: Format,
+    bytes: &[u8],
+    fill: crate::FillMode,
+    limits: &Limits,
+) -> Option<crate::repair::RewrittenFrames> {
+    match format {
+        #[cfg(feature = "gif")]
+        Format::Gif => guard("gif", || Ok(gif::rewrite::rewrite(bytes, fill, limits))).ok()?,
+        #[cfg(feature = "png")]
+        Format::Png => guard("png", || Ok(png::rewrite::rewrite(bytes, fill, limits))).ok()?,
+        #[cfg(feature = "webp")]
+        Format::Webp => guard("webp", || Ok(webp::rewrite::rewrite(bytes, fill, limits))).ok()?,
+        _ => None,
+    }
 }
 
 #[cfg(feature = "gif")]

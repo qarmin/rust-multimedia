@@ -171,6 +171,12 @@ A picture of an HEVC sequence whose reference is missing is an error (`Decode::p
 - Strips and tiles are read on their own, so `Decode::repair` fills only the rows behind the last one that has a picture; `DecodeReport::extent` still ends at the first damage.
 - A file whose format is unknown is repaired from the largest picture that is found inside (signature, JPEG segments without a start marker, TIFF directory) and is never `Intact`.
 
+## Repair of animations
+- GIF, APNG and WebP files are repaired frame by frame (`rewrite.rs` of each codec, also for a still GIF and for a WebP whose picture is whole): the container is walked behind damage, a frame that decodes to its end is copied as it is stored, and one that does not is encoded again without loss from the rows that can be read. A later frame is cut to these rows, so that the frame below shows where it ends; only the first one is filled. The time of a frame that is lost goes to the one before it, so the others come when they should.
+- `Decode::strict` and the reports are about the first picture only. `Decode::repair` decodes all frames and gives `Partial` when one behind the first is damaged, when something between them is lost, or when the end of the file is missing, as nobody can tell how many frames came after it.
+- GIF and WebP files without their header get a new one (`gif/headless.rs`, `webp/rewrite.rs`). The size of a GIF is that of its frames, and its global colours are the bytes right in front of the first block, as many as the code size of the frames asks for. Such a file is never more than `Partial`.
+- An interlaced APNG becomes one that is not, because the flag holds for all frames and a damaged one cannot be written interlaced.
+
 ## Command line (`cli/`)
 - The `bench` report is plain text and the only result format (no JSON or CSV): it has to survive being copied from the terminal of a board without file transfer, and `bench-compare` reads it back from pasted files, skipping lines around and inside it that do not parse.
 - `bench` measures 1 and 4 threads by default, not every core: on machines with many cores the codecs scale badly past a few threads and a fixed count keeps machines comparable.

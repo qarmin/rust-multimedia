@@ -75,8 +75,8 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         .then(|| measure(manifest.kind, &manifest.original));
     let pictures = original
         .as_ref()
-        .filter(|_| manifest.kind == Kind::Video)
-        .and_then(|_| save_pictures(&manifest.original, directory));
+        .filter(|_| manifest.kind != Kind::Audio)
+        .and_then(|_| save_pictures(manifest.kind, &manifest.original, directory));
     let original_text = original
         .as_ref()
         .map_or_else(|| "missing".to_owned(), ToString::to_string);
@@ -170,10 +170,14 @@ fn log_slowest(finished: &[Finished]) {
 }
 
 /// Digests of the pictures of the original, for the workers.
-fn save_pictures(original: &Path, directory: &Path) -> Option<PathBuf> {
+fn save_pictures(kind: Kind, original: &Path, directory: &Path) -> Option<PathBuf> {
     let path = directory.join(PICTURES_NAME);
-    match Originals::of_video(original).and_then(|originals| originals.save(&path)) {
-        Ok(()) => Some(path),
+    let saved = Originals::of_file(kind, original).and_then(|originals| match originals {
+        Some(originals) => originals.save(&path).map(|()| true),
+        None => Ok(false),
+    });
+    match saved {
+        Ok(is_there) => is_there.then_some(path),
         Err(error) => {
             warn!("pictures are not compared with the original: {error}");
             None
