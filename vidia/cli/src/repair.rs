@@ -141,6 +141,7 @@ fn repair_file(path: &Path, args: &Args, options: &RepairOptions) -> Result<Done
                 "method": repaired.method.to_string(),
                 "frames_kept": repaired.frames_kept,
                 "frames_lost": repaired.frames_lost,
+                "frames_flawed": repaired.frames_flawed,
                 "frames_described": repaired.frames_described,
                 "other_packets": repaired.other_packets,
                 SOUND_LOST: repaired.sound_lost,

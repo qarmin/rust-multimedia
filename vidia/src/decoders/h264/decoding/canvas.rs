@@ -1,6 +1,7 @@
 //! A picture while it is decoded: its rows before and after the deblocking filter and what is known of its macroblocks.
 
 use crate::decoders::h264::{
+    entropy::Cut,
     picture::{Band, Motion, Picture, SIDE, Sample, Shape},
     slice_header::Filter,
 };
@@ -104,6 +105,8 @@ pub(crate) struct Canvas<S> {
     pub(super) is_field: bool,
     /// The bands have motion, but only have samples when this is set.
     pub(super) has_samples: bool,
+    /// Every macroblock of a slice by the number of the one that follows, when somebody asks for it.
+    pub(super) cuts: Option<Vec<(u32, Option<Cut>)>>,
     /// Rows that are not published yet.
     pub(super) bands: Vec<Option<Band<S>>>,
     /// Macroblocks of every row that are decoded.
@@ -136,6 +139,7 @@ impl<S: Sample> Canvas<S> {
             },
             is_field: false,
             has_samples: true,
+            cuts: None,
             bands: Vec::new(),
             done: Vec::new(),
             blank: Vec::new(),

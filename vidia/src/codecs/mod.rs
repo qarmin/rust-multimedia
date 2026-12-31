@@ -88,6 +88,7 @@ pub(crate) use crate::decoders::av1;
 pub use crate::decoders::common::VideoDecoder;
 #[cfg(any(feature = "h264", feature = "hevc"))]
 use crate::decoders::common::nal;
+pub(crate) use crate::decoders::common::{Shade, StandIn};
 #[cfg(feature = "dnxhd")]
 use crate::decoders::dnxhd;
 #[cfg(feature = "dv")]
@@ -407,6 +408,17 @@ impl VideoDecoder for Guarded {
         self.threads = count;
         if let Some(inner) = &mut self.inner {
             inner.set_threads(count);
+        }
+    }
+
+    fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
+        let inner = self.inner.as_mut()?;
+        catch_unwind(AssertUnwindSafe(|| inner.stand_in(packet))).ok()?
+    }
+
+    fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
+        if let Some(inner) = &mut self.inner {
+            inner.shade_next(shade, slices);
         }
     }
 }

@@ -27,6 +27,10 @@ pub(super) struct Judgement {
     pub(super) lost: u64,
     pub(super) verified: bool,
     pub(super) beginning: Option<Beginning>,
+    /// Of the lost ones, those that stay as others need them. They have a fate as if they were kept.
+    pub(super) flawed: u64,
+    /// New data of some of these.
+    pub(super) stand_ins: HashMap<Name, Vec<u8>>,
 }
 
 impl Judgement {
@@ -110,7 +114,10 @@ pub(super) fn salvage<'a>(
         let mut data = None;
         let key = if let Some((_, track)) = judged.iter().find(|(id, _)| *id == packet.track) {
             let beginning = track.beginning.as_ref().filter(|first| first.offset == packet.offset);
-            data = beginning.map(|first| first.data.clone());
+            data = beginning
+                .map(|first| &first.data)
+                .or_else(|| track.stand_ins.get(&name(packet)))
+                .cloned();
             track.fate(packet)
         } else if broken.contains(&(packet.track, packet.offset)) || (packet.data.is_empty() && is_sound(packet.track))
         {
@@ -161,6 +168,7 @@ pub(super) fn salvage<'a>(
         method,
         frames_kept: kept,
         frames_lost: lost,
+        frames_flawed: judged.iter().map(|(_, track)| track.flawed).sum(),
         frames_described: described.filter(|&count| !is_description_lost && count > 0 && count >= kept + lost),
         other_packets,
         sound_lost: is_sound_known.then_some(sound_lost),

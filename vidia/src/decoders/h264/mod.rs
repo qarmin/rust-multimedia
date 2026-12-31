@@ -30,6 +30,7 @@ mod references;
 mod refresh;
 mod scaling;
 mod slice_header;
+mod stand_in;
 mod tables;
 mod transform;
 mod units;
@@ -46,7 +47,7 @@ pub use recognizer::Recognizer;
 
 use crate::decoders::{
     common::{
-        VideoDecoder,
+        Shade, StandIn, VideoDecoder,
         bit_reader::BitReader,
         error::{Error, Result},
         limits::{Cancel, Limits},
@@ -218,6 +219,8 @@ pub struct H264Decoder {
     untried_config: Option<Vec<u8>>,
     /// See [`VideoDecoder::next_error`].
     other_errors: VecDeque<Error>,
+    /// See [`VideoDecoder::shade_next`].
+    shaded: Option<(Shade, Vec<usize>)>,
 }
 
 impl H264Decoder {
@@ -232,6 +235,7 @@ impl H264Decoder {
             only_checks: false,
             untried_config: Some(config.to_vec()),
             other_errors: VecDeque::new(),
+            shaded: None,
         };
         decoder.configure(config)?;
         Ok(decoder)
@@ -363,6 +367,7 @@ impl VideoDecoder for H264Decoder {
 
     fn send_needed(&mut self, packet: &Packet<'_>, needs: &[Need]) -> Result<()> {
         self.leave_out(needs.first().is_some_and(|&need| need != Need::Everything));
+        self.decoder.shade(self.shaded.take());
         let mut result = self.send_units(packet);
         if !self.leaves_out
             && let Some(config) = self.untried_config.take()
@@ -411,6 +416,23 @@ impl VideoDecoder for H264Decoder {
         if self.untried_config.is_none() {
             self.decoder.set_threads(self.threads);
         }
+    }
+
+    fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
+        let units = NalUnits::new(&packet.data, self.framing, packet.offset).flatten();
+        let units: Vec<_> = units.map(|(_, unit)| unit).collect();
+        let delimiter = units
+            .first()
+            .filter(|unit| payload_of(unit, UnitType::Delimiter).is_some());
+        let (slices, mut stand_in) = self.decoder.stand_in(units.iter().copied())?;
+        for unit in delimiter.copied().into_iter().chain(slices.iter().map(Vec::as_slice)) {
+            self.framing.append(unit, &mut stand_in.data);
+        }
+        Some(stand_in)
+    }
+
+    fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
+        self.shaded = Some((shade, slices.to_vec()));
     }
 }
 

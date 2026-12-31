@@ -143,6 +143,9 @@ pub struct Repaired<'a> {
     pub frames_kept: u64,
     /// Coded pictures that were readable but left out. What a cut file lacks is not known and not counted.
     pub frames_lost: u64,
+    /// Of the lost ones, those that are in the new file all the same, as whole pictures behind them need them: damaged ones without
+    /// their unreadable part, which shows the picture before instead, and some that are predicted from these.
+    pub frames_flawed: u64,
     /// Coded pictures that the description of the damaged file tells of, those that a cut file lacks included. `None` where the
     /// container keeps no such number (only MP4 and AVI do), where it makes no sense or is lost with the description.
     pub frames_described: Option<u64>,

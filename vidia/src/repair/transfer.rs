@@ -56,6 +56,7 @@ impl Original {
             method: Method::TransferUndone,
             frames_kept: pictures,
             frames_lost: 0,
+            frames_flawed: 0,
             frames_described: None,
             other_packets: others,
             sound_lost: Some(0),

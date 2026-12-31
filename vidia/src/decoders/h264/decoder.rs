@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::decoders::{
-    common::media::Frame,
+    common::{Shade, StandIn, media::Frame},
     h264::{
         bits::{Fields, unescape},
         decoding::{CodedPicture, CodedSlice, LocatedFault, Partition, Partitions, Rules},
@@ -21,6 +21,7 @@ use crate::decoders::{
         },
         refresh::Refresh,
         slice_header::{Markings, Parity, SliceHeader},
+        stand_in::stand_in,
         units::{UnitType, unit_type},
         workers::Workers,
     },
@@ -92,6 +93,10 @@ pub(crate) struct Decoder {
     links: Vec<PictureLinks>,
     /// Pictures that wait for hardware, `None` when they are decoded here.
     planned: Option<Vec<Planned>>,
+    /// Which of the slices that come now are filled.
+    shaded: Option<(Shade, Vec<usize>)>,
+    /// Slices since that was set.
+    slices: usize,
 }
 
 /// The number of the buffer of a picture, and those of the ones that it was predicted from.
@@ -140,6 +145,17 @@ impl Decoder {
     /// From now on pictures are only followed, but neither decoded nor shown.
     pub(crate) const fn leave_out(&mut self, is_unneeded: bool) {
         self.leaves_out = is_unneeded;
+    }
+
+    /// See [`VideoDecoder::shade_next`](crate::decoders::common::VideoDecoder::shade_next).
+    pub(crate) fn shade(&mut self, shaded: Option<(Shade, Vec<usize>)>) {
+        self.shaded = shaded;
+        self.slices = 0;
+    }
+
+    /// See [`VideoDecoder::stand_in`](crate::decoders::common::VideoDecoder::stand_in).
+    pub(crate) fn stand_in<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>) -> Option<(Vec<Vec<u8>>, StandIn)> {
+        stand_in(&mut self.sets, units, self.rules)
     }
 
     /// From now on pictures are handed out by [`take_planned`](Self::take_planned) instead of being decoded.
@@ -227,6 +243,9 @@ impl Decoder {
         }
         let Some(current) = &self.current else { return Ok(()) };
         let lists = self.lists(&header, current.coded.orders);
+        let shaded = self.shaded.as_ref().filter(|(_, slices)| slices.contains(&self.slices));
+        let shade = shaded.map(|&(shade, _)| shade);
+        self.slices += 1;
         let unit = if self.planned.is_some() { unit } else { &[] };
         if let Some(current) = &mut self.current {
             current.coded.slices.push(CodedSlice {
@@ -237,6 +256,7 @@ impl Decoder {
                 offset,
                 lists,
                 unit: unit.to_vec(),
+                shade,
             });
         }
         Ok(())

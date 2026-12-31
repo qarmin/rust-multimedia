@@ -40,10 +40,24 @@ impl BitWriter {
         self.ue(if value > 0 { twice - 1 } else { twice })
     }
 
+    /// Fills the last byte with ones or zeros.
+    pub(crate) fn align(&mut self, bit: bool) -> &mut Self {
+        while self.free > 0 {
+            self.push(bit);
+        }
+        self
+    }
+
+    /// What was written, without anything behind it.
+    pub(crate) fn take(&mut self) -> Vec<u8> {
+        self.free = 0;
+        std::mem::take(&mut self.bytes)
+    }
+
     /// With `rbsp_trailing_bits`.
     pub(crate) fn finish(&mut self) -> Vec<u8> {
         self.push(true);
-        std::mem::take(&mut self.bytes)
+        self.take()
     }
 }
 

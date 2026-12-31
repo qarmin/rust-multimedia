@@ -23,11 +23,11 @@ use self::{
     slice::{SliceContext, SliceDecoder},
 };
 use crate::decoders::{
-    common::media::Chroma,
+    common::{Shade, media::Chroma},
     h264::{
         bits::payload_bits,
         entropy::{
-            Entropy,
+            Cut, Entropy,
             cabac::Cabac,
             cavlc::{Cavlc, MISSING, PartitionedCavlc},
         },
@@ -54,6 +54,8 @@ pub(crate) struct CodedSlice {
     pub(crate) lists: [BufferList; 2],
     /// The whole unit as it came, only for hardware.
     pub(crate) unit: Vec<u8>,
+    /// Its skipped macroblocks are not predicted but filled.
+    pub(crate) shade: Option<Shade>,
 }
 
 /// The coefficients of a slice that has them in units of their own, clause 7.4.2.9.
@@ -251,6 +253,7 @@ impl CodedPicture {
             follows_x264: self.rules.follows_x264,
             has_samples: !self.rules.has_no_samples,
             hides_inter_counts: slice.partitions.is_some() && set.constrained_intra,
+            shade: slice.shade,
         };
         let number = canvas.add_slice(SliceFilter {
             filter: if self.rules.leaves_out_filter {
@@ -361,6 +364,62 @@ impl CodedPicture {
             canvas.done[index] = shape.width * shape.band_height;
             canvas.bands[index] = Some(band);
         }
+    }
+}
+
+/// Reads a slice alone. Returns where it can be cut off, by the number of the macroblock that follows, and whether it is free of
+/// faults.
+pub(crate) fn trace(
+    header: &SliceHeader,
+    payload: &[u8],
+    position: usize,
+    rules: Rules,
+) -> (Vec<(u32, Option<Cut>)>, bool) {
+    let sequence = header.sequence();
+    let orders = Orders::default();
+    // the numbers only have to differ
+    let source = Arc::new(FrameBuffer::new(1, sequence, false));
+    source.fill();
+    let lists = header.references.map(|count| {
+        let listed = Listed::substitute(Arc::clone(&source), header.field, orders);
+        vec![Some(listed); count as usize]
+    });
+    let picture = CodedPicture {
+        buffer: Arc::new(FrameBuffer::new(2, sequence, header.field.is_some())),
+        field: header.field,
+        orders,
+        slices: vec![CodedSlice {
+            header: header.clone(),
+            payload: payload.to_vec(),
+            position,
+            partitions: None,
+            offset: 0,
+            lists,
+            unit: Vec::new(),
+            shade: None,
+        }],
+        substitute: None,
+        rules: Rules {
+            needs_references: false,
+            stops_at_fault: true,
+            has_no_samples: true,
+            ..rules
+        },
+        offset: 0,
+    };
+    match &picture.buffer.samples {
+        Samples::Narrow(components) => picture.cuts(components),
+        Samples::Wide(components) => picture.cuts(components),
+    }
+}
+
+impl CodedPicture {
+    fn cuts<S: Sample>(&self, components: &[Layout<S>]) -> (Vec<(u32, Option<Cut>)>, bool) {
+        let mut canvas = Canvas::new();
+        canvas.cuts = Some(Vec::new());
+        let result = self.decode_components(components, &mut canvas);
+        let is_whole = matches!(result, Ok(()) | Err((Fault::IncompletePicture, _)));
+        (canvas.cuts.unwrap_or_default(), is_whole)
     }
 }
 

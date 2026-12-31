@@ -1,20 +1,24 @@
 //! Finding the pictures of a track that decode without errors.
 
+mod beginning;
+mod stand_ins;
+
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ops::Range,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
 
+use self::beginning::{beginning, has_whole_beginning, shows_nothing, stands_alone};
 use super::{
     RepairOptions,
     losses::Doubts,
-    salvage::{Beginning, Judgement, name},
+    salvage::{Judgement, name},
 };
 use crate::{
     check::{self, ProblemKind, Report},
-    codecs::{self, Missing, Prelude, Restart, Segmenter, VideoDecoder, parameters},
+    codecs::{self, Prelude, Segmenter, VideoDecoder, parameters},
     control::{Stage, Unit},
     error::{Error, Result},
     media::{Packet, Track, VideoCodec},
@@ -70,9 +74,8 @@ pub(super) fn judge(
     let keep_all = |verified| Judgement {
         fates: packets.iter().map(|packet| (name(packet), Some(packet.key))).collect(),
         kept: packets.len() as u64,
-        lost: 0,
         verified,
-        beginning: None,
+        ..Judgement::default()
     };
     match codecs::open(track, options.limits, options.control.flag()) {
         Ok(_) => {}
@@ -89,7 +92,10 @@ pub(super) fn judge(
         while let Some(segment) = segments.get(next.fetch_add(1, Ordering::Relaxed)) {
             let packets = packets.get(segment.packets.clone()).unwrap_or_default();
             let bad = if segment.is_suspicious {
-                let bad = bad_packets(track, packets, doubts, segment, options)?;
+                let mut bad = bad_packets(track, packets, doubts, segment, options)?;
+                if let Some(bad) = bad.as_mut().filter(|_| !options.keep_damaged) {
+                    stand_ins::rescue(track, packets, doubts, segment, options, bad)?;
+                }
                 meter.add(packets.len() as u64);
                 bad
             } else {
@@ -115,16 +121,22 @@ pub(super) fn judge(
     };
     for (range, bad) in judged {
         judgement.verified &= bad.as_ref().is_some_and(|bad| !bad.leaves_doubt);
-        let bad = bad.unwrap_or_default().places;
+        let bad = bad.unwrap_or_default();
         for (place, packet) in packets.get(range).unwrap_or_default().iter().enumerate() {
-            let is_kept = options.keep_damaged || !bad.contains(&place);
-            judgement.verified &= !(is_kept && bad.contains(&place));
+            let is_kept = options.keep_damaged || !bad.places.contains(&place);
+            judgement.verified &= !(is_kept && bad.places.contains(&place));
             *(if is_kept {
                 &mut judgement.kept
             } else {
                 &mut judgement.lost
             }) += 1;
-            judgement.fates.insert(name(packet), is_kept.then_some(packet.key));
+            let is_left_out = !is_kept && bad.is_left_out(place);
+            judgement.flawed += u64::from(!is_kept && !is_left_out);
+            judgement
+                .fates
+                .insert(name(packet), (!is_left_out).then_some(packet.key));
+            let stand_in = bad.stand_ins.get(&place).cloned();
+            judgement.stand_ins.extend(stand_in.map(|data| (name(packet), data)));
         }
     }
     let is_seen = report.is_some_and(|report| report.frames > 0);
@@ -147,89 +159,6 @@ pub(super) fn judge(
         }
     }
     Ok(judgement)
-}
-
-/// Whether no picture comes out of the packets that stay, which without any settings is no error of any of them.
-fn shows_nothing(
-    track: &Track,
-    packets: &[Packet<'_>],
-    judgement: &Judgement,
-    options: &RepairOptions,
-) -> Result<bool> {
-    let mut decoder = Run::start(track, options, &Prelude::default())?.decoder;
-    let mut kept = 0;
-    let mut segmenter = Segmenter::new(track);
-    for packet in packets {
-        if judgement.fate(packet).is_none() {
-            segmenter.observe(packet);
-            continue;
-        }
-        options.control.check()?;
-        if kept == 0
-            && let Some(settings) = segmenter.known().packet(track)
-        {
-            let _known = decoder.send(&settings);
-        }
-        kept += 1;
-        let _judged = decoder.send(packet);
-        if decoder.skip() {
-            return Ok(false);
-        }
-    }
-    let _judged = decoder.flush();
-    Ok(kept >= check::LEAST_WITH_A_PICTURE && !decoder.skip())
-}
-
-fn has_whole_beginning(track: &Track, beginning: &Beginning, options: &RepairOptions) -> Result<bool> {
-    let mut run = Run::start(track, options, &Prelude::default())?;
-    let packet = Packet {
-        track: track.id,
-        offset: beginning.offset,
-        pts: None,
-        dts: None,
-        key: true,
-        new_config: None,
-        data: beginning.data.as_slice().into(),
-    };
-    Ok(run.accepts(&packet)? == Answer::Good)
-}
-
-/// Whether the packets that stay decode without any settings that were lost in front of them.
-fn stands_alone(track: &Track, packets: &[Packet<'_>], judgement: &Judgement, options: &RepairOptions) -> Result<bool> {
-    let mut run = Run::start(track, options, &Prelude::default())?;
-    for packet in packets.iter().filter(|packet| judgement.fate(packet).is_some()) {
-        if run.accepts(packet)? != Answer::Good {
-            return Ok(false);
-        }
-    }
-    Ok(run.accepts_end()? == Answer::Good)
-}
-
-/// The first packet that stays, when it has to take over settings that only the packets lost in front of it had.
-fn beginning(track: &Track, packets: &[Packet<'_>], judgement: &Judgement) -> Option<Beginning> {
-    if !track.codec_config.is_empty() {
-        return None;
-    }
-    let mut segmenter = Segmenter::new(track);
-    for packet in packets {
-        if judgement.fate(packet).is_none() {
-            segmenter.observe(packet);
-            continue;
-        }
-        let settings = segmenter.known().data;
-        if settings.is_empty() {
-            return None;
-        }
-        let missing = Missing {
-            data: &settings,
-            ..Missing::default()
-        };
-        return Some(Beginning {
-            offset: packet.offset,
-            data: Restart::new(track).data(packet, missing)?,
-        });
-    }
-    None
 }
 
 fn segments(track: &Track, packets: &[Packet<'_>], doubts: &Doubts, report: Option<&Report>) -> Vec<Segment> {
@@ -370,8 +299,18 @@ impl<'t> Run<'t> {
 #[derive(Default)]
 struct Bad {
     places: HashSet<usize>,
+    /// Data that takes the place of some of them.
+    stand_ins: BTreeMap<usize, Vec<u8>>,
+    /// Those that stay nevertheless, as others need them.
+    flawed: HashSet<usize>,
     /// Some pictures of the rest may still not decode.
     leaves_doubt: bool,
+}
+
+impl Bad {
+    fn is_left_out(&self, place: usize) -> bool {
+        self.places.contains(&place) && !self.flawed.contains(&place) && !self.stand_ins.contains_key(&place)
+    }
 }
 
 /// `None` when the decoder gave up.
@@ -433,7 +372,7 @@ fn settle(
     let is_damaged = |(place, packet): (usize, &Packet<'_>)| doubts.damaged.contains(&packet.offset).then_some(place);
     let mut bad = Bad {
         places: packets.iter().enumerate().filter_map(is_damaged).collect(),
-        leaves_doubt: false,
+        ..Bad::default()
     };
     for _ in 0..MAX_ROUNDS {
         let before = bad.places.len();
@@ -446,7 +385,7 @@ fn settle(
     }
     Ok(Some(Bad {
         places: (0..packets.len()).collect(),
-        leaves_doubt: false,
+        ..Bad::default()
     }))
 }
 

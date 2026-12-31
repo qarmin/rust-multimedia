@@ -4,6 +4,23 @@ use crate::decoders::common::{
     media::{Frame, Packet},
 };
 
+/// What the lost part of a picture is filled with. Pictures that come out the same with both do not depend on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shade {
+    /// The smallest samples, and nothing moves.
+    Dark,
+    /// The largest samples, and everything moves far.
+    Bright,
+}
+
+/// A packet with a picture that has the same place as the original one and the part of it that can be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandIn {
+    pub data: Vec<u8>,
+    /// Numbers of the slices that only repeat the pictures around them.
+    pub empty: Vec<usize>,
+}
+
 pub trait VideoDecoder {
     /// Decodes one packet, which holds one whole access unit. An error describes this packet only; the decoder stays
     /// usable for the next one, and may still deliver a picture that was partly decoded.
@@ -42,4 +59,13 @@ pub trait VideoDecoder {
     /// decode several pictures side by side, and then frames come later, as do errors, which name a later packet. The
     /// frames are the same for any number. Decoders that can do neither ignore it.
     fn set_threads(&mut self, _count: usize) {}
+
+    /// What takes the place of this damaged packet, as others need its picture. `None` for pictures that are predicted from
+    /// nothing, for those whose headers cannot be read, and for codecs where this does not exist.
+    fn stand_in(&mut self, _packet: &Packet<'_>) -> Option<StandIn> {
+        None
+    }
+
+    /// Fills these slices of the next packet instead of predicting them. Only decoders with [`stand_in`](Self::stand_in) do it.
+    fn shade_next(&mut self, _shade: Shade, _slices: &[usize]) {}
 }

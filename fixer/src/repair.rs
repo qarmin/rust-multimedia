@@ -187,9 +187,10 @@ fn repair_video(input: &Path, target: &Path) -> Result<Attempt, String> {
                 .save(target, Existing::Replace, &Control::default())
                 .map_err(|error| error.to_string())?;
             step(&format!(
-                "kept {} frames, lost {}, described {:?}, other packets {}, sound lost {:?}",
+                "kept {} frames, lost {} ({} of them stay flawed), described {:?}, other packets {}, sound lost {:?}",
                 repaired.frames_kept,
                 repaired.frames_lost,
+                repaired.frames_flawed,
                 repaired.frames_described,
                 repaired.other_packets,
                 repaired.sound_lost

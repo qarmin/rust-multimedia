@@ -26,6 +26,7 @@ mod shape;
 mod similar;
 mod slice_order;
 mod smart;
+mod stand_ins;
 mod support;
 mod transcode;
 mod transfers;

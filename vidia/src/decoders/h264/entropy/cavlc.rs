@@ -5,7 +5,7 @@ mod partitions;
 pub(crate) use partitions::{MISSING, PartitionedCavlc};
 
 use super::{
-    BlockKind, Coded, Entropy, Levels, TypeContexts,
+    BlockKind, Coded, Cut, Entropy, Levels, TypeContexts,
     codes::{
         Entry, PLAIN_LENGTH, PLAIN_TABLE, PLAIN_TOKENS, RUN_BITS, RUNS, TOKENS, ZEROS, ZEROS_BITS, ZEROS_DC_420,
         ZEROS_DC_422, unpack,
@@ -304,6 +304,13 @@ impl Entropy for Cavlc<'_> {
 
     fn resume(&mut self, position: usize) {
         self.bits.skip((position - self.bits.position()) as u32);
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        self.skipped.is_none().then(|| Cut {
+            position: self.bits.position(),
+            arithmetic: None,
+        })
     }
 
     fn is_last(&mut self) -> bool {
