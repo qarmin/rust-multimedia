@@ -169,7 +169,10 @@ fn temporal_reference(data: &[u8]) -> Option<u8> {
 
 fn pictures(kind: Kind, data: &[u8], marks: &[usize], config: &[u8], options: &RepairOptions) -> Result<Option<Found>> {
     let limits = options.limits;
-    let mut decoder = mpeg4::Mpeg4Decoder::new(config, (0, 0), limits)?;
+    // the marks of another codec stand there by chance, and nothing that was read from them is an error of the file
+    let Ok(mut decoder) = mpeg4::Mpeg4Decoder::new(config, (0, 0), limits) else {
+        return Ok(None);
+    };
     decoder.only_check();
     let most = usize::try_from(limits.max_packet_bytes).unwrap_or(usize::MAX);
     let mut samples: Vec<BareSample> = Vec::new();
@@ -203,8 +206,10 @@ fn pictures(kind: Kind, data: &[u8], marks: &[usize], config: &[u8], options: &R
             data: bytes.into(),
         };
         // sound behind the picture is an error as well, so only the end counts
-        if let Err(error @ (Error::Cancelled | Error::LimitExceeded { .. })) = decoder.send(&packet) {
-            return Err(error);
+        match decoder.send(&packet) {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(Error::LimitExceeded { .. }) => return Ok(None),
+            _ => {}
         }
         while let Some(frame) = decoder.receive() {
             size = size.or(Some((frame.width, frame.height)));
@@ -219,7 +224,10 @@ fn pictures(kind: Kind, data: &[u8], marks: &[usize], config: &[u8], options: &R
             rank: None,
         });
     }
-    decoder.flush()?;
+    if decoder.flush().is_err() {
+        options.control.check()?;
+        return Ok(None);
+    }
     let last = decoder.receive().map(|frame| (frame.width, frame.height));
     let is_right = samples.len() >= LEAST_PICTURES && whole * HUNDRED >= samples.len() * LEAST_WHOLE;
     let Some(size) = size.or(last).filter(|_| is_right) else {

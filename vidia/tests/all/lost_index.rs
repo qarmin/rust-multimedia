@@ -365,3 +365,24 @@ fn a_lost_index_is_rebuilt() {
         assert_faithful(name, &original, &result);
     }
 }
+
+/// Sizes in a fragment look like the start codes of MPEG-4, whose decoder refuses what follows them.
+#[test]
+fn a_fragmented_file_without_its_start_is_not_taken_for_another_codec() {
+    const NAME: &str = "mp4/fragmented.mp4";
+    const SIZES: [u32; 9] = [0x100, 0x120, 0x140, 0x1B6, 0x1BD, 0x1B6, 0x1B6, 0x1B6, 0x1B6];
+    const DURATION: u32 = 3000;
+    let original = read(NAME);
+    let fragment = find(&original, b"moof").unwrap() - 4;
+    let mut data: Vec<u8> = SIZES
+        .iter()
+        .flat_map(|size| [size.to_be_bytes(), DURATION.to_be_bytes()].concat())
+        .collect();
+    data.extend_from_slice(&original[fragment..]);
+    let Outcome::Repaired(result) = repair(&data, &options()).unwrap() else {
+        panic!("not repaired");
+    };
+    assert_eq!((result.method, result.frames_lost), (Method::IndexRebuilt, 0));
+    assert!(result.verified);
+    assert_faithful(NAME, &original, &result);
+}
