@@ -64,6 +64,36 @@ pub const COMMON_SIZES: [(u32, u32); 52] = [
     (640, 352),
 ];
 
+/// Pictures that seem to be somewhere in data, found by nothing but the headers of their slices.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Counted {
+    pub pictures: usize,
+    bytes: usize,
+    /// Bytes from the first one to the end of the last one.
+    span: usize,
+}
+
+impl Counted {
+    /// Of pictures with these slices, which are parts of the data.
+    pub fn new<'a>(data: &[u8], pictures: impl Iterator<Item = &'a [&'a [u8]]> + Clone) -> Self {
+        let place = |slice: &[u8]| slice.as_ptr() as usize - data.as_ptr() as usize;
+        let slices = pictures.clone().flatten();
+        let start = slices.clone().map(|slice| place(slice)).next().unwrap_or(0);
+        let end = slices.clone().map(|slice| place(slice) + slice.len()).last();
+        Self {
+            pictures: pictures.count(),
+            bytes: slices.map(|slice| slice.len()).sum(),
+            span: end.unwrap_or(start) - start,
+        }
+    }
+
+    /// Chance finds a few large pictures in other data, but not many that make up most of it.
+    pub const fn is_stream(&self) -> bool {
+        const MANY: usize = 32;
+        self.pictures >= MANY && self.bytes > self.span / 2
+    }
+}
+
 /// Runs the attempts on several threads and returns the first one in their order that passes.
 pub fn first_passing<T: Copy + Sync>(
     attempts: &[T],
@@ -142,4 +172,26 @@ pub fn kept<T: Copy + Send + Sync, R: Send>(
         .into_iter()
         .map(|(_, attempt, result)| (attempt, result))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_few_large_pictures_are_no_stream() {
+        const SIDE: usize = 100;
+        let data = vec![0; 100 * SIDE];
+        let is_stream = |count: usize, bytes: usize| {
+            let slices: Vec<_> = data.chunks(SIDE).take(count).map(|chunk| [&chunk[..bytes]]).collect();
+            let counted = Counted::new(&data, slices.iter().map(<[_; 1]>::as_slice));
+            assert_eq!(counted.pictures, count);
+            counted.is_stream()
+        };
+        assert!(is_stream(100, 90));
+        assert!(!is_stream(10, 100));
+        // mostly something else lies between them
+        assert!(!is_stream(100, 10));
+        assert!(!is_stream(0, 0));
+    }
 }

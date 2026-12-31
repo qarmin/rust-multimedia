@@ -253,6 +253,7 @@ pub struct Work<F: Format> {
     pub last_rows: [Vec<F::Sample>; 3],
     /// Units in a row of the maps below.
     pub units: usize,
+    /// Only for the rows of tree blocks that were reached, as most settings that are tried fail in the first ones.
     pub motion: Vec<Motion>,
     /// Whether a transform block of luma with coefficients covers a unit.
     pub is_coded: Vec<bool>,
@@ -294,7 +295,7 @@ impl<F: Format> Work<F> {
             planes,
             last_rows,
             units,
-            motion: vec![Motion::NONE; all_units],
+            motion: Vec::with_capacity(all_units),
             is_coded: vec![false; all_units],
             modes: vec![0; all_units],
             cells,
@@ -318,7 +319,7 @@ impl<F: Format> Work<F> {
         if std::mem::take(&mut self.is_new) {
             return;
         }
-        self.motion.fill(Motion::NONE);
+        self.motion.clear();
         self.is_coded.fill(false);
         if self.has_exempt {
             self.exemptions.fill(Exemption::None);
@@ -328,6 +329,16 @@ impl<F: Format> Work<F> {
         self.horizontal_edges.fill([0; 2]);
         self.blocks.fill(TreeBlock::default());
         self.slices.clear();
+    }
+
+    /// Has to come before the motion in this row of tree blocks is used.
+    #[inline]
+    pub fn reach_row(&mut self, sequence: &Sequence, row: usize) {
+        let below = ((row + 1) << sequence.log2_ctb).min(sequence.height as usize);
+        let end = self.unit_at(0, below);
+        if self.motion.len() < end {
+            self.motion.resize(end, Motion::NONE);
+        }
     }
 
     #[inline]

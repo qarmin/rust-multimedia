@@ -61,7 +61,7 @@ mod unit;
 mod vui;
 mod weights;
 
-pub use guess::guess;
+pub use guess::{count_pictures, guess};
 pub use links::HevcFollower;
 pub use planner::{HevcPlanner, PictureJob, ScalingFacts, SegmentJob, SliceWeights, WeightedReference};
 #[cfg(test)]

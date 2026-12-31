@@ -296,6 +296,7 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
         };
         self.column = column;
         self.row = row;
+        self.work.reach_row(self.slice.sequence, row);
         self.work.blocks[raster].slice =
             u16::try_from(self.work.slices.len()).map_err(|_| Fault::Unsupported("with that many slices"))?;
         Ok(())

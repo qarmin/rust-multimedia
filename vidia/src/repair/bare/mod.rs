@@ -8,6 +8,7 @@ mod scan;
 mod sets;
 
 use std::{
+    cmp::Reverse,
     ops::Range,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
@@ -23,6 +24,7 @@ use super::{Reference, RepairOptions};
 use crate::{
     codecs,
     containers::mp4::bare::{BareDemuxer, BareSample, SampleEntry},
+    decoders::common::guessing::Counted,
     error::{Error, Result},
     media::{Orientation, Packet, TimeBase, Track, VideoCodec, VideoTrack},
 };
@@ -180,15 +182,49 @@ fn best_source(
 fn guessed(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
     let helpers = options.threads.borrow_all();
     let (threads, cancel) = (helpers.with_own(), options.control.flag());
-    #[cfg(feature = "h264")]
-    if let Some(units) = crate::decoders::h264::guess(data, threads, cancel)? {
-        return Ok(source_of(VideoCodec::H264, units, options));
-    }
-    #[cfg(feature = "hevc")]
-    if let Some(units) = crate::decoders::hevc::guess(data, threads, cancel)? {
-        return Ok(source_of(VideoCodec::Hevc, units.into(), options));
+    for codec in likely_codecs(data, options)? {
+        let units = match codec {
+            #[cfg(feature = "h264")]
+            VideoCodec::H264 => crate::decoders::h264::guess(data, threads, cancel)?,
+            #[cfg(feature = "hevc")]
+            VideoCodec::Hevc => crate::decoders::hevc::guess(data, threads, cancel)?.map(Vec::from),
+            _ => None,
+        };
+        if let Some(units) = units {
+            return Ok(source_of(codec, units, options));
+        }
     }
     Ok(None)
+}
+
+/// The pictures of each codec that the data seems to have.
+fn counted(data: &[u8], options: &RepairOptions) -> Result<Vec<(VideoCodec, Counted)>> {
+    let cancel = options.control.flag();
+    Ok(vec![
+        #[cfg(feature = "h264")]
+        (VideoCodec::H264, crate::decoders::h264::count_pictures(data, cancel)?),
+        #[cfg(feature = "hevc")]
+        (VideoCodec::Hevc, crate::decoders::hevc::count_pictures(data, cancel)?),
+    ])
+}
+
+/// Whether the data is certainly one of these streams, though nobody knows its settings yet.
+pub(super) fn is_stream(data: &[u8], options: &RepairOptions) -> Result<bool> {
+    Ok(counted(data, options)?.iter().any(|(_, counted)| counted.is_stream()))
+}
+
+/// Codecs whose pictures the data may have, the likeliest first. Headers of H.264 are none of HEVC and the other way round, but in
+/// large pictures something looks like the other codec now and then, and a search in it takes long and finds nothing.
+fn likely_codecs(data: &[u8], options: &RepairOptions) -> Result<Vec<VideoCodec>> {
+    /// With so few pictures of any codec chance decides.
+    const FEW_PICTURES: usize = 8;
+    /// Share of the pictures of the likeliest codec.
+    const RARELY: usize = 8;
+    let mut counted = counted(data, options)?;
+    counted.sort_by_key(|(_, counted)| Reverse(counted.pictures));
+    let most = counted.first().map_or(0, |(_, counted)| counted.pictures);
+    counted.retain(|(_, counted)| most < FEW_PICTURES || counted.pictures * RARELY >= most);
+    Ok(counted.into_iter().map(|(codec, _)| codec).collect())
 }
 
 fn source_of(codec: VideoCodec, units: Vec<Vec<u8>>, options: &RepairOptions) -> Option<Source> {
@@ -362,5 +398,24 @@ impl Reference {
             is_rate_known: true,
             is_guessed: false,
         })
+    }
+}
+
+#[cfg(all(test, feature = "h264", feature = "hevc"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn units_tell_the_codec() {
+        let codecs = |name: &str| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/corpus")
+                .join(name);
+            likely_codecs(&std::fs::read(path).unwrap(), &RepairOptions::default()).unwrap()
+        };
+        assert_eq!(codecs("hevc/main.mp4"), [VideoCodec::Hevc]);
+        assert_eq!(codecs("h264/main_cabac_b.mp4"), [VideoCodec::H264]);
+        // nothing rules out one of them
+        assert_eq!(codecs("av1/aom.mp4").len(), 2);
     }
 }

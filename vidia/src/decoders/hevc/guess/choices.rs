@@ -125,7 +125,7 @@ pub(super) fn too_tall(width: u32) -> u32 {
 /// All widths, with a height that is not known.
 pub(super) fn any_sizes() -> impl Iterator<Item = Rated<((u32, u32), u32)>> {
     const USUAL_WIDTH: u32 = 4096;
-    const UNCOMMON: u32 = 2;
+    const UNCOMMON: u32 = 3;
     let of_width = |count: u32| {
         let width = count * WIDTH_STEP;
         let rating = UNCOMMON + u32::from(!count.is_multiple_of(2)) + u32::from(width > USUAL_WIDTH);

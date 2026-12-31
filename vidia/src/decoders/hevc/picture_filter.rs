@@ -147,6 +147,11 @@ impl<F: Format> PictureFilter<F> {
         if !has_lost {
             return false;
         }
+        // nobody looks at the rest
+        if !work.has_samples && !work.has_motion {
+            self.finish_rows(work, (sequence, set, layout), sequence.height as usize);
+            return true;
+        }
         if work.slices.is_empty() {
             work.slices.push(SliceFilter {
                 address: 0,
@@ -158,7 +163,9 @@ impl<F: Format> PictureFilter<F> {
         for row in 0..layout.rows {
             for column in 0..layout.columns {
                 if is_lost(work, row * layout.columns + column) {
-                    hide(work, sequence, (column, row), substitute);
+                    if work.has_samples {
+                        hide(work, sequence, (column, row), substitute);
+                    }
                     self.fill_motion(sequence, (column, row), |_, _| StoredMotion::default());
                     self.count(work, (sequence, set, layout), row);
                 }
@@ -199,6 +206,7 @@ fn hide<F: Format>(
             }
         }
     }
+    work.reach_row(sequence, row);
     let (unit, units) = (work.unit_at(x, y), work.units);
     Work::<F>::fill(
         &mut work.motion,

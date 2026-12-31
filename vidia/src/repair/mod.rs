@@ -461,6 +461,24 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
         sound::add(data, &mut demuxer, is_rate_known, &options)?;
         salvage::salvage(Box::new(demuxer), data, Method::IndexRebuilt, None, &options)
     };
+    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
+    let of_units = || {
+        let Some(found) = bare::open(data, &options.for_part(SEARCH_SHARE))? else {
+            return Ok(None);
+        };
+        let result = rebuilt(found.demuxer, found.is_rate_known)?;
+        Ok::<_, crate::error::Error>(result.map(|result| Repaired {
+            has_guessed_settings: found.has_guessed_settings,
+            ..result
+        }))
+    };
+    // the search for other codecs takes long in large pictures and may find some by chance
+    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
+    let is_of_units = bare::is_stream(data, options)?;
+    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
+    if is_of_units && let Some(result) = of_units()? {
+        return Ok(Some(result));
+    }
     #[cfg(all(feature = "mp4", any(feature = "dnxhd", feature = "mjpeg", feature = "prores")))]
     if let Some((demuxer, is_rate_known)) = intra::open(data, options)?
         && let Some(result) = rebuilt(demuxer, is_rate_known)?
@@ -480,13 +498,8 @@ fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<
         return Ok(Some(result));
     }
     #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
-    if let Some(found) = bare::open(data, &options.for_part(SEARCH_SHARE))?
-        && let Some(result) = rebuilt(found.demuxer, found.is_rate_known)?
-    {
-        return Ok(Some(Repaired {
-            has_guessed_settings: found.has_guessed_settings,
-            ..result
-        }));
+    if !is_of_units && let Some(result) = of_units()? {
+        return Ok(Some(result));
     }
     let _ = (data, options);
     Ok(None)
