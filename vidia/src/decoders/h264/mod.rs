@@ -434,6 +434,10 @@ impl VideoDecoder for H264Decoder {
     fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
         self.shaded = Some((shade, slices.to_vec()));
     }
+
+    fn shade_unknown(&mut self, shade: Shade) {
+        self.decoder.shade_unknown(shade);
+    }
 }
 
 #[cfg(test)]

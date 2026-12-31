@@ -23,7 +23,7 @@ use self::{
     slice::{SliceContext, SliceDecoder},
 };
 use crate::decoders::{
-    common::{Shade, arithmetic_writer::Cut, media::Chroma},
+    common::{Shade, arithmetic_writer::Cut, media::Chroma, unknown_sample},
     h264::{
         bits::payload_bits,
         entropy::{
@@ -99,6 +99,8 @@ pub(crate) struct Rules {
     pub(crate) has_no_samples: bool,
     /// Nothing smooths the edges of blocks, so that they show wrong parameters.
     pub(crate) leaves_out_filter: bool,
+    /// Of samples that nothing tells, instead of grey.
+    pub(crate) unknown: Option<Shade>,
 }
 
 /// A frame or a field with all its slices.
@@ -125,7 +127,7 @@ struct FillAtEnd<'a, S: Sample>(&'a Picture<S>);
 
 impl<S: Sample> Drop for FillAtEnd<'_, S> {
     fn drop(&mut self) {
-        self.0.fill();
+        self.0.fill(None);
     }
 }
 
@@ -324,7 +326,7 @@ impl CodedPicture {
             filter: Filter::NONE,
             is_switching: false,
         });
-        let grey = S::new(1 << (shape.bit_depth - 1));
+        let plain = S::new(unknown_sample(self.rules.unknown, shape.bit_depth));
         for index in 0..shape.bands() {
             if canvas.done[index] == shape.width * shape.band_height {
                 continue;
@@ -351,7 +353,7 @@ impl CodedPicture {
                         None => samples
                             .chunks_mut(stride)
                             .take(height)
-                            .for_each(|samples| samples[..width].fill(grey)),
+                            .for_each(|samples| samples[..width].fill(plain)),
                     }
                 }
                 band.motion[at] = Motion::INTRA;
@@ -379,7 +381,7 @@ pub(crate) fn trace(
     let orders = Orders::default();
     // the numbers only have to differ
     let source = Arc::new(FrameBuffer::new(1, sequence, false));
-    source.fill();
+    source.fill(None);
     let lists = header.references.map(|count| {
         let listed = Listed::substitute(Arc::clone(&source), header.field, orders);
         vec![Some(listed); count as usize]

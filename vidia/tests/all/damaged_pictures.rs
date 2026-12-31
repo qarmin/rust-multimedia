@@ -1,10 +1,12 @@
 //! Damaged pictures in a repaired file, and the gaps between them.
 #![cfg(all(feature = "repair", feature = "containers", feature = "codecs"))]
 
-use std::{ops::Range, time::Duration};
+use std::{fs, ops::Range, path::Path, time::Duration};
 
 use vidia::{
-    Cancel, Limits, containers,
+    Cancel, Limits,
+    check::{CheckOptions, Verdict, check},
+    containers,
     media::Packet,
     repair::{Outcome, RepairOptions, Repaired, repair},
 };
@@ -84,14 +86,33 @@ fn damaged_pictures_stay_unless_only_whole_ones_are_wanted() {
 }
 
 #[test]
-fn a_file_without_any_whole_picture_is_better_than_none() {
-    let mut data = read("h264/main_cabac_b.mp4");
-    let places = places(&data);
-    for (_, place) in places.iter().filter(|(key, _)| *key) {
-        spoil(&mut data, place);
+fn only_pictures_that_show_something_are_better_than_none() {
+    for (name, count_without_beginning) in [
+        ("h264/main_cabac_b.mp4", 0),
+        ("hevc/main10.mp4", 0),
+        ("hevc/main.mp4", 9),
+    ] {
+        let original = read(name);
+        let places = places(&original);
+        assert!(places[0].0, "{name}");
+        let first = &places[0].1;
+        let shown = |from: usize| {
+            let mut data = original.clone();
+            data[from..first.end].fill(0x55);
+            match repair(&data, &RepairOptions::default()).unwrap() {
+                Outcome::Repaired(result) => {
+                    assert!(result.frames_flawed > 0 && !result.verified, "{name}");
+                    video_of(&result.output.to_bytes()).1.len()
+                }
+                _ => 0,
+            }
+        };
+        assert_eq!(shown(first.end - first.len() / 20), places.len(), "{name}");
+        assert_eq!(shown(first.start + first.len() / 3), count_without_beginning, "{name}");
     }
-    let result = repaired(&data, &RepairOptions::default());
-    assert!(result.frames_kept == 0 && result.frames_flawed > 0 && !result.verified);
+    let mut data = read("h264/main_cabac_b.mp4");
+    let first = places(&data)[0].1.clone();
+    data[first.end - first.len() / 20..first.end].fill(0x55);
     assert!(matches!(repair(&data, &whole()).unwrap(), Outcome::Unrecoverable(_)));
 }
 
@@ -131,4 +152,40 @@ fn long_gaps_shrink_to_a_second() {
         assert!(longest_gap(&shorter.output.to_bytes()) < LONGEST_GAP, "{name}");
         assert_eq!(shorter.frames_kept, left.frames_kept, "{name}");
     }
+}
+
+/// Other decoders refuse pictures of HEVC that lack a reference and show in green what is lost, so nothing of it may be left.
+#[cfg(feature = "check")]
+#[test]
+fn damaged_pictures_of_hevc_decode_without_an_error() {
+    const HEADER_BYTES: usize = 8;
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/hevc");
+    let samples = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    let mut damaged_keys = 0;
+    for path in samples.filter(|path| path.extension().is_some_and(|extension| extension == "mp4")) {
+        let original = fs::read(&path).unwrap();
+        let places = places(&original);
+        for (damaged, is_lost) in [0, 1, places.len() / 2]
+            .into_iter()
+            .flat_map(|place| [(place, false), (place, true)])
+        {
+            let name = format!("{} {damaged} {is_lost}", path.display());
+            let mut data = original.clone();
+            let place = places[damaged].1.clone();
+            if is_lost {
+                data[place.start + HEADER_BYTES..place.end].fill(0);
+            } else {
+                spoil(&mut data, &place);
+            }
+            let Outcome::Repaired(result) = repair(&data, &RepairOptions::default()).unwrap() else {
+                assert_eq!(damaged, 0, "{name}");
+                continue;
+            };
+            damaged_keys += usize::from(damaged == 0 && !is_lost);
+            assert!(!result.verified || result.frames_flawed == 0, "{name}");
+            let report = check(&result.output.to_bytes(), &CheckOptions::default()).unwrap();
+            assert_eq!(report.verdict, Verdict::Intact, "{name}: {:?}", report.problems);
+        }
+    }
+    assert!(damaged_keys > 5);
 }

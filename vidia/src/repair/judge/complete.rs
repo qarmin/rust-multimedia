@@ -1,0 +1,134 @@
+//! Damaged pictures of HEVC that stay, made so that every decoder takes them.
+//!
+//! Decoders of HEVC, other than those of H.264, hide nothing: what is lost of a picture is green, in all pictures that are
+//! predicted from it as well, and one that lacks a reference is refused together with everything that needs it, up to the next
+//! key picture.
+
+use std::collections::HashSet;
+
+use super::{Answer, Bad, MOST_UNKNOWN, Run, Segment, is_key, stand_ins::with_data};
+use crate::{
+    codecs::References,
+    error::Result,
+    media::{Packet, Track, VideoCodec},
+    repair::RepairOptions,
+};
+
+/// Pictures between two key pictures that turn out to show nothing. Each makes the work begin anew without it.
+const MAX_RESTARTS: usize = 4;
+
+/// `empty` are places of packets without a picture.
+pub(super) fn complete(
+    track: &Track,
+    packets: &[Packet<'_>],
+    segment: &Segment,
+    options: &RepairOptions,
+    empty: &HashSet<usize>,
+    bad: &mut Bad,
+) -> Result<()> {
+    if track.video().is_none_or(|video| video.codec != VideoCodec::Hevc) || bad.places.is_empty() {
+        return Ok(());
+    }
+    let mut completion = Completion {
+        track,
+        packets,
+        segment,
+        options,
+        blank: HashSet::new(),
+    };
+    completion.find_blank_keys(bad)?;
+    let mut restarts = 0;
+    let changes = loop {
+        let mut changes = Changes::default();
+        match completion.run(bad, empty, &mut changes)? {
+            Some(blank) if restarts < MAX_RESTARTS => {
+                completion.blank.insert(blank);
+                restarts += 1;
+            }
+            _ => break changes,
+        }
+    };
+    let left_out = completion.blank.iter().chain(&changes.left_out).copied();
+    for place in left_out {
+        bad.stand_ins.remove(&place);
+        bad.flawed.remove(&place);
+        bad.hinders.insert(place);
+    }
+    bad.leaves_doubt |= changes.data.iter().any(|(place, _)| bad.places.contains(place));
+    bad.stand_ins.extend(changes.data);
+    Ok(())
+}
+
+#[derive(Default)]
+struct Changes {
+    data: Vec<(usize, Vec<u8>)>,
+    /// Pictures with nothing to refer to.
+    left_out: Vec<usize>,
+}
+
+struct Completion<'a> {
+    track: &'a Track,
+    packets: &'a [Packet<'a>],
+    segment: &'a Segment,
+    options: &'a RepairOptions,
+    /// Places of pictures that show next to nothing.
+    blank: HashSet<usize>,
+}
+
+impl Completion<'_> {
+    /// Key pictures need no others, so that each can be looked at alone.
+    fn find_blank_keys(&mut self, bad: &Bad) -> Result<()> {
+        for (place, packet) in self.packets.iter().enumerate() {
+            let is_judged = bad.places.contains(&place) && !bad.needed.contains(&place);
+            if !is_judged || !packet.key || !is_key(self.track, packet) {
+                continue;
+            }
+            let mut run = Run::start(self.track, self.options, &self.segment.prelude)?;
+            if run.accepts(packet)? == Answer::Bad
+                && let Some(stand_in) = run.decoder.stand_in(packet)
+                && stand_in.unknown > MOST_UNKNOWN
+            {
+                self.blank.insert(place);
+            }
+        }
+        Ok(())
+    }
+
+    /// Goes through all pictures that stay. Returns the place of one that shows nothing, which should not have been among them.
+    fn run(&self, bad: &Bad, empty: &HashSet<usize>, changes: &mut Changes) -> Result<Option<usize>> {
+        let mut run = Run::start(self.track, self.options, &self.segment.prelude)?;
+        for (place, packet) in self.packets.iter().enumerate() {
+            let is_bad = bad.places.contains(&place);
+            let is_left_out = self.blank.contains(&place) || bad.hinders.contains(&place);
+            if is_left_out || is_bad && empty.contains(&place) {
+                continue;
+            }
+            let mut data = bad.stand_ins.get(&place).cloned();
+            match run.decoder.references(&changed(packet, data.as_deref())) {
+                References::Replaced(other) => data = Some(other),
+                References::Missing if is_bad => {
+                    changes.left_out.push(place);
+                    continue;
+                }
+                References::Present | References::Missing => {}
+            }
+            let current = changed(packet, data.as_deref());
+            if run.accepts(&current)? == Answer::Bad
+                && !bad.needed.contains(&place)
+                // otherwise nothing is wrong inside of it
+                && let Some(stand_in) = run.decoder.stand_in(&current).filter(|stand_in| stand_in.has_fault)
+            {
+                if stand_in.unknown > MOST_UNKNOWN {
+                    return Ok(Some(place));
+                }
+                data = Some(stand_in.data);
+            }
+            changes.data.extend(data.map(|data| (place, data)));
+        }
+        Ok(None)
+    }
+}
+
+fn changed<'a>(packet: &'a Packet<'_>, data: Option<&'a [u8]>) -> Packet<'a> {
+    with_data(packet, data.unwrap_or(&packet.data))
+}

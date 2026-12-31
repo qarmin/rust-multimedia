@@ -68,6 +68,10 @@ impl UnitHeader {
         matches!(self.kind, kind::RASL_N | kind::RASL_R)
     }
 
+    pub const fn is_slice(self) -> bool {
+        self.kind <= kind::RASL_R || self.is_random_access()
+    }
+
     pub const fn is_leading(self) -> bool {
         self.kind >= kind::RADL_N && self.kind <= kind::RASL_R
     }

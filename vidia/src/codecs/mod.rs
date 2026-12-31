@@ -88,7 +88,7 @@ pub(crate) use crate::decoders::av1;
 pub use crate::decoders::common::VideoDecoder;
 #[cfg(any(feature = "h264", feature = "hevc"))]
 use crate::decoders::common::nal;
-pub(crate) use crate::decoders::common::{Shade, StandIn};
+pub(crate) use crate::decoders::common::{References, Shade, StandIn};
 #[cfg(feature = "dnxhd")]
 use crate::decoders::dnxhd;
 #[cfg(feature = "dv")]
@@ -144,6 +144,7 @@ pub fn open(track: &Track, limits: Limits, cancel: &Cancel) -> Result<BoxedDecod
         limits,
         threads: 1,
         only_checks: false,
+        unknown: None,
         joined_from: None,
         cancel: cancel.clone(),
     }))
@@ -317,6 +318,8 @@ struct Guarded {
     limits: Limits,
     threads: usize,
     only_checks: bool,
+    /// See [`VideoDecoder::shade_unknown`].
+    unknown: Option<Shade>,
     /// Where the last packet begins when it was put together from several places.
     joined_from: Option<u64>,
     cancel: Cancel,
@@ -329,6 +332,9 @@ impl Guarded {
         } else {
             let mut fresh = open_unguarded(&self.video, &self.config, self.limits)?;
             fresh.set_threads(self.threads);
+            if let Some(shade) = self.unknown {
+                fresh.shade_unknown(shade);
+            }
             if self.only_checks {
                 fresh.only_check();
             }
@@ -416,9 +422,22 @@ impl VideoDecoder for Guarded {
         catch_unwind(AssertUnwindSafe(|| inner.stand_in(packet))).ok()?
     }
 
+    fn references(&mut self, packet: &Packet<'_>) -> References {
+        let inner = self.inner.as_mut();
+        let result = inner.map(|inner| catch_unwind(AssertUnwindSafe(|| inner.references(packet))));
+        result.and_then(std::thread::Result::ok).unwrap_or(References::Missing)
+    }
+
     fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
         if let Some(inner) = &mut self.inner {
             inner.shade_next(shade, slices);
+        }
+    }
+
+    fn shade_unknown(&mut self, shade: Shade) {
+        self.unknown = Some(shade);
+        if let Some(inner) = &mut self.inner {
+            inner.shade_unknown(shade);
         }
     }
 }

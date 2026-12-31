@@ -89,6 +89,7 @@ pub(super) fn rescue(
         }
     }
     if better.places.len() < bad.places.len() && decodes(track, packets, segment, options, &better)? {
+        better.needed = better.flawed.iter().chain(better.stand_ins.keys()).copied().collect();
         *bad = better;
     }
     Ok(())
@@ -237,7 +238,8 @@ impl Judge<'_> {
                 };
                 last = Some((place, packet));
                 let Some((failing, packet)) = failing else { continue };
-                let stand_in = run.decoder.stand_in(packet);
+                // what is only made up could not be told from the rest
+                let stand_in = run.decoder.stand_in(packet).filter(|stand_in| stand_in.unknown == 0.0);
                 // nothing is wrong inside of it, so it lacks a picture that was left out in front of it
                 let is_whole = stand_in.as_ref().is_some_and(|stand_in| !stand_in.has_fault);
                 let missed = unreadable.iter().copied().filter(|&place| place < failing).max();
@@ -394,7 +396,8 @@ mod tests {
             }
             let damaged = with_data(packet, &damaged);
             let _faulty = checker.send(&damaged);
-            let Some(stand_in) = checker.stand_in(&damaged).filter(|_| place % DISTANCE == 1) else {
+            let stand_in = checker.stand_in(&damaged).filter(|stand_in| stand_in.unknown == 0.0);
+            let Some(stand_in) = stand_in.filter(|_| place % DISTANCE == 1) else {
                 continue;
             };
             let with = |shade| pictures(&track, &packets, Some((place, &stand_in, shade)));

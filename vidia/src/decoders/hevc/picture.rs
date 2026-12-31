@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::decoders::{
     common::arithmetic_writer::Cut,
     hevc::{
+        arithmetic::Contexts,
         format::{Format, Sample},
         sequence::Sequence,
         shared::{RowsWriter, SharedRows},
@@ -226,6 +227,19 @@ pub struct TreeBlock {
     pub offsets: [Offsets; 3],
 }
 
+/// Cells along the side of the largest tree block.
+pub const CELLS_OF_BLOCK: usize = 8;
+
+/// What the blocks behind a tree block depend on.
+#[derive(Clone)]
+pub struct BlockState {
+    pub contexts: Contexts,
+    /// Mode of intra prediction and depth of the coding tree in the cells along the right edge, from above.
+    pub right: [(u8, u8); CELLS_OF_BLOCK],
+    /// Depths along the lower edge.
+    pub below: [u8; CELLS_OF_BLOCK],
+}
+
 /// Everything about a picture that is only needed while it is decoded. Used again for the next one.
 pub struct Work<F: Format> {
     /// Otherwise only errors matter: everything is read, but no samples are made.
@@ -259,6 +273,8 @@ pub struct Work<F: Format> {
     pub slices: Vec<SliceFilter>,
     /// Every block of the segment by the number of the next one, without samples.
     pub cuts: Vec<(u32, Cut)>,
+    /// The same blocks in slices without prediction from other pictures, for those who go on behind one.
+    pub states: Vec<BlockState>,
     is_new: bool,
 }
 
@@ -291,6 +307,7 @@ impl<F: Format> Work<F> {
             blocks: vec![TreeBlock::default(); rows * sequence.columns() as usize],
             slices: Vec::new(),
             cuts: Vec::new(),
+            states: Vec::new(),
             is_new: true,
         }
     }

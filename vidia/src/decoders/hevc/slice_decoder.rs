@@ -9,7 +9,7 @@ use crate::decoders::{
         fault::{Fault, Outcome, ensure},
         format::Format,
         layout::Layout,
-        picture::{EdgeClass, ListEntry, Offsets, SliceFilter, Work},
+        picture::{BlockState, EdgeClass, LOG2_CELL, ListEntry, Offsets, SliceFilter, Work},
         picture_filter::PictureFilter,
         picture_set::{PictureExtension, PictureSet},
         residual::ResidualTools,
@@ -230,6 +230,10 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
             index += 1;
             if !decoder.work.has_samples {
                 decoder.work.cuts.push((index as u32, cut));
+                if decoder.slice.header.kind == SliceKind::Intra {
+                    let state = decoder.state();
+                    decoder.work.states.push(state);
+                }
             }
             if is_end {
                 decoder.arithmetic.finish()?;
@@ -295,6 +299,28 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
         self.work.blocks[raster].slice =
             u16::try_from(self.work.slices.len()).map_err(|_| Fault::Unsupported("with that many slices"))?;
         Ok(())
+    }
+
+    /// Behind the current tree block.
+    fn state(&self) -> BlockState {
+        let sequence = self.slice.sequence;
+        let log2_ctb = sequence.log2_ctb;
+        let (x, y) = (self.column << log2_ctb, self.row << log2_ctb);
+        let right = (x + (1 << log2_ctb)).min(sequence.width as usize) - 1;
+        let below = (y + (1 << log2_ctb)).min(sequence.height as usize) - 1;
+        let place = |index: usize| index << LOG2_CELL;
+        BlockState {
+            contexts: self.arithmetic.contexts.clone(),
+            right: std::array::from_fn(|index| {
+                let y = (y + place(index)).min(below);
+                let mode = self.work.modes[self.work.unit_at(right, y)];
+                (mode, self.work.trees[self.work.cell_at(right, y)])
+            }),
+            below: std::array::from_fn(|index| {
+                let x = (x + place(index)).min(right);
+                self.work.trees[self.work.cell_at(x, below)]
+            }),
+        }
     }
 
     fn decode_block(&mut self) -> Outcome<()> {

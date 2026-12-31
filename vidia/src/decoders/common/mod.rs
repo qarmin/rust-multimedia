@@ -41,6 +41,8 @@ pub mod stream_units;
 pub mod windows_media;
 
 pub use colors::ColorChange;
-pub use decoder::{Shade, StandIn, VideoDecoder};
+#[cfg(any(feature = "h264", feature = "hevc"))]
+pub(crate) use decoder::unknown_sample;
+pub use decoder::{References, Shade, StandIn, VideoDecoder};
 pub use resize::Scaler;
 pub(crate) use simd::with_avx2;

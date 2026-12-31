@@ -1,6 +1,8 @@
 //! Finding the pictures of a track that decode without errors.
 
 mod beginning;
+mod blank;
+mod complete;
 mod stand_ins;
 
 use std::{
@@ -26,6 +28,8 @@ use crate::{
 
 /// Every round leaves out what the round before made undecodable; real damage settles in one or two.
 const MAX_ROUNDS: usize = 8;
+/// Share of a picture that nothing tells, above which there is nothing left to recognize in it.
+const MOST_UNKNOWN: f64 = 0.7;
 const MAX_SACRIFICED_SECONDS: f64 = 10.0;
 
 /// Packets that decode without knowing anything of those before them.
@@ -83,6 +87,7 @@ pub(super) fn judge(
         Err(error) => return Err(error),
     }
     let segments = segments(track, packets, doubts, report);
+    let empty = without_picture(track, packets);
     let suspicious = segments.iter().filter(|segment| segment.is_suspicious);
     let total = suspicious.map(|segment| segment.packets.len() as u64).sum();
     let meter = options.control.stage(Stage::Decoding, Unit::Pictures, total, share);
@@ -95,18 +100,24 @@ pub(super) fn judge(
                 let mut bad = bad_packets(track, packets, doubts, segment, options)?;
                 if let Some(bad) = bad.as_mut() {
                     stand_ins::rescue(track, packets, doubts, segment, options, bad)?;
+                    if !options.only_whole {
+                        let is_empty = |packet: &Packet<'_>| empty.contains(&name(packet));
+                        let empty = packets.iter().enumerate().filter(|(_, packet)| is_empty(packet));
+                        let empty = empty.map(|(place, _)| place).collect();
+                        complete::complete(track, packets, segment, options, &empty, bad)?;
+                    }
                 }
                 meter.add(packets.len() as u64);
                 bad
             } else {
                 Some(Bad::default())
             };
-            found.push((segment.packets.clone(), bad));
+            found.push((segment, bad));
         }
         Ok::<_, Error>(found)
     };
     let helpers = options.threads.borrow_all();
-    let judged = thread::scope(|scope| {
+    let mut judged = thread::scope(|scope| {
         let workers: Vec<_> = (0..helpers.count).map(|_| scope.spawn(work)).collect();
         let mut found = work()?;
         for worker in workers {
@@ -119,8 +130,18 @@ pub(super) fn judge(
         verified: true,
         ..Judgement::default()
     };
-    let empty = without_picture(track, packets);
-    for (range, bad) in judged {
+    if !options.only_whole {
+        judged.sort_unstable_by_key(|(segment, _)| segment.packets.start);
+        let stays = |segment: &Segment, bad: &Bad, place: usize| {
+            let packet = packets.get(segment.packets.start + place);
+            !bad.is_left_out(place)
+                || !bad.hinders.contains(&place) && packet.is_some_and(|packet| !empty.contains(&name(packet)))
+        };
+        drop(helpers);
+        blank::leave_out(track, packets, &mut judged, options, stays)?;
+    }
+    for (segment, bad) in judged {
+        let range = segment.packets.clone();
         judgement.verified &= bad.as_ref().is_some_and(|bad| !bad.leaves_doubt);
         let bad = bad.unwrap_or_default();
         for (place, packet) in packets.get(range).unwrap_or_default().iter().enumerate() {
@@ -333,6 +354,8 @@ struct Bad {
     stand_ins: BTreeMap<usize, Vec<u8>>,
     /// Those that stay nevertheless, as others need them.
     flawed: HashSet<usize>,
+    /// Of both, those without which others would not be whole any more.
+    needed: HashSet<usize>,
     /// Those without which the pictures behind them are known to be whole.
     hinders: HashSet<usize>,
     /// Some pictures of the rest may still not decode.

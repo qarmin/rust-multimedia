@@ -153,6 +153,11 @@ impl Decoder {
         self.slices = 0;
     }
 
+    /// See [`VideoDecoder::shade_unknown`](crate::decoders::common::VideoDecoder::shade_unknown).
+    pub(crate) const fn shade_unknown(&mut self, shade: Shade) {
+        self.rules.unknown = Some(shade);
+    }
+
     /// See [`VideoDecoder::stand_in`](crate::decoders::common::VideoDecoder::stand_in).
     pub(crate) fn stand_in<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>) -> Option<(Vec<Vec<u8>>, StandIn)> {
         stand_in(&mut self.sets, units, self.rules)
@@ -396,7 +401,7 @@ impl Decoder {
             unreachable!("pictures belong to a sequence");
         };
         let buffer = self.new_buffer(&sequence, false);
-        buffer.fill();
+        buffer.fill(self.rules.unknown);
         buffer
     }
 
@@ -537,7 +542,7 @@ impl Decoder {
         // damage or a wrong plan; without samples the picture would wait for them forever
         sources()
             .filter(|buffer| buffer.is_left_out())
-            .for_each(|buffer| buffer.fill());
+            .for_each(|buffer| buffer.fill(self.rules.unknown));
         self.workers.decode(coded);
     }
 
@@ -561,7 +566,7 @@ impl Decoder {
         let Some(half) = self.half.take() else { return };
         let Some(field) = half.header.field else { return };
         self.workers.wait();
-        half.buffer.fill();
+        half.buffer.fill(self.rules.unknown);
         self.output.push(Shown {
             buffer: half.buffer,
             order: half.orders[field as usize],

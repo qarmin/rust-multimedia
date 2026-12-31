@@ -9,7 +9,11 @@ use std::{
 };
 
 use crate::decoders::{
-    common::media::{Chroma, LostBlocks},
+    common::{
+        Shade,
+        media::{Chroma, LostBlocks},
+        unknown_sample,
+    },
     h264::{decoding::Canvas, parameters::sequence::Sequence, slice_header::Parity},
 };
 
@@ -323,9 +327,9 @@ impl<S: Sample> Band<S> {
         }
     }
 
-    pub(crate) fn grey(shape: &Shape) -> Self {
+    pub(crate) fn plain(shape: &Shape, shade: Option<Shade>) -> Self {
         let mut band = Self::new(shape, true, &vec![Motion::INTRA; shape.width * shape.band_height]);
-        band.samples.fill(S::new(1 << (shape.bit_depth - 1)));
+        band.samples.fill(S::new(unknown_sample(shade, shape.bit_depth)));
         band
     }
 }
@@ -356,12 +360,12 @@ impl<S: Sample> Picture<S> {
         let _ = self.bands[index].set(Arc::new(band));
     }
 
-    /// Makes grey what nobody decodes any more, so that nobody waits for it. All of that is the same band, as large
+    /// Fills what nobody decodes any more, so that nobody waits for it. All of that is the same band, as large
     /// pictures would take long to fill when somebody wants to stop.
-    pub(crate) fn fill(&self) {
-        let grey = OnceLock::new();
+    pub(crate) fn fill(&self, shade: Option<Shade>) {
+        let plain = OnceLock::new();
         for band in &self.bands {
-            band.get_or_init(|| Arc::clone(grey.get_or_init(|| Arc::new(Band::grey(&self.shape)))));
+            band.get_or_init(|| Arc::clone(plain.get_or_init(|| Arc::new(Band::plain(&self.shape, shade)))));
         }
     }
 
@@ -494,19 +498,19 @@ impl FrameBuffer {
         self.unfinished.load(Ordering::Acquire) == 0
     }
 
-    /// Makes everything grey that is not decoded.
-    pub(crate) fn fill(&self) {
-        fn fill_all<S: Sample>(components: &[Layout<S>]) {
+    /// Fills everything that is not decoded, with grey if nothing else is asked for.
+    pub(crate) fn fill(&self, shade: Option<Shade>) {
+        fn fill_all<S: Sample>(components: &[Layout<S>], shade: Option<Shade>) {
             for layout in components {
                 match layout {
-                    Layout::Frame(picture) => picture.fill(),
-                    Layout::Fields(fields) => fields.iter().for_each(Picture::fill),
+                    Layout::Frame(picture) => picture.fill(shade),
+                    Layout::Fields(fields) => fields.iter().for_each(|picture| picture.fill(shade)),
                 }
             }
         }
         match &self.samples {
-            Samples::Narrow(components) => fill_all(components),
-            Samples::Wide(components) => fill_all(components),
+            Samples::Narrow(components) => fill_all(components, shade),
+            Samples::Wide(components) => fill_all(components, shade),
         }
     }
 }

@@ -10,7 +10,7 @@ use crate::decoders::{
         layout::Layout,
         output::Stage,
         picture::{ListEntry, Output, Reference},
-        picture_buffer::{Candidate, NewPicture, PictureBuffer, References},
+        picture_buffer::{Candidate, KnownPicture, NewPicture, PictureBuffer, References},
         picture_decoder::{PictureJob, Report, Slice, SliceSegment, Workspace},
         picture_set::PictureSet,
         planner::{Planned, PlannedSegment, PlannedSlice, RawSegment},
@@ -68,6 +68,7 @@ pub trait SequenceDecoder: Send {
     fn finish(&mut self, stage: &mut Stage);
     /// Numbers of the pictures that later ones may refer to.
     fn references(&self) -> Vec<u64>;
+    fn candidates(&self) -> Vec<KnownPicture>;
     /// Numbers of the pictures that are not done with, as later ones may refer to them or they wait to be shown.
     fn held(&self) -> Vec<u64>;
 }
@@ -321,6 +322,10 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
 
     fn references(&self) -> Vec<u64> {
         self.buffer.references().collect()
+    }
+
+    fn candidates(&self) -> Vec<KnownPicture> {
+        self.buffer.candidates()
     }
 
     fn held(&self) -> Vec<u64> {

@@ -30,6 +30,15 @@ struct Stored<F: Format> {
     is_left_out: bool,
 }
 
+/// A picture that later ones may refer to, as headers know it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownPicture {
+    /// Picture order count.
+    pub order: i32,
+    pub pts: Option<i64>,
+    pub is_long_term: bool,
+}
+
 /// References of a picture in the three groups that lists are made of.
 pub struct References<F: Format> {
     pub before: Vec<Candidate<F>>,
@@ -253,6 +262,17 @@ impl<F: Format> PictureBuffer<F> {
     /// What shows through where blocks of a picture are lost.
     pub fn substitute(&self, order: i32) -> Option<Arc<Reference<F>>> {
         self.nearest(order, false).map(|stored| Arc::clone(&stored.picture))
+    }
+
+    /// Those that the next picture may refer to.
+    pub fn candidates(&self) -> Vec<KnownPicture> {
+        let references = self.stored.iter().filter(|stored| stored.is_reference);
+        let known = |stored: &Stored<F>| KnownPicture {
+            order: stored.picture.order,
+            pts: stored.pts,
+            is_long_term: stored.is_long_term,
+        };
+        references.map(known).collect()
     }
 
     /// Numbers of the pictures that later ones may refer to.

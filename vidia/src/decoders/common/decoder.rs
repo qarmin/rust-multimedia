@@ -13,14 +13,45 @@ pub enum Shade {
     Bright,
 }
 
+impl Shade {
+    #[cfg(any(feature = "h264", feature = "hevc"))]
+    pub(crate) const fn sample(self, bit_depth: u32) -> i32 {
+        match self {
+            Self::Dark => 0,
+            Self::Bright => (1 << bit_depth) - 1,
+        }
+    }
+}
+
+/// What a sample is that nothing tells: grey, unless somebody wants to know which ones these are.
+#[cfg(any(feature = "h264", feature = "hevc"))]
+pub(crate) const fn unknown_sample(shade: Option<Shade>, bit_depth: u32) -> i32 {
+    match shade {
+        Some(shade) => shade.sample(bit_depth),
+        None => 1 << (bit_depth - 1),
+    }
+}
+
 /// A packet with a picture that has the same place as the original one and the part of it that can be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StandIn {
     pub data: Vec<u8>,
     /// Numbers of the slices that only repeat the pictures around them.
     pub empty: Vec<usize>,
     /// Otherwise nothing was wrong inside of it, so that none of it is trusted.
     pub has_fault: bool,
+    /// Share of the picture that neither its data nor another picture tells. Something plain is there.
+    pub unknown: f64,
+}
+
+/// Whether the pictures that a picture is predicted from are there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum References {
+    Present,
+    /// Some are not. The same packet that takes the nearest ones for them.
+    Replaced(Vec<u8>),
+    /// There is nothing to take in their place.
+    Missing,
 }
 
 pub trait VideoDecoder {
@@ -62,12 +93,22 @@ pub trait VideoDecoder {
     /// frames are the same for any number. Decoders that can do neither ignore it.
     fn set_threads(&mut self, _count: usize) {}
 
-    /// What takes the place of this damaged packet, as others need its picture. `None` for pictures that are predicted from
-    /// nothing, for those whose headers cannot be read, and for codecs where this does not exist.
+    /// What takes the place of this damaged packet, as others need its picture. `None` for those whose headers cannot be read, and
+    /// for codecs where this does not exist, for H.264 also for pictures that are predicted from nothing.
     fn stand_in(&mut self, _packet: &Packet<'_>) -> Option<StandIn> {
         None
     }
 
+    /// Whether the packet can come next. Other decoders of HEVC refuse a picture that lacks a reference, and then all that need
+    /// it. Decoders of other codecs do not tell.
+    fn references(&mut self, _packet: &Packet<'_>) -> References {
+        References::Present
+    }
+
     /// Fills these slices of the next packet instead of predicting them. Only decoders with [`stand_in`](Self::stand_in) do it.
     fn shade_next(&mut self, _shade: Shade, _slices: &[usize]) {}
+
+    /// From now on samples that damage took away, and that other decoders do not take from an earlier picture either, are filled
+    /// with this shade. What differs between two shades is not known. Only H.264 does it.
+    fn shade_unknown(&mut self, _shade: Shade) {}
 }

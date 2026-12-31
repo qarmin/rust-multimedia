@@ -48,6 +48,122 @@ impl Cut {
     }
 }
 
+/// Goes on with the data of a slice where it was cut, so that the same slice has other blocks from there on.
+#[cfg(feature = "hevc")]
+pub(crate) struct Continuation {
+    /// The lower end of the range, whose lowest bit is the last one before `position`.
+    bytes: Vec<u8>,
+    position: usize,
+    range: u32,
+}
+
+#[cfg(feature = "hevc")]
+impl Continuation {
+    /// Behind nothing.
+    pub(crate) fn new() -> Self {
+        Self {
+            bytes: vec![0; RANGE_BITS.div_ceil(u8::BITS) as usize],
+            position: RANGE_BITS as usize,
+            range: INITIAL_RANGE,
+        }
+    }
+
+    pub(crate) fn behind(cut: &Cut, payload: &[u8]) -> Option<Self> {
+        let (range, offset) = cut.arithmetic?;
+        let mut bytes = payload.get(..cut.position.div_ceil(8))?.to_vec();
+        let place = Self::place(cut.position);
+        let last = bytes.last_mut()?;
+        *last = *last >> place << place;
+        // what was read is the lower end and the offset from it
+        let mut borrow = offset << place;
+        for byte in bytes.iter_mut().rev() {
+            let (rest, is_below) = byte.overflowing_sub(borrow as u8);
+            *byte = rest;
+            borrow = (borrow >> 8) + u32::from(is_below);
+        }
+        (borrow == 0).then_some(Self {
+            bytes,
+            position: cut.position,
+            range,
+        })
+    }
+
+    /// Of the last bit in its byte, from the right.
+    const fn place(position: usize) -> u32 {
+        (position.wrapping_neg() % 8) as u32
+    }
+
+    fn raise(&mut self, by: u32) {
+        let mut carry = by << Self::place(self.position);
+        for byte in self.bytes.iter_mut().rev() {
+            if carry == 0 {
+                break;
+            }
+            let sum = u32::from(*byte) + (carry & 0xFF);
+            *byte = sum as u8;
+            carry = (carry >> 8) + (sum >> 8);
+        }
+    }
+
+    fn lengthen(&mut self) {
+        self.position += 1;
+        if self.bytes.len() * 8 < self.position {
+            self.bytes.push(0);
+        }
+    }
+
+    fn renormalise(&mut self) {
+        while self.range < LEAST_RANGE {
+            self.range *= 2;
+            self.lengthen();
+        }
+    }
+
+    /// See [`ArithmeticWriter::decide`].
+    pub(crate) fn decide(&mut self, ranges: [u8; 4], is_least: bool) {
+        let least = least(ranges, self.range);
+        self.range -= least;
+        if is_least {
+            self.raise(self.range);
+            self.range = least;
+        }
+        self.renormalise();
+    }
+
+    /// A bin of equal probabilities.
+    pub(crate) fn bypass(&mut self, bin: bool) {
+        self.lengthen();
+        if bin {
+            self.raise(self.range);
+        }
+    }
+
+    /// A bin that says that nothing ends here.
+    pub(crate) fn go_on(&mut self) {
+        self.range -= END;
+        self.renormalise();
+    }
+
+    /// The bin that ends a slice or a part, with the bit that ends its data.
+    pub(crate) fn end(mut self) -> Vec<u8> {
+        self.raise(self.range - END);
+        if let Some(last) = self.bytes.last_mut() {
+            *last |= 1 << Self::place(self.position);
+        }
+        self.bytes
+    }
+}
+
+/// Part of the range for the less probable value.
+fn least([a, b, c, d]: [u8; 4], range: u32) -> u32 {
+    u32::from(match range >> 6 & 3 {
+        0 => a,
+        1 => b,
+        2 => c,
+        _ => d,
+    })
+}
+
 /// Clause 9.3.4 of H.264, clause 9.3.4 of HEVC.
 pub(crate) struct ArithmeticWriter<'a> {
     bits: &'a mut BitWriter,
@@ -71,13 +187,7 @@ impl<'a> ArithmeticWriter<'a> {
 
     /// `ranges` are those of the less probable value by the two bits behind the highest one of the range.
     pub(crate) fn decide(&mut self, ranges: [u8; 4], is_least: bool) {
-        let [a, b, c, d] = ranges;
-        let least = u32::from(match self.range >> 6 & 3 {
-            0 => a,
-            1 => b,
-            2 => c,
-            _ => d,
-        });
+        let least = least(ranges, self.range);
         self.range -= least;
         if is_least {
             self.low += self.range;
@@ -126,6 +236,32 @@ impl<'a> ArithmeticWriter<'a> {
         }
         for _ in 0..std::mem::take(&mut self.outstanding) {
             self.bits.u(1, (!bit).into());
+        }
+    }
+}
+
+#[cfg(all(test, feature = "hevc"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_continuation_of_nothing_writes_the_same() {
+        const RANGES: [[u8; 4]; 2] = [[128, 167, 197, 227], [6, 8, 9, 11]];
+        for count in 0..200_usize {
+            let mut bits = BitWriter::default();
+            let mut writer = ArithmeticWriter::new(&mut bits);
+            let mut continuation = Continuation::new();
+            for bin in 0..count {
+                let (ranges, is_least) = (RANGES[bin % 5 / 4], bin * bin % 7 < 3);
+                writer.decide(ranges, is_least);
+                continuation.decide(ranges, is_least);
+                if bin % 11 == 10 {
+                    writer.terminate(false);
+                    continuation.go_on();
+                }
+            }
+            writer.terminate(true);
+            assert_eq!(continuation.end(), bits.take(), "{count}");
         }
     }
 }
