@@ -407,6 +407,17 @@ impl Segmenter {
         self.is_leading.is_some()
     }
 
+    /// Whether a unit of the packet looks like a part of a picture. Codecs without units do not tell.
+    #[cfg(feature = "repair")]
+    pub(crate) fn may_hold_picture(&self, packet: &Packet<'_>) -> bool {
+        #[cfg(any(feature = "h264", feature = "hevc"))]
+        if let Some(nal) = &self.nal {
+            return nal.all_slices(&packet.data, |_| true);
+        }
+        let _ = (self, packet);
+        true
+    }
+
     /// Whether the packet, when it follows a restart directly, belongs to the pictures before that. A decoder that
     /// started there leaves it out without an error.
     pub(crate) fn is_leading(&self, packet: &Packet<'_>) -> bool {

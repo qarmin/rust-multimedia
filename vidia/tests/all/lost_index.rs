@@ -50,6 +50,7 @@ fn without_index(name: &str) -> Vec<u8> {
 fn options() -> RepairOptions {
     RepairOptions {
         threads: Threads::new(4),
+        only_whole: true,
         ..RepairOptions::default()
     }
 }

@@ -1,7 +1,7 @@
 //! Files that a transfer changed in a way that can be taken back exactly: the chunks of an answer of HTTP were stored with
 //! their sizes in between, or a transfer as text put a carriage return in front of every line feed.
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use super::{Method, Outcome, RepairOptions, Repaired, repair_untransferred};
 use crate::{
@@ -57,6 +57,7 @@ impl Original {
             frames_kept: pictures,
             frames_lost: 0,
             frames_flawed: 0,
+            time_taken_out: Duration::ZERO,
             frames_described: None,
             other_packets: others,
             sound_lost: Some(0),

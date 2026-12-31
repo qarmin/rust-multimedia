@@ -20,8 +20,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         Outcome::Repaired(repaired) => {
             repaired.output.save(target, Existing::Keep, &Control::default())?;
             println!(
-                "{} frames kept, {} left out",
-                repaired.frames_kept, repaired.frames_lost
+                "{} whole frames, {} damaged ones kept, {} left out",
+                repaired.frames_kept,
+                repaired.frames_flawed,
+                repaired.frames_lost - repaired.frames_flawed
             );
         }
         Outcome::Unrecoverable(reason) | Outcome::Unsupported(reason) => println!("not repaired: {reason}"),

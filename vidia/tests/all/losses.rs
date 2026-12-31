@@ -42,6 +42,7 @@ fn no_picture_shows_what_wiped_sectors_took() {
                 let data = wiped(&original, start, sectors * SECTOR);
                 let options = RepairOptions {
                     threads: Threads::new(4),
+                    only_whole: true,
                     ..RepairOptions::default()
                 };
                 if let Outcome::Repaired(result) = repair(&data, &options).unwrap() {

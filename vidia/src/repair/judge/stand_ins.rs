@@ -37,6 +37,8 @@ struct Loss {
     /// Kept as they are, as others need them.
     flawed: HashSet<usize>,
     left_out: HashSet<usize>,
+    /// Of these, the ones whose header cannot be read. They lead a decoder astray that has to go on to whole pictures.
+    hinders: HashSet<usize>,
 }
 
 impl Loss {
@@ -83,6 +85,7 @@ pub(super) fn rescue(
                     .map(|(place, stand_in)| (place, stand_in.data)),
             );
             better.flawed.extend(loss.flawed);
+            better.hinders.extend(loss.hinders);
         }
     }
     if better.places.len() < bad.places.len() && decodes(track, packets, segment, options, &better)? {
@@ -221,6 +224,7 @@ impl Judge<'_> {
             for (place, packet) in self.members() {
                 if unreadable.contains(&place) {
                     loss.left_out.insert(place);
+                    loss.hinders.insert(place);
                     last = None;
                     continue;
                 }

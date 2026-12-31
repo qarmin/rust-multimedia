@@ -121,7 +121,17 @@ def measure(program: Path, sample: str, mask: int) -> tuple[Row, list[Loss]]:
             damaged[offset] ^= mask
             paths.append(folder / f"{offset}{source.suffix}")
             paths[-1].write_bytes(damaged)
-        command = [str(program), "repair", "--json", "--force", "--threads", "1", "-o", str(folder / "out")]
+        command = [
+            str(program),
+            "repair",
+            "--only-whole",
+            "--json",
+            "--force",
+            "--threads",
+            "1",
+            "-o",
+            str(folder / "out"),
+        ]
         answers = subprocess.run(
             [*command, *map(str, paths)], capture_output=True, text=True, check=False, timeout=TIMEOUT_SECONDS
         ).stdout

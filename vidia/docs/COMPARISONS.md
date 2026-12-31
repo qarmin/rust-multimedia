@@ -16,7 +16,7 @@ How well damage is noticed next to `ffmpeg -v error` is measured in [results/DET
 | playback, filters, protocols | no | yes |
 | verdict about a file | yes: intact, damaged or unsupported, with an exit code | partial: messages in a log, many kinds of damage are concealed in silence |
 | place of the damage | byte in the file and time | partial: only some messages have either |
-| repair by leaving out damaged pictures | yes, without encoding again | partial: `-c copy` writes damaged packets too |
+| repair that keeps damaged pictures or leaves them out | yes, without encoding again | partial: `-c copy` writes damaged packets too |
 | MP4 without its index (`moov`) | partial: H.264, HEVC, ProRes, DNxHD and Motion JPEG, with sound in AAC, AC-3, MPEG audio, AMR or without compression | no |
 | MP4 whose index does not fit the data | yes, for bytes that were added or lost | no |
 | encoding a file again (`encode`) | partial: MP4 and Matroska keep their sound, subtitles, chapters, times, rotation and shape; cut, crop (black bars found by itself), scale, take out noise, make interlaced pictures progressive (one for each frame or for each field), fewer pictures a second, stop when it gets no smaller, decode the new file before it replaces the old one (`--verify`); files of other containers become one of these with their sound (AAC, MPEG layers, AC-3, Opus, FLAC, ALAC, uncompressed; DTS, Vorbis and WMA only in Matroska), and between MP4 and Matroska also with the words of subtitles that are text (styles are lost), chapters, title, common tags (artist, date, comment and the like), names and languages of the tracks; captions of television and HDR10+ go along into H.264, HEVC and AV1; 8 bits, HEVC and AV1 also 10, no other filters | yes |

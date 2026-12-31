@@ -343,7 +343,7 @@ def measure(name: str, kind: str, arguments: argparse.Namespace) -> Result | Non
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
     path.write_bytes(damaged)
-    command = [str(arguments.program), "repair", "--force", "--verify", "--json", str(path)]
+    command = [str(arguments.program), "repair", "--only-whole", "--force", "--verify", "--json", str(path)]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
         report = json.loads(result.stdout)
@@ -392,7 +392,7 @@ def cell(result: Result | None) -> str:
 
 INTRO = (
     "Written by `uv run scripts/measure_damage.py --write`: files of 20 seconds that ffmpeg made, damaged as disks, transfers, "
-    "carving and power losses do it (`KINDS` in the script), and repaired without a reference. Each cell is the share of the "
+    "carving and power losses do it (`KINDS` in the script), and repaired with `--only-whole` and without a reference. Each cell is the share of the "
     "pictures, compared bit by bit after decoding with ffmpeg, and of the packets of sound that the new file has, in percent. "
     '`-` means that nothing was recovered, `=` that the file was called intact, "wrong" counts pictures that are none of the '
     "original, `!` marks files that `check` still calls damaged. A hole also takes the pictures predicted from what was in it. An "

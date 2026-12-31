@@ -1,7 +1,7 @@
 //! Repair of damaged files: what is left of the original is written into a new, valid file of the same container.
 //!
-//! Nothing is encoded again. Packets that are cut off or cannot be decoded are left out together with the pictures
-//! predicted from them, so every picture of the result is one of the original.
+//! Nothing is encoded again. Damaged pictures stay with their damage, as they may still show something, and only what holds no
+//! picture at all is left out. With [`RepairOptions::only_whole`] every picture of the result is one of the original.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -9,7 +9,7 @@
 //!
 //! let file = vidia::MappedFile::open("broken.mp4")?;
 //! if let Outcome::Repaired(result) = repair(&file, &RepairOptions::default())? {
-//!     println!("{} pictures kept, {} lost", result.frames_kept, result.frames_lost);
+//!     println!("{} whole pictures, {} damaged", result.frames_kept, result.frames_flawed);
 //!     result.output.save("repaired.mp4", vidia::Existing::Keep, &vidia::Control::default())?;
 //! }
 //! # Ok(())
@@ -19,6 +19,7 @@
 #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
 mod bare;
 mod finder;
+mod gaps;
 #[cfg(all(feature = "mp4", any(feature = "dnxhd", feature = "mjpeg", feature = "prores")))]
 mod intra;
 mod judge;
@@ -52,7 +53,7 @@ mod transfer;
 ))]
 mod undescribed;
 
-use std::{fmt, iter};
+use std::{fmt, iter, time::Duration};
 
 pub use reference::Reference;
 
@@ -78,8 +79,10 @@ pub struct RepairOptions {
     pub control: Control,
     /// One unless said otherwise. The same `Threads` can serve several files at once.
     pub threads: Threads,
-    /// Keep packets that were read but do not decode without errors. More of the video remains, with visible damage.
-    pub keep_damaged: bool,
+    /// Leave out damaged pictures and those predicted from them. What is left has no visible damage, but more and longer gaps.
+    pub only_whole: bool,
+    /// Leave all times as they are. Otherwise a stretch in which damage left neither pictures nor sound shrinks to a second.
+    pub keep_gaps: bool,
     /// An intact file from the same camera or program, for files that lost the description of their video.
     pub reference: Option<Reference>,
     /// Do not search for the settings of a video that neither the file nor a reference describes. The search takes seconds, on a
@@ -139,13 +142,15 @@ impl fmt::Display for Method {
 pub struct Repaired<'a> {
     pub output: Output<'a>,
     pub method: Method,
-    /// Coded pictures in the new file.
+    /// Whole coded pictures in the new file.
     pub frames_kept: u64,
-    /// Coded pictures that were readable but left out. What a cut file lacks is not known and not counted.
+    /// Coded pictures that were readable but are damaged or predicted from such. What a cut file lacks is not known and not counted.
     pub frames_lost: u64,
-    /// Of the lost ones, those that are in the new file all the same, as whole pictures behind them need them: damaged ones without
-    /// their unreadable part, which shows the picture before instead, and some that are predicted from these.
+    /// Of the lost ones, those that are in the new file all the same, with visible damage. With [`RepairOptions::only_whole`] these are
+    /// only pictures that whole ones behind them need, without their unreadable part, which shows the picture before instead.
     pub frames_flawed: u64,
+    /// Of the gaps that damage made, so that the new file is that much shorter.
+    pub time_taken_out: Duration,
     /// Coded pictures that the description of the damaged file tells of, those that a cut file lacks included. `None` where the
     /// container keeps no such number (only MP4 and AVI do), where it makes no sense or is lost with the description.
     pub frames_described: Option<u64>,
@@ -160,6 +165,13 @@ pub struct Repaired<'a> {
     /// make no difference to the decoding are only the usual ones: the cropping, and rarely colours or the depth of samples,
     /// may differ from the original.
     pub has_guessed_settings: bool,
+}
+
+impl Repaired<'_> {
+    /// Nobody can tell whether better settings or another way to read the file would have given whole ones.
+    const fn is_all_flawed(&self) -> bool {
+        self.frames_kept == 0 && self.frames_flawed > 0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -239,10 +251,16 @@ fn repair_checked<'a>(data: &'a [u8], report: &Report, options: &RepairOptions) 
     }
     let mended = with_mended_description(data, options)?;
     let is_misdescribed = matches!(mended, Mended::Useless);
+    // taken when nothing gives a whole picture
+    let mut flawed = None;
     if let Mended::Repaired(result) = mended {
-        let result = with_best_settings(data, *result, options)?;
-        options.control.finish();
-        return Ok(Outcome::Repaired(Box::new(result)));
+        if result.is_all_flawed() {
+            flawed = Some(result);
+        } else {
+            let result = with_best_settings(data, *result, options)?;
+            options.control.finish();
+            return Ok(Outcome::Repaired(Box::new(result)));
+        }
     }
     let attempts = opened.map(|demuxer| (Method::Rewritten, demuxer)).into_iter();
     let search = || {
@@ -262,12 +280,16 @@ fn repair_checked<'a>(data: &'a [u8], report: &Report, options: &RepairOptions) 
         };
         let mut kinds = demuxer.info().tracks.iter().map(|track| &track.kind);
         let is_understood = kinds.any(|kind| !matches!(kind, TrackKind::Other));
-        let result = salvage::salvage(demuxer, data, method, report, &options.for_part(share));
+        let result = salvage::salvage_flawed(demuxer, data, method, report, &options.for_part(share));
         options.control.check()?;
         match result {
             // the packets of a track whose damaged description hides that nothing in it can be decoded
             Ok(Some(result)) if is_misdescribed && !is_understood && result.frames_kept == 0 => {
                 "no picture could be decoded".clone_into(&mut reason);
+            }
+            Ok(Some(result)) if result.is_all_flawed() => {
+                "no picture could be decoded".clone_into(&mut reason);
+                flawed.get_or_insert_with(|| Box::new(result));
             }
             Ok(Some(result)) => {
                 let result = with_best_settings(data, result, options)?;
@@ -294,7 +316,7 @@ fn repair_checked<'a>(data: &'a [u8], report: &Report, options: &RepairOptions) 
     }
     options.control.check()?;
     options.control.finish();
-    Ok(Outcome::Unrecoverable(reason))
+    Ok(flawed.map_or(Outcome::Unrecoverable(reason), Outcome::Repaired))
 }
 
 /// The same with settings found by trying them out, when those of the file are damaged.
@@ -388,7 +410,7 @@ fn salvage_mended<'a: 'b, 'b>(
 ) -> Result<Mended<'a>> {
     let options = options.for_part(REWRITE_SHARE);
     let method = Method::DescriptionMended;
-    let result = salvage::salvage(demuxer, data, method, None, &options);
+    let result = salvage::salvage_flawed(demuxer, data, method, None, &options);
     options.control.check()?;
     let Ok(Some(result)) = result else {
         return Ok(Mended::Useless);

@@ -45,9 +45,12 @@ pub(crate) struct Args {
     output: Option<PathBuf>,
     #[command(flatten)]
     replace: ReplaceArgs,
-    /// Keep pictures that decode with errors: less is missing, but damage is visible
+    /// Leave out damaged pictures and those predicted from them: no damage is visible, but more is missing
     #[arg(long)]
-    keep_damaged: bool,
+    only_whole: bool,
+    /// Leave all times as they are, instead of shortening stretches that lost pictures and sound to a second
+    #[arg(long)]
+    keep_gaps: bool,
     /// Intact file from the same camera or program, for files that lost the description of their video
     #[arg(long)]
     reference: Option<PathBuf>,
@@ -80,7 +83,8 @@ pub(crate) fn run(args: &Args) -> Result<ExitCode, Box<dyn Error>> {
     let watch = Watch::start();
     let options = RepairOptions {
         threads: args.threads.get(),
-        keep_damaged: args.keep_damaged,
+        only_whole: args.only_whole,
+        keep_gaps: args.keep_gaps,
         reference: reference(args.reference.as_deref())?,
         only_known_settings: args.only_known_settings,
         ..RepairOptions::default()
@@ -142,6 +146,7 @@ fn repair_file(path: &Path, args: &Args, options: &RepairOptions) -> Result<Done
                 "frames_kept": repaired.frames_kept,
                 "frames_lost": repaired.frames_lost,
                 "frames_flawed": repaired.frames_flawed,
+                "time_taken_out": repaired.time_taken_out.as_secs_f64(),
                 "frames_described": repaired.frames_described,
                 "other_packets": repaired.other_packets,
                 SOUND_LOST: repaired.sound_lost,

@@ -247,6 +247,7 @@ fn gaps_are_no_wrong_times() {
     let options = RepairOptions {
         reference: Some(Reference::new(&data, Limits::default()).unwrap()),
         only_known_settings: true,
+        only_whole: true,
         ..RepairOptions::default()
     };
     let block = data.len() / 10;

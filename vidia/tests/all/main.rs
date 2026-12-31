@@ -8,6 +8,7 @@ mod control;
 mod corpus;
 mod crop;
 mod damaged_fields;
+mod damaged_pictures;
 mod edit;
 mod encode;
 mod encrypted;

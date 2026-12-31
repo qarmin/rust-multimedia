@@ -62,7 +62,7 @@ pub(super) fn with_new_settings<'a>(
     /// With wrong settings few pictures decode, or only some of each group.
     const SHARE: u64 = 3;
     let is_strange = known.frames_lost >= LEAST_LOST && known.frames_lost * SHARE > known.frames_kept;
-    if !is_strange || options.only_known_settings || options.keep_damaged {
+    if !is_strange || options.only_known_settings {
         return Ok(None);
     }
     let result = match ContainerFormat::detect(data) {

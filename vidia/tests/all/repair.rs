@@ -48,8 +48,13 @@ fn noise(length: usize, seed: u32) -> Vec<u8> {
     (0..length).map(|_| next()).collect()
 }
 
+/// Without damaged pictures, so that every one can be looked for in the original.
 fn fix(data: &[u8]) -> Outcome<'_> {
-    repair(data, &RepairOptions::default()).unwrap()
+    let options = RepairOptions {
+        only_whole: true,
+        ..RepairOptions::default()
+    };
+    repair(data, &options).unwrap()
 }
 
 pub(crate) fn fixed(data: &[u8]) -> Repaired<'_> {
@@ -299,24 +304,6 @@ fn settings_outlive_the_packet_that_had_them() {
     let result = fixed(&data);
     assert_eq!((result.frames_kept, result.verified), (PICTURES_LEFT, true));
     assert_faithful("mpeg4/simple.avi", &healthy, &result);
-}
-
-#[test]
-fn damaged_pictures_stay_on_request() {
-    let mut data = read("h264/main_cabac_b.mp4");
-    let start = data.len() / 2;
-    data[start..start + 64].fill(0x55);
-    let options = RepairOptions {
-        keep_damaged: true,
-        ..RepairOptions::default()
-    };
-    let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {
-        panic!("not repaired");
-    };
-    assert_eq!(
-        (result.frames_kept, result.frames_lost, result.verified),
-        (14, 0, false)
-    );
 }
 
 #[test]

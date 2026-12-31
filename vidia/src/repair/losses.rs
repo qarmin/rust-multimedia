@@ -26,11 +26,29 @@ pub(super) struct Doubts {
     pub(super) damaged: HashSet<u64>,
     /// Something is missing in front of the packet, on which it may depend.
     pub(super) behind_loss: HashSet<u64>,
+    /// Damage lies somewhere in front of the packet, whether it needs what was there or not.
+    pub(super) behind_damage: HashSet<u64>,
 }
 
 impl Doubts {
     pub(super) fn contains(&self, offset: u64) -> bool {
         self.damaged.contains(&offset) || self.behind_loss.contains(&offset)
+    }
+
+    /// Finds packets whose times leave room for much more than what is between them, next to damage.
+    pub(super) fn add_damage(&mut self, track: &Track, packets: &[Packet<'_>], behind_errors: &[usize], data: &[u8]) {
+        const LONG: f64 = 1.0;
+        let near_errors = behind_errors.iter().flat_map(|&place| place..place + MOST_UNFINISHED);
+        let mut unread = data.len().saturating_mul(2);
+        let time = |packet: &Packet<'_>| packet.dts.or(packet.pts);
+        let behind_holes = (1..packets.len()).filter(|&place| {
+            let step = || time(packets.get(place)?)?.checked_sub(time(packets.get(place - 1)?)?);
+            step().is_some_and(|step| track.time_base.seconds(step) > LONG)
+                && has_hole_in_front(data, packets, place, &mut unread)
+        });
+        let places = near_errors.chain(behind_holes);
+        let offsets = places.filter_map(|place| Some(packets.get(place)?.offset));
+        self.behind_damage.extend(offsets);
     }
 
     /// `behind_errors` are the places of the first packets behind each damage of the container.

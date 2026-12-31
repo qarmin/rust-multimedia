@@ -93,7 +93,7 @@ pub(super) fn judge(
             let packets = packets.get(segment.packets.clone()).unwrap_or_default();
             let bad = if segment.is_suspicious {
                 let mut bad = bad_packets(track, packets, doubts, segment, options)?;
-                if let Some(bad) = bad.as_mut().filter(|_| !options.keep_damaged) {
+                if let Some(bad) = bad.as_mut() {
                     stand_ins::rescue(track, packets, doubts, segment, options, bad)?;
                 }
                 meter.add(packets.len() as u64);
@@ -119,28 +119,32 @@ pub(super) fn judge(
         verified: true,
         ..Judgement::default()
     };
+    let empty = without_picture(track, packets);
     for (range, bad) in judged {
         judgement.verified &= bad.as_ref().is_some_and(|bad| !bad.leaves_doubt);
         let bad = bad.unwrap_or_default();
         for (place, packet) in packets.get(range).unwrap_or_default().iter().enumerate() {
-            let is_kept = options.keep_damaged || !bad.places.contains(&place);
-            judgement.verified &= !(is_kept && bad.places.contains(&place));
-            *(if is_kept {
+            let is_whole = !bad.places.contains(&place);
+            *(if is_whole {
                 &mut judgement.kept
             } else {
                 &mut judgement.lost
             }) += 1;
-            let is_left_out = !is_kept && bad.is_left_out(place);
-            judgement.flawed += u64::from(!is_kept && !is_left_out);
-            judgement
-                .fates
-                .insert(name(packet), (!is_left_out).then_some(packet.key));
+            let is_unproven = bad.is_left_out(place);
+            let stays =
+                !is_unproven || !options.only_whole && !bad.hinders.contains(&place) && !empty.contains(&name(packet));
+            if stays && !is_whole {
+                judgement.verified &= !is_unproven;
+                judgement.flawed.insert(name(packet));
+            }
+            judgement.fates.insert(name(packet), stays.then_some(packet.key));
             let stand_in = bad.stand_ins.get(&place).cloned();
             judgement.stand_ins.extend(stand_in.map(|data| (name(packet), data)));
         }
     }
+    leave_out_before_key(track, packets, &mut judgement);
     let is_seen = report.is_some_and(|report| report.frames > 0);
-    if !is_seen && !options.keep_damaged && shows_nothing(track, packets, &judgement, options)? {
+    if !is_seen && shows_nothing(track, packets, &judgement, options)? {
         return Ok(Judgement {
             fates: packets.iter().map(|packet| (name(packet), None)).collect(),
             lost: packets.len() as u64,
@@ -159,6 +163,32 @@ pub(super) fn judge(
         }
     }
     Ok(judgement)
+}
+
+/// Packets in which damage left nothing that a decoder could show.
+fn without_picture(track: &Track, packets: &[Packet<'_>]) -> HashSet<super::salvage::Name> {
+    let mut segmenter = Segmenter::new(track);
+    let is_empty = |packet: &&Packet<'_>| {
+        segmenter.observe(packet);
+        check::is_wiped(track, packet) || !segmenter.may_hold_picture(packet)
+    };
+    packets.iter().filter(is_empty).map(name).collect()
+}
+
+/// Damaged pictures in front of the first key picture show nothing but grey.
+fn leave_out_before_key(track: &Track, packets: &[Packet<'_>], judgement: &mut Judgement) {
+    let stays = |packet: &&Packet<'_>| judgement.fate(packet).is_some();
+    let is_start =
+        |packet: &Packet<'_>| !judgement.flawed.contains(&name(packet)) || packet.key && is_key(track, packet);
+    let Some(start) = packets.iter().filter(stays).position(is_start) else {
+        return;
+    };
+    let early: Vec<_> = packets.iter().filter(stays).take(start).map(name).collect();
+    for name in early {
+        judgement.fates.insert(name, None);
+        judgement.stand_ins.remove(&name);
+        judgement.flawed.remove(&name);
+    }
 }
 
 fn segments(track: &Track, packets: &[Packet<'_>], doubts: &Doubts, report: Option<&Report>) -> Vec<Segment> {
@@ -303,6 +333,8 @@ struct Bad {
     stand_ins: BTreeMap<usize, Vec<u8>>,
     /// Those that stay nevertheless, as others need them.
     flawed: HashSet<usize>,
+    /// Those without which the pictures behind them are known to be whole.
+    hinders: HashSet<usize>,
     /// Some pictures of the rest may still not decode.
     leaves_doubt: bool,
 }

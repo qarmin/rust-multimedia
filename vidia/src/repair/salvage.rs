@@ -2,12 +2,19 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Method, RepairOptions, Repaired, finder::find_pictures, judge, losses::Doubts};
+use super::{
+    Method, RepairOptions, Repaired,
+    finder::find_pictures,
+    gaps::{Gaps, Moments},
+    judge,
+    losses::Doubts,
+};
 use crate::{
     check::{CheckOptions, ProblemKind, Report, is_wiped, sound::Sounds},
     codecs::Segmenter,
     containers::rewrite::{BoxedRewrite, Changes, Choice, Kept},
     error::{Error, Result},
+    format::ContainerFormat,
     media::{Packet, Track, TrackKind, VideoCodec},
 };
 
@@ -28,7 +35,7 @@ pub(super) struct Judgement {
     pub(super) verified: bool,
     pub(super) beginning: Option<Beginning>,
     /// Of the lost ones, those that stay as others need them. They have a fate as if they were kept.
-    pub(super) flawed: u64,
+    pub(super) flawed: HashSet<Name>,
     /// New data of some of these.
     pub(super) stand_ins: HashMap<Name, Vec<u8>>,
 }
@@ -47,8 +54,20 @@ pub(super) struct Beginning {
     pub(super) data: Vec<u8>,
 }
 
-/// `None` when no picture is left, or no sound of a file without video.
+/// `None` when no whole picture is left, or no sound of a file without video.
 pub(super) fn salvage<'a>(
+    demuxer: BoxedRewrite<'a>,
+    data: &'a [u8],
+    method: Method,
+    report: Option<&Report>,
+    options: &RepairOptions,
+) -> Result<Option<Repaired<'a>>> {
+    let result = salvage_flawed(demuxer, data, method, report, options)?;
+    Ok(result.filter(|result| !result.is_all_flawed()))
+}
+
+/// The same, but damaged pictures are enough.
+pub(super) fn salvage_flawed<'a>(
     mut demuxer: BoxedRewrite<'a>,
     data: &'a [u8],
     method: Method,
@@ -68,25 +87,26 @@ pub(super) fn salvage<'a>(
     let has_unknown = videos.any(|video| is_unknown(video.codec));
     let share = 1.0 / tracks.len().max(1) as f64;
     let mut judged = Vec::new();
+    let mut moments = Moments::default();
     for track in tracks
         .iter()
         .filter(|track| track.video().is_some_and(|video| !is_unknown(video.codec)))
     {
         let (packets, doubts) = read_track(&mut demuxer, data, track, method == Method::DescriptionRebuilt, options)?;
-        judged.push((
-            track.id,
-            judge::judge(
-                track,
-                &packets,
-                &doubts,
-                report.filter(|_| !is_relinked),
-                options,
-                share,
-            )?,
-        ));
+        let judgement = judge::judge(
+            track,
+            &packets,
+            &doubts,
+            report.filter(|_| !is_relinked),
+            options,
+            share,
+        )?;
+        moments.add_video(track, &packets, &doubts, &judgement);
+        judged.push((track.id, judgement));
     }
     let kept = judged.iter().map(|(_, track)| track.kept).sum::<u64>();
-    if !judged.is_empty() && kept == 0 {
+    let flawed = judged.iter().map(|(_, track)| track.flawed.len() as u64).sum::<u64>();
+    if !judged.is_empty() && kept + flawed == 0 {
         return Ok(None);
     }
     let is_sound_clean = |report: &Report| {
@@ -97,11 +117,18 @@ pub(super) fn salvage<'a>(
                 .iter()
                 .any(|problem| problem.kind == ProblemKind::Structure)
     };
-    let broken = if options.keep_damaged || report.is_some_and(is_sound_clean) {
+    let broken = if report.is_some_and(is_sound_clean) {
         HashSet::new()
     } else {
         broken_sound(&mut demuxer, &tracks, options)?
     };
+    let gaps = if options.keep_gaps || judged.is_empty() {
+        Gaps::default()
+    } else {
+        add_sound(&mut demuxer, &tracks, &broken, &mut moments, options)?;
+        moments.gaps()
+    };
+    let mut clocks = gaps.clocks(&tracks);
     let is_sound = |id: u32| {
         let track = tracks.iter().find(|track| track.id == id);
         track.is_some_and(|track| matches!(track.kind, TrackKind::Audio { .. }))
@@ -112,6 +139,7 @@ pub(super) fn salvage<'a>(
     let mut wiped = 0;
     let choose = &mut |packet: &Packet<'_>| {
         let mut data = None;
+        let earlier = clocks.earlier(packet);
         let key = if let Some((_, track)) = judged.iter().find(|(id, _)| *id == packet.track) {
             let beginning = track.beginning.as_ref().filter(|first| first.offset == packet.offset);
             data = beginning
@@ -135,6 +163,7 @@ pub(super) fn salvage<'a>(
         };
         key.map_or(Choice::Leave, |key| {
             Choice::Keep(Kept {
+                earlier,
                 data,
                 ..Kept::unchanged(key)
             })
@@ -145,7 +174,16 @@ pub(super) fn salvage<'a>(
         parts.push(part);
         Ok(())
     };
-    demuxer.rewrite(choose, &Changes::default(), &mut sink)?;
+    let changes = Changes {
+        // AVI has neither chapters nor times, and would leave out the silence in place of lost sound
+        parts: if ContainerFormat::detect(data) == Some(ContainerFormat::Avi) {
+            Vec::new()
+        } else {
+            gaps.parts()
+        },
+        ..Changes::default()
+    };
+    demuxer.rewrite(choose, &changes, &mut sink)?;
     let output = parts.into_iter().reduce(|mut output, part| {
         output.append(part);
         output
@@ -168,7 +206,8 @@ pub(super) fn salvage<'a>(
         method,
         frames_kept: kept,
         frames_lost: lost,
-        frames_flawed: judged.iter().map(|(_, track)| track.flawed).sum(),
+        frames_flawed: flawed,
+        time_taken_out: gaps.taken_out(),
         frames_described: described.filter(|&count| !is_description_lost && count > 0 && count >= kept + lost),
         other_packets,
         sound_lost: is_sound_known.then_some(sound_lost),
@@ -234,6 +273,34 @@ fn broken_sound(
     Ok(broken)
 }
 
+/// The times of all packets of sound that stay.
+fn add_sound(
+    demuxer: &mut BoxedRewrite<'_>,
+    tracks: &[Track],
+    broken: &HashSet<(u32, u64)>,
+    moments: &mut Moments,
+    options: &RepairOptions,
+) -> Result<()> {
+    demuxer.rewind();
+    loop {
+        options.control.check()?;
+        match demuxer.next_packet() {
+            Ok(Some(packet)) => {
+                let track = tracks.iter().find(|track| track.id == packet.track);
+                if let Some(track) = track.filter(|track| matches!(track.kind, TrackKind::Audio { .. }))
+                    && !packet.data.is_empty()
+                    && !broken.contains(&(packet.track, packet.offset))
+                {
+                    moments.add_sound(track, &packet, demuxer.last_details().end);
+                }
+            }
+            Ok(None) => return Ok(()),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => {}
+        }
+    }
+}
+
 /// Video that this library does not know is copied like any other track.
 const fn is_unknown(codec: VideoCodec) -> bool {
     matches!(codec, VideoCodec::Other(_) | VideoCodec::Encrypted(_))
@@ -273,6 +340,7 @@ fn read_track<'a>(
         packet.key |= segmenter.observe(packet).is_some();
     }
     doubts.add_losses(track, &packets, &behind_errors, data);
+    doubts.add_damage(track, &packets, &behind_errors, data);
     doubts.add_wiped(track, &packets, &behind_errors, data, demuxer.has_padding());
     Ok((packets, doubts))
 }
