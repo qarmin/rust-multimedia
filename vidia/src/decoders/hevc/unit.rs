@@ -21,12 +21,13 @@ pub mod kind {
     pub const VPS: u8 = 32;
     pub const SPS: u8 = 33;
     pub const PPS: u8 = 34;
+    pub const DELIMITER: u8 = 35;
     pub const END_OF_SEQUENCE: u8 = 36;
     pub const END_OF_STREAM: u8 = 37;
     pub const SUFFIX_SEI: u8 = 40;
 }
 
-const HEADER_BYTES: usize = 2;
+pub const HEADER_BYTES: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnitHeader {

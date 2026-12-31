@@ -23,11 +23,11 @@ use self::{
     slice::{SliceContext, SliceDecoder},
 };
 use crate::decoders::{
-    common::{Shade, media::Chroma},
+    common::{Shade, arithmetic_writer::Cut, media::Chroma},
     h264::{
         bits::payload_bits,
         entropy::{
-            Cut, Entropy,
+            Entropy,
             cabac::Cabac,
             cavlc::{Cavlc, MISSING, PartitionedCavlc},
         },

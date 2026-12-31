@@ -19,6 +19,8 @@ pub struct StandIn {
     pub data: Vec<u8>,
     /// Numbers of the slices that only repeat the pictures around them.
     pub empty: Vec<usize>,
+    /// Otherwise nothing was wrong inside of it, so that none of it is trusted.
+    pub has_fault: bool,
 }
 
 pub trait VideoDecoder {

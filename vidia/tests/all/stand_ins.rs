@@ -15,6 +15,7 @@ fn pictures_that_do_not_use_what_is_lost_are_kept() {
         ("similar/second.mp4", 27, 89),
         ("similar/second_square.avi", 5, 87),
         ("similar/first_half.mp4", 52, 89),
+        ("similar/first_mirrored.mkv", 7, 78),
     ] {
         let original = read(name);
         let mut demuxer = containers::open(&original, Limits::default(), &Cancel::default()).unwrap();

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::decoders::{
-    common::{accelerated, limits::Limits, media::Frame},
+    common::{Shade, StandIn, accelerated, limits::Limits, media::Frame},
     hevc::{
         fault::{Fault, Outcome, ensure},
         output::{PictureLinks, Stage},
@@ -13,6 +13,7 @@ use crate::decoders::{
         sequence::Sequence,
         sequence_decoder::{self, PictureStart, SegmentData, SequenceDecoder},
         slice_header::{Segment, SliceHeader, SliceStart},
+        stand_in::{DamagedSlice, stand_in},
         unit::{Fields, UnitHeader, kind, part_ends, payload, payload_and_preventions},
     },
 };
@@ -61,6 +62,10 @@ pub struct StreamDecoder {
     pts: Option<i64>,
     /// Nobody needs the samples of the pictures that come now.
     leaves_out: bool,
+    /// Which of the slices that come now are filled.
+    shaded: Option<(Shade, Vec<usize>)>,
+    /// Slices since that was set.
+    slices: usize,
 }
 
 /// What tells slices of the next picture from those of this one.
@@ -86,6 +91,8 @@ impl StreamDecoder {
             may_part: true,
             pts: None,
             leaves_out: false,
+            shaded: None,
+            slices: 0,
         }
     }
 
@@ -101,6 +108,35 @@ impl StreamDecoder {
     /// From now on pictures are only followed, but neither decoded nor shown.
     pub const fn leave_out(&mut self, is_unneeded: bool) {
         self.leaves_out = is_unneeded;
+    }
+
+    /// See [`VideoDecoder::shade_next`](crate::decoders::common::VideoDecoder::shade_next).
+    pub fn shade(&mut self, shaded: Option<(Shade, Vec<usize>)>) {
+        self.shaded = shaded;
+        self.slices = 0;
+    }
+
+    /// See [`VideoDecoder::stand_in`](crate::decoders::common::VideoDecoder::stand_in); the picture of these units has to be the last
+    /// one that was checked.
+    pub fn stand_in<'a>(&self, units: impl Iterator<Item = (u64, &'a [u8])>) -> Option<(Vec<Vec<u8>>, StandIn)> {
+        let read = |(offset, unit): (u64, &'a [u8])| {
+            let header = UnitHeader::parse(unit).filter(|header| header.layer == 0 && header.kind <= kind::RASL_R)?;
+            let payload = payload(unit);
+            let start = SliceStart::parse(&payload, header).ok()?;
+            let set = find(&self.picture_sets, start.picture_set).ok()?;
+            let sequence = find(&self.sequence_sets, set.sequence).ok()?;
+            let segment = Segment::parse(&payload, header, &sequence, &set).ok()?;
+            Some(DamagedSlice {
+                unit,
+                payload,
+                segment,
+                sequence,
+                set,
+                trace: self.stage.traces().iter().find(|trace| trace.offset == offset),
+            })
+        };
+        let slices: Vec<_> = units.filter_map(read).collect();
+        stand_in(&slices)
     }
 
     pub const fn leave_out_samples(&mut self) {
@@ -241,6 +277,9 @@ impl StreamDecoder {
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(&current.set, &set));
         ensure(is_same_set, "HEVC slices with different parameters")?;
+        let shaded = self.shaded.as_ref().filter(|(_, slices)| slices.contains(&self.slices));
+        let shade = shaded.map(|&(shade, _)| shade);
+        self.slices += 1;
         let raw = self.stage.is_planning().then(|| RawSegment {
             unit: bytes.to_vec(),
             header_preventions: preventions.partition_point(|&place| place < segment.data),
@@ -256,6 +295,7 @@ impl StreamDecoder {
             data: segment.data,
             part_ends: part_ends(segment.data, &segment.part_lengths, &preventions),
             offset,
+            shade,
             raw,
         })
     }

@@ -6,7 +6,10 @@ mod codes;
 pub(crate) mod engine;
 mod levels;
 
-use crate::decoders::h264::{fault::Result, slice_header::SliceKind};
+use crate::decoders::{
+    common::arithmetic_writer::Cut,
+    h264::{fault::Result, slice_header::SliceKind},
+};
 
 /// Kinds of transform blocks, clause 7.3.5.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,42 +50,6 @@ impl Levels {
             places: [0; 64],
             values: [0; 64],
         }
-    }
-}
-
-/// Behind a macroblock, where the data of a slice can be ended.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Cut {
-    /// Bits that were read.
-    pub(crate) position: usize,
-    /// `codIRange` and `codIOffset` of arithmetic coding.
-    pub(crate) arithmetic: Option<(u32, u32)>,
-}
-
-impl Cut {
-    /// The payload up to here, with the bit that ends it.
-    pub(crate) fn ended(&self, payload: &[u8]) -> Option<Vec<u8>> {
-        const LAST_BIT: u32 = 7;
-        // arithmetic coding has read this bit already
-        let end = self.position.checked_sub(self.arithmetic.is_some().into())?;
-        let mut bytes = payload.get(..=end / 8)?.to_vec();
-        let place = LAST_BIT - end as u32 % 8;
-        let last = bytes.last_mut()?;
-        let Some((range, offset)) = self.arithmetic else {
-            *last = *last >> place >> 1 << place << 1 | 1 << place;
-            return Some(bytes);
-        };
-        *last = *last >> place << place;
-        // the largest two offsets end a slice, and all of the range leaves what was decoded before as it is
-        let mut added = (range - 2).checked_sub(offset)?;
-        added += u32::from(((u32::from(*last) >> place) + added).is_multiple_of(2));
-        let mut carry = added << place;
-        for byte in bytes.iter_mut().rev() {
-            let sum = u32::from(*byte) + (carry & 0xFF);
-            *byte = sum as u8;
-            carry = (carry >> 8) + (sum >> 8);
-        }
-        Some(bytes)
     }
 }
 

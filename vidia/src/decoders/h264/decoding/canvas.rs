@@ -1,9 +1,11 @@
 //! A picture while it is decoded: its rows before and after the deblocking filter and what is known of its macroblocks.
 
-use crate::decoders::h264::{
-    entropy::Cut,
-    picture::{Band, Motion, Picture, SIDE, Sample, Shape},
-    slice_header::Filter,
+use crate::decoders::{
+    common::arithmetic_writer::Cut,
+    h264::{
+        picture::{Band, Motion, Picture, SIDE, Sample, Shape},
+        slice_header::Filter,
+    },
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

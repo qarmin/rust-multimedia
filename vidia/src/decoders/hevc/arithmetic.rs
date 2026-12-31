@@ -2,10 +2,13 @@
 
 use std::{borrow::BorrowMut, ops::Range};
 
-use crate::decoders::hevc::{
-    context_tables::{AFTER_LEAST_PROBABLE, AFTER_MOST_PROBABLE, CONTEXTS, INITIAL_VALUES, LEAST_PROBABLE_RANGES},
-    fault::{Fault, Outcome},
-    screen_content::Color,
+use crate::decoders::{
+    common::arithmetic_writer::Cut,
+    hevc::{
+        context_tables::{AFTER_LEAST_PROBABLE, AFTER_MOST_PROBABLE, CONTEXTS, INITIAL_VALUES, LEAST_PROBABLE_RANGES},
+        fault::{Fault, Outcome},
+        screen_content::Color,
+    },
 };
 
 const SURPLUS_BYTES: usize = 1;
@@ -40,6 +43,14 @@ impl Contexts {
             rice: [0; 4],
             colors: Vec::new(),
         }
+    }
+
+    /// What [`ArithmeticWriter::decide`](crate::decoders::common::arithmetic_writer::ArithmeticWriter::decide) needs for a bin.
+    pub fn code(&mut self, context: usize, bin: bool) -> ([u8; 4], bool) {
+        let state = usize::from(self.states[context]);
+        let is_least = bin != (state & 1 != 0);
+        self.states[context] = NEXT_STATES[state + usize::from(is_least) * STATES];
+        (LEAST_PROBABLE_RANGES[state >> 1], is_least)
     }
 }
 
@@ -150,6 +161,14 @@ impl<'a, C: BorrowMut<Contexts>> ArithmeticDecoder<'a, C> {
     #[inline]
     const fn position(&self) -> usize {
         self.next * 8 + RANGE_BITS as usize - self.filled as usize
+    }
+
+    /// In front of [`Self::terminate`].
+    pub const fn cut(&self) -> Cut {
+        Cut {
+            position: self.position(),
+            arithmetic: Some((self.range, (self.window >> RANGE_SHIFT) as u32)),
+        }
     }
 
     #[inline(always)]

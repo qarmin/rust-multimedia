@@ -54,7 +54,11 @@ pub(super) fn rescue(
     options: &RepairOptions,
     bad: &mut Bad,
 ) -> Result<()> {
-    if track.video().is_none_or(|video| video.codec != VideoCodec::H264) || bad.places.is_empty() {
+    if track
+        .video()
+        .is_none_or(|video| !matches!(video.codec, VideoCodec::H264 | VideoCodec::Hevc))
+        || bad.places.is_empty()
+    {
         return Ok(());
     }
     let mut better = Bad {
@@ -227,14 +231,19 @@ impl Judge<'_> {
                     Answer::LastWasBad => last,
                     Answer::Unknown => return Ok(None),
                 };
-                // the number of the frame tells when others needed the one left out in front of it
-                let is_missed = place.checked_sub(1).filter(|before| unreadable.contains(before));
-                if let (Some(_), Some(before)) = (failing, is_missed) {
-                    break 'search before;
-                }
                 last = Some((place, packet));
                 let Some((failing, packet)) = failing else { continue };
-                match run.decoder.stand_in(packet) {
+                let stand_in = run.decoder.stand_in(packet);
+                // nothing is wrong inside of it, so it lacks a picture that was left out in front of it
+                let is_whole = stand_in.as_ref().is_some_and(|stand_in| !stand_in.has_fault);
+                let missed = unreadable.iter().copied().filter(|&place| place < failing).max();
+                if let Some(missed) = missed
+                    && is_whole
+                    && !self.doubts.damaged.contains(&packet.offset)
+                {
+                    break 'search missed;
+                }
+                match stand_in {
                     Some(_) if disposable.contains(&failing) => {
                         loss.left_out.insert(failing);
                     }
@@ -328,7 +337,7 @@ fn digests(decoder: &mut dyn VideoDecoder) -> impl Iterator<Item = (usize, u64)>
     })
 }
 
-#[cfg(all(feature = "h264", feature = "mp4"))]
+#[cfg(all(feature = "h264", feature = "hevc", feature = "mp4"))]
 #[cfg(test)]
 mod tests {
     use std::{collections::HashMap, fs, path::Path};
@@ -363,50 +372,57 @@ mod tests {
         pictures
     }
 
+    /// Counts the replaced packets of a file, those of them that keep a part, and the pictures that depend on none.
+    fn replace_some(path: &Path) -> [usize; 3] {
+        let data = fs::read(path).unwrap();
+        let mut demuxer = containers::open(&data, Limits::default(), &Cancel::default()).unwrap();
+        let track = demuxer.info().tracks[0].clone();
+        let packets: Vec<_> = std::iter::from_fn(|| demuxer.next_packet().unwrap()).collect();
+        let original = pictures(&track, &packets, None);
+        let mut checker = codecs::open(&track, Limits::default(), &Cancel::default()).unwrap();
+        checker.only_check();
+        let mut counts = [0; 3];
+        for (place, packet) in packets.iter().enumerate() {
+            let mut damaged = packet.data.to_vec();
+            if place % 2 == 0 {
+                let end = damaged.len() * 3 / 4;
+                damaged[end..].fill(0x55);
+            }
+            let damaged = with_data(packet, &damaged);
+            let _faulty = checker.send(&damaged);
+            let Some(stand_in) = checker.stand_in(&damaged).filter(|_| place % DISTANCE == 1) else {
+                continue;
+            };
+            let with = |shade| pictures(&track, &packets, Some((place, &stand_in, shade)));
+            let [plain, dark, bright] = [None, Some(Shade::Dark), Some(Shade::Bright)].map(with);
+            assert_eq!(plain.len(), original.len(), "{} {place}", path.display());
+            assert_ne!(dark[&packet.pts], bright[&packet.pts]);
+            for (time, picture) in original.iter().filter(|(time, _)| dark[time] == bright[time]) {
+                assert!(plain[time] == *picture, "{} {place} {time:?}", path.display());
+                counts[2] += 1;
+            }
+            counts[0] += 1;
+            counts[1] += usize::from(stand_in.empty != [0]);
+        }
+        counts
+    }
+
     #[test]
     fn what_does_not_depend_on_a_replaced_picture_is_told_from_the_rest() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/h264");
-        let (mut replaced, mut partly, mut independent) = (0, 0, 0);
-        for entry in fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|extension| extension != "mp4") {
-                continue;
-            }
-            let data = fs::read(&path).unwrap();
-            let mut demuxer = containers::open(&data, Limits::default(), &Cancel::default()).unwrap();
-            let track = demuxer.info().tracks[0].clone();
-            let packets: Vec<_> = std::iter::from_fn(|| demuxer.next_packet().unwrap()).collect();
-            let original = pictures(&track, &packets, None);
-            let mut decoder = codecs::open(&track, Limits::default(), &Cancel::default()).unwrap();
-            for (place, packet) in packets.iter().enumerate() {
-                decoder.send(packet).unwrap();
-                let mut damaged = packet.data.to_vec();
-                if place % 2 == 0 {
-                    let end = damaged.len() * 3 / 4;
-                    damaged[end..].fill(0x55);
-                }
-                let damaged = with_data(packet, &damaged);
-                let Some(data) = decoder.stand_in(&damaged).filter(|_| place % DISTANCE == 1) else {
-                    continue;
-                };
-                replaced += 1;
-                partly += usize::from(data.empty != [0]);
-                let plain = pictures(&track, &packets, Some((place, &data, None)));
-                let dark = pictures(&track, &packets, Some((place, &data, Some(Shade::Dark))));
-                let bright = pictures(&track, &packets, Some((place, &data, Some(Shade::Bright))));
-                assert_eq!(plain.len(), original.len(), "{} {place}", path.display());
-                for (time, picture) in &original {
-                    if dark[time] == bright[time] {
-                        independent += 1;
-                        assert!(plain[time] == *picture, "{} {place} {time:?}", path.display());
-                    }
-                }
-                assert_ne!(dark[&packet.pts], bright[&packet.pts]);
-            }
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+        for codec in ["h264", "hevc"] {
+            let files = fs::read_dir(corpus.join(codec))
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            let films = files.filter(|path| path.extension().is_some_and(|extension| extension == "mp4"));
+            let counts = films.map(|path| replace_some(&path));
+            let [replaced, partly, independent] = counts.fold([0; 3], |all, more| {
+                std::array::from_fn(|index| all[index] + more[index])
+            });
+            assert!(
+                partly > 0 && independent > replaced,
+                "{codec} {replaced} {partly} {independent}"
+            );
         }
-        assert!(
-            partly > 0 && independent > replaced,
-            "{replaced} {partly} {independent}"
-        );
     }
 }

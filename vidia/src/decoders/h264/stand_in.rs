@@ -6,14 +6,14 @@ use std::ops::Range;
 use crate::decoders::{
     common::{
         StandIn,
-        arithmetic_writer::ArithmeticWriter,
+        arithmetic_writer::{ArithmeticWriter, Cut, DOUBTFUL_BITS},
         bit_reader::BitReader,
         bit_writer::{BitWriter, escape},
     },
     h264::{
         bits::{Fields, unescape},
         decoding::{Rules, trace},
-        entropy::{Cut, engine::Context},
+        entropy::engine::Context,
         parameters::ParameterSets,
         slice_header::{SliceHeader, SliceKind},
         units::{UnitType, unit_type},
@@ -23,8 +23,6 @@ use crate::decoders::{
 /// Of `mb_skip_flag` in P and in B slices, clause 9.3.3.1.1.1. Next to skipped macroblocks it is always the first of three.
 const SKIP_P: usize = 11;
 const SKIP_B: usize = 24;
-/// Damaged data makes sense for a while before something is impossible, so that much in front of the fault is not trusted.
-const DOUBTFUL_BITS: usize = 2048;
 
 struct Slice {
     unit_header: u8,
@@ -141,6 +139,7 @@ pub(super) fn stand_in<'a>(
             StandIn {
                 data: Vec::new(),
                 empty,
+                has_fault: keeps_all,
             },
         ))
     };

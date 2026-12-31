@@ -2,11 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::decoders::hevc::{
-    format::{Format, Sample},
-    sequence::Sequence,
-    shared::{RowsWriter, SharedRows},
-    slice_header::SliceHeader,
+use crate::decoders::{
+    common::arithmetic_writer::Cut,
+    hevc::{
+        format::{Format, Sample},
+        sequence::Sequence,
+        shared::{RowsWriter, SharedRows},
+        slice_header::SliceHeader,
+    },
 };
 
 /// Side of the smallest block with a motion of its own, and of the smallest transform.
@@ -254,6 +257,8 @@ pub struct Work<F: Format> {
     pub horizontal_edges: Vec<[u8; 2]>,
     pub blocks: Vec<TreeBlock>,
     pub slices: Vec<SliceFilter>,
+    /// Every block of the segment by the number of the next one, without samples.
+    pub cuts: Vec<(u32, Cut)>,
     is_new: bool,
 }
 
@@ -285,6 +290,7 @@ impl<F: Format> Work<F> {
             horizontal_edges: vec![[0; 2]; all_cells],
             blocks: vec![TreeBlock::default(); rows * sequence.columns() as usize],
             slices: Vec::new(),
+            cuts: Vec::new(),
             is_new: true,
         }
     }

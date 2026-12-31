@@ -1,5 +1,7 @@
 //! Headers of slice segments, ITU-T H.265 clause 7.3.6.
 
+use std::ops::Range;
+
 use crate::decoders::hevc::{
     fault::{Fault, Outcome, ensure},
     picture_set::{Deblocking, PictureSet},
@@ -84,6 +86,8 @@ pub struct Segment {
     /// Raster address of its first coding tree block.
     pub address: usize,
     pub header: Option<SliceHeader>,
+    /// Bits of the header of the slice.
+    pub fields: Range<usize>,
     /// Where the coded blocks begin in the payload.
     pub data: usize,
     /// Bytes of their parts, rows of blocks or tiles, except for the last one.
@@ -109,7 +113,7 @@ impl SliceStart {
 }
 
 /// `Ceil( Log2( count ) )`
-const fn index_bits(count: usize) -> u32 {
+pub const fn index_bits(count: usize) -> u32 {
     if count > 1 { (count - 1).bit_width() } else { 0 }
 }
 
@@ -126,11 +130,13 @@ impl Segment {
             address = fields.bits(index_bits(count)) as usize;
             ensure(address > 0 && address < count, WHAT)?;
         }
+        let first_bit = fields.position();
         let header = if is_dependent {
             None
         } else {
             Some(SliceHeader::parse(fields, unit, sequence, picture)?)
         };
+        let header_bits = first_bit..fields.position();
         let mut part_lengths = Vec::new();
         if picture.tiles.is_some() || picture.has_wavefronts {
             let most = sequence.rows() * picture.tiles.as_ref().map_or(1, |tiles| tiles.columns);
@@ -150,6 +156,7 @@ impl Segment {
             start,
             address,
             header,
+            fields: header_bits,
             data,
             part_lengths,
         })

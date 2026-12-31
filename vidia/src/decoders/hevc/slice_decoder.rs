@@ -1,7 +1,7 @@
 //! The coding tree blocks of a slice segment, ITU-T H.265 clauses 7.3.8.1 to 7.3.8.3.
 
 use crate::decoders::{
-    common::interrupt,
+    common::{Shade, interrupt},
     hevc::{
         arithmetic::{ArithmeticDecoder, Contexts},
         context_tables::context,
@@ -37,6 +37,8 @@ pub struct SliceContext<'a, F: Format> {
     /// Picture order count.
     pub order: i32,
     pub lists: [&'a [ListEntry<F>]; 2],
+    /// Skipped units are not predicted but filled.
+    pub shade: Option<Shade>,
 }
 
 /// Goes on from one segment of a picture to the next.
@@ -109,7 +111,7 @@ pub const fn z_order(x: usize, y: usize) -> u32 {
     SPREAD[x >> 2 & 15] as u32 | (SPREAD[y >> 2 & 15] as u32) << 1
 }
 
-const fn context_kind(header: &SliceHeader) -> usize {
+pub const fn context_kind(header: &SliceHeader) -> usize {
     match (header.kind, header.uses_other_contexts) {
         (SliceKind::Intra, _) => 0,
         (SliceKind::Forward, false) | (SliceKind::Bidirectional, true) => 1,
@@ -215,6 +217,7 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
                 };
             }
             let result = decoder.decode_block();
+            let cut = decoder.arithmetic.cut();
             let is_end = decoder.arithmetic.terminate();
             if let Err(fault) = result.and_then(|()| decoder.arithmetic.check()) {
                 decoder.work.blocks[raster].slice = 0;
@@ -225,6 +228,9 @@ impl<'a, F: Format> SliceDecoder<'a, F> {
                 carried.row_contexts = Some(decoder.arithmetic.contexts.clone());
             }
             index += 1;
+            if !decoder.work.has_samples {
+                decoder.work.cuts.push((index as u32, cut));
+            }
             if is_end {
                 decoder.arithmetic.finish()?;
                 break;
