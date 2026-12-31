@@ -12,7 +12,10 @@ mod samples;
 mod settings;
 mod units;
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use choices::{
     DEEPEST, FORMATS, MAX_HEIGHT, MAX_WIDTH, Rated, USUAL_BLOCKS, WIDTH_STEP, any_sizes, block_settings, common_sizes,
@@ -42,12 +45,11 @@ use crate::decoders::{
 /// Data in which pictures are looked for.
 const SEARCHED_BYTES: usize = 64 << 20;
 const PICTURES: usize = 600;
-/// Key pictures that are tried, as the first one found may be damaged.
-const KEY_PICTURES: usize = 3;
 /// Settings of the blocks that go on to the search for those of predicted pictures.
 const MAX_BLOCKS: usize = 24;
-/// Each takes a millisecond at most, on one thread.
-const MAX_ATTEMPTS: usize = 100_000;
+/// How many key pictures are tried with how many settings, the likely ones first. The first key picture may be damaged, but nothing
+/// fits any of them when all are, and then each attempt costs milliseconds of a thread.
+const SEARCHES: [(usize, usize); 2] = [(8, 2000), (1, 50_000)];
 /// With less data in a key picture too many wrong sizes seem right, and trying them all takes minutes.
 const MIN_BYTES_FOR_ANY_SIZE: usize = 4096;
 const HIGHEST_RATING: u32 = 4;
@@ -259,6 +261,20 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    /// Settings with which the first pictures of a group decode.
+    fn of_group(&self, group: Range<usize>, attempts: usize) -> Result<Option<Settings>> {
+        let group = self.pictures.get(group).unwrap_or_default();
+        let Some(key) = group.first().filter(|_| group.len() >= MIN_PICTURES) else {
+            return Ok(None);
+        };
+        let fitting = self.header_choices(group)?;
+        let mut headers: Vec<_> = fitting.iter().map(|&(header, _)| header).collect();
+        headers.dedup();
+        let bases = self.of_key_picture(key, &headers, attempts)?;
+        let fitting = self.different(&fitting, group);
+        self.with_prediction(&bases, group, &fitting)
+    }
+
     /// The ways in which the headers of all the first pictures make sense. Hardly any data but HEVC has one.
     fn header_choices(&self, group: &[Picture<'_>]) -> Result<Vec<HeaderChoice>> {
         let heads: Vec<_> = group.iter().take(LAST_ROUND + 1).filter_map(SliceHead::new).collect();
@@ -308,7 +324,7 @@ impl Search<'_> {
     }
 
     /// Settings with which a key picture decodes to its end, all for the same size.
-    fn of_key_picture(&self, key: &Picture<'_>, headers: &[HeaderFields]) -> Result<Vec<Settings>> {
+    fn of_key_picture(&self, key: &Picture<'_>, headers: &[HeaderFields], most: usize) -> Result<Vec<Settings>> {
         let readings = readings(key, headers);
         let blocks = block_settings();
         let bytes: usize = key.slices.iter().map(|slice| slice.len()).sum();
@@ -324,7 +340,7 @@ impl Search<'_> {
             attempts.extend(found.map(|(more, settings)| (rating + more, settings)));
         }
         attempts.sort_by_key(|&(rating, _)| rating);
-        attempts.truncate(MAX_ATTEMPTS);
+        attempts.truncate(most);
         let is_right = |(_, settings): &Rated<Settings>| {
             begins_well(settings, key) && with_height(*settings, key).is_some_and(|settings| passes(&settings, &[key]))
         };
@@ -486,17 +502,12 @@ pub fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<Sets
         threads,
         cancel,
     };
-    for group in units::groups(&search.pictures).into_iter().take(KEY_PICTURES) {
-        let Some(group) = search.pictures.get(group).filter(|group| group.len() >= MIN_PICTURES) else {
-            continue;
-        };
-        let Some(key) = group.first() else { continue };
-        let fitting = search.header_choices(group)?;
-        let mut headers: Vec<_> = fitting.iter().map(|&(header, _)| header).collect();
-        headers.dedup();
-        let bases = search.of_key_picture(key, &headers)?;
-        let fitting = search.different(&fitting, group);
-        if let Some(settings) = search.with_prediction(&bases, group, &fitting)? {
+    let groups = units::groups(&search.pictures);
+    for (keys, attempts) in SEARCHES {
+        for group in groups.iter().take(keys) {
+            let Some(settings) = search.of_group(group.clone(), attempts)? else {
+                continue;
+            };
             let chooser = samples::Chooser {
                 pictures: &search.pictures,
                 threads,

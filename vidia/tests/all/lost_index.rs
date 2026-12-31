@@ -299,6 +299,31 @@ fn settings_of_hevc_are_found_by_decoding() {
 }
 
 #[test]
+fn settings_of_hevc_are_found_behind_damaged_key_pictures() {
+    const NAME: &str = "hevc/unusual_samples.mp4";
+    const GROUP: usize = 8;
+    const DAMAGED: usize = 3;
+    let original = read(NAME);
+    let mut demuxer = containers::open(&original, Limits::default(), &Cancel::default()).unwrap();
+    let packets: Vec<_> = std::iter::from_fn(|| demuxer.next_packet().unwrap()).collect();
+    let mut data = original.clone();
+    for key in packets.iter().step_by(GROUP).take(DAMAGED) {
+        assert!(key.key);
+        let middle = key.offset as usize + key.data.len() / 2;
+        for byte in &mut data[middle..middle + GROUP] {
+            *byte ^= 0x55;
+        }
+    }
+    let last = packets.last().unwrap().offset as usize;
+    let Outcome::Repaired(result) = repair(&data[..last], &options()).unwrap() else {
+        panic!("not repaired");
+    };
+    // one group is too little to tell apart settings with which everything decodes
+    assert!(result.has_guessed_settings && result.verified);
+    assert_eq!(result.frames_kept, GROUP as u64);
+}
+
+#[test]
 fn pictures_in_front_of_the_first_key_picture_are_lost() {
     const NAME: &str = "h264/many_references.mp4";
     const PICTURES_BEHIND_THE_KEY: u64 = 19;
