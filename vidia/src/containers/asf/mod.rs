@@ -19,7 +19,7 @@ use std::{
 
 use alignment::Alignment;
 use header::{DATA_BODY, Header};
-use packet::{Payload, read_payloads, send_time};
+use packet::{Payload, read_cut_payloads, read_payloads, send_time};
 
 use super::Demuxer;
 use crate::{
@@ -102,9 +102,12 @@ impl<'a> AsfDemuxer<'a> {
 
     /// Packets that lie in the file as a whole.
     fn count(&self) -> usize {
-        let count = self.data_end().saturating_sub(self.place(0)) / self.header.packet_size;
-        let stated = self.header.packet_count.and_then(|count| usize::try_from(count).ok());
-        stated.map_or(count, |stated| stated.min(count))
+        let count = self.packets_in_front(self.data_end());
+        self.stated_count().map_or(count, |stated| stated.min(count))
+    }
+
+    fn stated_count(&self) -> Option<usize> {
+        self.header.packet_count.and_then(|count| usize::try_from(count).ok())
     }
 
     fn packet_data(&self, number: usize) -> &'a [u8] {
@@ -125,17 +128,36 @@ impl<'a> AsfDemuxer<'a> {
         payloads.clear();
         let result = read_payloads(self.packet_data(self.next), start, &mut payloads);
         self.next += 1;
-        for payload in &payloads {
+        self.add_all(&payloads);
+        self.payloads = payloads;
+        if let Err(error) = result {
+            self.ready.push_back(Err(error));
+        }
+    }
+
+    /// Objects that are whole in the last packet of a file that ends inside of it.
+    fn read_cut_packet(&mut self) {
+        let start = self.place(self.next);
+        let is_stated = self.stated_count().is_none_or(|count| self.next < count);
+        let is_cut = start.saturating_add(self.header.packet_size) > self.data.len();
+        if !is_stated || !is_cut || start >= self.data_end() {
+            return;
+        }
+        let mut payloads = Vec::new();
+        let packet = self.data.get(start..).unwrap_or_default();
+        // the end of the file is reported anyway
+        let _ = read_cut_payloads(packet, start as u64, &mut payloads);
+        self.add_all(&payloads);
+    }
+
+    fn add_all(&mut self, payloads: &[Payload<'a>]) {
+        for payload in payloads {
             let track = self.info.tracks.iter().find(|track| track.id == payload.stream);
             // the mark is only defined for video
             let is_video = track.is_some_and(|track| track.video().is_some());
             if track.is_some() && self.selected.is_none_or(|selected| selected == payload.stream) {
                 self.add(payload, payload.is_key || !is_video);
             }
-        }
-        self.payloads = payloads;
-        if let Err(error) = result {
-            self.ready.push_back(Err(error));
         }
     }
 
@@ -264,6 +286,7 @@ impl<'a> Demuxer<'a> for AsfDemuxer<'a> {
                 self.read_packet();
             } else {
                 self.is_finished = true;
+                self.read_cut_packet();
                 self.finish();
             }
         }

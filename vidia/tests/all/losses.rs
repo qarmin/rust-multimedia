@@ -2,7 +2,7 @@
 #![cfg(all(feature = "repair", feature = "containers", feature = "codecs"))]
 
 use vidia::{
-    Threads,
+    Cancel, Limits, Threads, containers,
     repair::{Outcome, RepairOptions, repair},
 };
 
@@ -70,6 +70,43 @@ fn packets_of_asf_are_found_behind_missing_and_added_bytes() {
         );
         assert_faithful(name, &original, &result);
     }
+}
+
+/// Packets of the first track, by the place and the bytes of each.
+fn packets_of(data: &[u8]) -> Vec<(u64, Vec<u8>)> {
+    let mut demuxer = containers::open(data, Limits::default(), &Cancel::default()).unwrap();
+    let track = demuxer.info().tracks[0].id;
+    let mut packets = Vec::new();
+    loop {
+        match demuxer.next_packet() {
+            Ok(Some(packet)) if packet.track == track => packets.push((packet.offset, packet.data.into_owned())),
+            Ok(Some(_)) | Err(_) => {}
+            Ok(None) => return packets,
+        }
+    }
+}
+
+#[test]
+fn the_last_packet_of_asf_is_read_as_far_as_it_goes() {
+    const STEP: usize = 997;
+    let original = read("asf/mpeg4.asf");
+    let whole = packets_of(&original);
+    for cut in (original.len() / 3..original.len()).step_by(STEP) {
+        let started = whole.iter().filter(|(place, _)| (*place as usize) < cut).count();
+        let found = packets_of(&original[..cut]);
+        assert!(found.len() + 1 >= started, "{cut}: {} of {started}", found.len());
+        assert_eq!(found, whole[..found.len()]);
+    }
+}
+
+#[test]
+fn the_end_of_asf_is_read_when_more_is_missing_than_its_header_is_long() {
+    const PIECE: usize = 5000;
+    let original = read("asf/mpeg4.asf");
+    let place = original.len() / 2;
+    let data = [&original[..place], &original[place + PIECE..]].concat();
+    let last = packets_of(&original).pop().map(|(_, data)| data);
+    assert_eq!(packets_of(&data).pop().map(|(_, data)| data), last);
 }
 
 #[test]

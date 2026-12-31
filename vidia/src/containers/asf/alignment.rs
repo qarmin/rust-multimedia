@@ -23,6 +23,14 @@ impl AsfDemuxer<'_> {
             .saturating_add_signed(self.alignment.shift)
     }
 
+    /// Whole packets between the start of the first and `end`.
+    pub(super) const fn packets_in_front(&self, end: usize) -> usize {
+        let first = self.header.data_start.saturating_add(DATA_BODY);
+        // where bytes are missing the first packet would begin in front of the file
+        let end = end.saturating_add_signed(self.alignment.shift.saturating_neg());
+        end.saturating_sub(first) / self.header.packet_size
+    }
+
     pub(super) fn data_end(&self) -> usize {
         let end = self.header.data_end.saturating_add_signed(self.alignment.shift.max(0));
         end.min(self.data.len())
