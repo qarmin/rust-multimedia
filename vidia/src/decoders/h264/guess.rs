@@ -6,6 +6,7 @@
 //! width, the end of the data the height. What changes samples but not the way they are read is found by how well the blocks fit
 //! together (`samples.rs`).
 
+mod drift;
 mod headers;
 mod padding;
 mod probe;

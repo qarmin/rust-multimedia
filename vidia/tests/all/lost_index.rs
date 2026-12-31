@@ -85,6 +85,21 @@ fn settings_of_h264_are_found_by_decoding() {
 }
 
 #[test]
+fn matrices_of_h264_are_found_by_the_samples() {
+    const NAME: &str = "h264/scaling_matrix_groups.mp4";
+    let data = without_settings(NAME);
+    let result = rebuilt(NAME, &data);
+    let (found, expected) = (frames(&result.output.to_bytes()), frames(&read(NAME)));
+    assert_eq!(found.len(), expected.len());
+    assert!(
+        found
+            .iter()
+            .zip(&expected)
+            .all(|(found, expected)| found.planes == expected.planes)
+    );
+}
+
+#[test]
 fn noise_has_no_settings() {
     let mut data = without_settings("h264/main_cabac_b.mp4");
     let start = data.len() / 8;

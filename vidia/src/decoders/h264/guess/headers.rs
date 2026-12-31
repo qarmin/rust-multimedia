@@ -189,6 +189,7 @@ impl Settings {
             rows: 2,
             adaptive_fields: false,
             transform_8x8: false,
+            has_matrices: false,
             direct_8x8: true,
             constrained_intra: false,
             implicit_weights: false,
