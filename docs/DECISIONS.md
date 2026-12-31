@@ -20,6 +20,7 @@ What concerns a single project is in its own `docs/DECISIONS.md`.
 - A pull request runs only the projects it touches, `main` always everything. Why: the full set is long, and `main` has to be known good as a whole.
 - `passed` in `ci.yml` is the only check to require for merging. Why: skipped projects would otherwise block a pull request.
 - The Rust version is pinned in `.github/actions/rust`. Why: a new clippy must not break unrelated pull requests; raising it is a commit of its own.
+- No build cache in CI (`rust-cache`, `actions/cache`). Why: saving and restoring `target/` costs more than it saves.
 
 ## TODO decision
 

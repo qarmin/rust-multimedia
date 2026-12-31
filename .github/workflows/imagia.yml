@@ -18,10 +18,6 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           components: clippy,rustfmt
-          workspaces: |
-            .
-            imagia/bench
-            imagia/verify
       # the whole workspace is checked with every feature by the job `quality`
       - run: cargo clippy -p imagia -p imagia-extras --all-targets --locked -- -D warnings
       - run: |
@@ -52,8 +48,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/rust
-        with:
-          workspaces: imagia/verify
       - uses: taiki-e/install-action@nextest
       - name: Compare with the reference crates
         run: cargo nextest run --release --manifest-path verify/Cargo.toml --no-fail-fast

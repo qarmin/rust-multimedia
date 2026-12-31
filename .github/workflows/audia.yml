@@ -39,6 +39,5 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           components: clippy,rustfmt
-          workspaces: audia/bench
       - run: cargo fmt --manifest-path bench/Cargo.toml -- --check
       - run: cargo clippy --manifest-path bench/Cargo.toml --all-targets --locked -- -D warnings

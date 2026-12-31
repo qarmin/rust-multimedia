@@ -38,7 +38,6 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           components: clippy,rustfmt
-          workspaces: vidia/player
       - run: cargo fmt --manifest-path player/Cargo.toml -- --check
       - run: cargo clippy --manifest-path player/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path player/Cargo.toml --locked
