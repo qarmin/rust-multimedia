@@ -103,7 +103,7 @@ mod tests {
             [true, true, false, false, true, true, true]
         );
         assert_eq!(row(&[4, 5, 2, 0, 6]), [true, true, false, true, true]);
-        assert_eq!(row(&[]), []);
+        assert!(row(&[]).is_empty());
         assert_eq!(row(&[7, 7]).iter().filter(|&&is_in| is_in).count(), 1);
     }
 }
