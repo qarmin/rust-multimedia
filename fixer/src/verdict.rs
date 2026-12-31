@@ -16,7 +16,7 @@ pub enum Verdict {
     Worse,
     /// Fewer errors, but also less that is right.
     MoreLost,
-    /// More that is right, but also more errors.
+    /// More that is right, but also more errors, or more wrong pictures that nobody noticed.
     MoreErrors,
     /// Damaged, and nothing came out.
     NotFixed,
@@ -85,20 +85,30 @@ pub fn judge(result: &CopyResult) -> Verdict {
     }
 }
 
-/// Pictures that equal those of the original count more than what the library says about them.
+/// Pictures that equal those of the original count most, then how many are shown at all, as a damaged one is better than none, and
+/// last what the library says about them.
 fn compare(before: &Health, after: &Health) -> Verdict {
-    let (before_errors, after_errors) = (effective_errors(before), effective_errors(after));
-    let errors = after_errors.cmp(&before_errors);
-    let (found, wrong) = match (before.shown, after.shown) {
-        (Some(before), Some(after)) => (after.exact.cmp(&before.exact), after.wrong.cmp(&before.wrong)),
-        _ => (after.units.cmp(&before.units), errors),
+    let errors = effective_errors(after).cmp(&effective_errors(before));
+    let (Some(was), Some(is)) = (before.shown, after.shown) else {
+        return match (after.units.cmp(&before.units), errors) {
+            (Ordering::Less, Ordering::Less) => Verdict::MoreLost,
+            (Ordering::Less, _) | (Ordering::Equal, Ordering::Greater) => Verdict::Worse,
+            (Ordering::Greater, Ordering::Greater) => Verdict::MoreErrors,
+            (Ordering::Greater, _) | (Ordering::Equal, Ordering::Less) => Verdict::Improved,
+            (Ordering::Equal, Ordering::Equal) => Verdict::Same,
+        };
     };
-    match (found, wrong.then(errors)) {
+    let hides_damage = after.errors == 0 && is.wrong > was.wrong;
+    match (is.exact.cmp(&was.exact), is.wrong.cmp(&was.wrong)) {
         (Ordering::Less, Ordering::Less) => Verdict::MoreLost,
-        (Ordering::Less, _) | (Ordering::Equal, Ordering::Greater) => Verdict::Worse,
-        (Ordering::Greater, Ordering::Greater) => Verdict::MoreErrors,
-        (Ordering::Greater, _) | (Ordering::Equal, Ordering::Less) => Verdict::Improved,
-        (Ordering::Equal, Ordering::Equal) => Verdict::Same,
+        (Ordering::Less, _) => Verdict::Worse,
+        _ if hides_damage => Verdict::MoreErrors,
+        (Ordering::Greater, _) | (Ordering::Equal, Ordering::Greater) => Verdict::Improved,
+        (Ordering::Equal, _) => match errors {
+            Ordering::Less => Verdict::Improved,
+            Ordering::Equal => Verdict::Same,
+            Ordering::Greater => Verdict::Worse,
+        },
     }
 }
 
@@ -155,6 +165,14 @@ mod tests {
         assert_eq!(compare(&video(148, 200, 40), &video(0, 116, 0)), Verdict::MoreLost);
         // without an error, but nothing is right
         assert_eq!(compare(&video(9, 50, 1), &video(0, 0, 300)), Verdict::Worse);
+    }
+
+    #[test]
+    fn damaged_pictures_are_better_than_none_when_they_are_said_to_be_damaged() {
+        assert_eq!(compare(&video(145, 155, 1), &video(1, 205, 95)), Verdict::Improved);
+        assert_eq!(compare(&video(109, 131, 1), &video(131, 131, 109)), Verdict::Improved);
+        assert_eq!(compare(&video(109, 131, 1), &video(0, 140, 109)), Verdict::MoreErrors);
+        assert_eq!(compare(&video(5, 131, 9), &video(5, 131, 9)), Verdict::Same);
     }
 
     #[test]
