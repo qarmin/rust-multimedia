@@ -91,7 +91,7 @@ impl Mp4Demuxer<'_> {
         let mut shifts: Vec<Shift> = Vec::new();
         let mut distance = 0;
         let mut searches = 0;
-        // whatever happened to the file, the order of the samples in it is the same; the one in front may have lost bytes
+        // mostly the order of the samples in the file is the same, whatever happened to it; the one in front may have lost bytes
         let mut last: Option<(usize, u64)> = None;
         // where samples are lost, those looked for lie further and further behind them
         let (mut next_search, mut step) = (0, 1);
@@ -112,10 +112,18 @@ impl Mp4Demuxer<'_> {
             step *= 2;
             let witnesses = samples.get(place..).unwrap_or_default();
             let witnesses = witnesses.get(..WITNESSES).unwrap_or(witnesses);
-            let Some(found) = self.search(sample, first_bytes(codec), distance, |distance| {
-                let is_behind = last.is_none_or(|(_, last)| sample.offset.saturating_add_signed(distance) > last);
-                is_behind && witnesses.len() > 1 && witnesses.iter().all(|sample| fits(sample, distance))
-            }) else {
+            let all_fit = |distance: i64| witnesses.len() > 1 && witnesses.iter().all(|sample| fits(sample, distance));
+            let is_behind =
+                |distance: i64| last.is_none_or(|(_, last)| sample.offset.saturating_add_signed(distance) > last);
+            let look = |fits: &dyn Fn(i64) -> bool| self.search(sample, first_bytes(codec), distance, fits);
+            let found = look(&|distance| is_behind(distance) && all_fit(distance));
+            // parts of the file may have changed places, and what lies between them is where the index says; where the order
+            // tells nothing, a few samples may resemble others by chance
+            let is_certain = witnesses.len() == WITNESSES;
+            let found = found
+                .or_else(|| (is_certain && all_fit(0)).then_some(0))
+                .or_else(|| is_certain.then(|| look(&all_fit)).flatten());
+            let Some(found) = found else {
                 continue;
             };
             distance = found;
