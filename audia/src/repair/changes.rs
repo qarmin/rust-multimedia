@@ -118,13 +118,6 @@ impl Changes {
     }
 
     /// Like [`Self::append`] for places in a part of the file.
-    #[cfg(any(
-        feature = "avi",
-        feature = "mpegts",
-        feature = "wav",
-        feature = "matroska",
-        feature = "ogg"
-    ))]
     pub(super) fn append_moved(&mut self, others: Self, place: impl Fn(u64) -> u64) {
         self.count += others.count;
         let room = MAX_LISTED.saturating_sub(self.list.len());

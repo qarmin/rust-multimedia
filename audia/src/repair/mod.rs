@@ -23,6 +23,7 @@ mod bare;
 mod changes;
 #[cfg(feature = "dts")]
 mod dts;
+mod embedded;
 #[cfg(any(
     feature = "caf",
     feature = "flv",
@@ -121,9 +122,12 @@ use std::{
 };
 
 pub use self::changes::{Change, ChangeKind, Changes};
-use self::plan::Plan;
 #[cfg(feature = "mp4")]
 pub use self::reference::Reference;
+use self::{
+    embedded::{Embedded, Rest},
+    plan::Plan,
+};
 use crate::{
     check::{CheckOptions, Report, Verdict, check},
     containers::{ContainerFormat, leading_tags::LeadingTags},
@@ -285,13 +289,17 @@ fn repair_into<W: Read + Write + Seek + Send>(
         control: writing,
         ..options.clone()
     };
+    // a file that lost its start is damaged, not unknown
+    if left.format.is_none()
+        && left.verdict == Verdict::Unsupported
+        && let Some(found) = embedded::find(&mut source, &options)?
+    {
+        return repair_rest(&mut source, &found, create, &options, repair);
+    }
     let mut input = Input::new(Box::new(&mut source), options.control.clone());
     if is_mended && left.verdict != Verdict::Damaged {
         let mut out = create()?;
-        let size = input.size();
-        let mut output = Output::new(&mut out, options.control.cancel.clone());
-        output.copy(&mut input, 0..size)?;
-        output.flush()?;
+        copy_all(&mut input, &mut out, &options)?;
         return Ok(Repair {
             outcome: Outcome::Repaired,
             after: Some(check(SeekSource::new(out)?, &check_options(verifying))?),
@@ -342,6 +350,53 @@ fn repair_into<W: Read + Write + Seek + Send>(
     };
     repair.after = Some(after);
     Ok(repair)
+}
+
+/// Goes on with a file that stands inside of a source which is no file itself.
+fn repair_rest<W: Read + Write + Seek + Send>(
+    source: &mut dyn Source,
+    found: &Embedded,
+    create: impl FnOnce() -> Result<W>,
+    options: &RepairOptions,
+    whole: Repair,
+) -> Result<Repair> {
+    let start = found.start;
+    let mut rest = Rest::new(source, start);
+    let mut changes = whole.changes;
+    changes.push(Change::new(ChangeKind::ForeignBytesRemoved, Some(0)));
+    if found.is_damaged {
+        let repair = repair_into(rest, create, options)?;
+        changes.append_moved(repair.changes, |place| place + start);
+        return Ok(Repair {
+            before: whole.before,
+            changes: if repair.outcome.is_written() {
+                changes
+            } else {
+                Changes::default()
+            },
+            ..repair
+        });
+    }
+    let mut out = create()?;
+    let mut input = Input::new(Box::new(&mut rest), options.control.clone());
+    copy_all(&mut input, &mut out, options)?;
+    let checking = CheckOptions {
+        control: options.control.part(Stage::Verifying, 0, 1),
+        ..CheckOptions::default()
+    };
+    Ok(Repair {
+        outcome: Outcome::Repaired,
+        after: Some(check(SeekSource::new(out)?, &checking)?),
+        changes,
+        ..whole
+    })
+}
+
+fn copy_all(input: &mut Input<'_>, out: &mut (impl Write + Seek), options: &RepairOptions) -> Result<()> {
+    let size = input.size();
+    let mut output = Output::new(out, options.control.cancel.clone());
+    output.copy(input, 0..size)?;
+    output.flush()
 }
 
 #[cfg_attr(

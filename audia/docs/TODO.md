@@ -74,6 +74,8 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - MPEG audio, verify: files of real encoders (FhG, Xing, iTunes, old LAME) with odd Info frames; real files whose ID3v2 tag tells a wrong size, so far only made up ones were read
 - Ogg: links that follow each other with the same number of their streams are only told apart when one begins in the last 128 KiB of the file
 - Ogg: the old form of FLAC in Ogg, whose first packet is `fLaC`: files whose sound begins in the page where the headers end are not read
+- Ogg with Vorbis, repair: a file whose first page is lost (`CUTHEAD*`, `NOISEHEAD*` of `mmfix check`) keeps nothing, although its second page often still has the tables; channels and sample rate would have to be guessed or come from a reference
+- WAV with destroyed first bytes, repair: `data` and its length are often still there, channels and sample rate would have to be guessed
 - Ogg, repair: files with several streams (video, several tracks); a page of headers with more than one wrong byte makes a link unreadable, even when only the comments or the cover in it are hit; whole frames of FLAC in a damaged first page of sound are lost (a file of which nothing but that page has sound is only read by `repair`, which searches for them)
 - Vorbis, verify: floor 0 (written from the specification, no encoder of today uses it); residue 0
 - AAC: frames of 960 samples and the types SSR and LTP are unsupported, and channels that are coupled as sound in HE-AAC. The streams with `sf` in their names of ISO/IEC 14496-26 test the first. The window under which the prediction of LTP is taken from earlier sound in blocks that begin or end short ones is not settled

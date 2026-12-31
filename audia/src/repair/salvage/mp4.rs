@@ -293,12 +293,14 @@ fn rebuild(
     let mut expected = Vec::new();
     let mut cursor = table.at(0);
     let mut bytes = 0;
+    let longest = input.control().limits.max_packet_bytes as u64;
     let reach = table.reach();
     let mut end = 0;
     let mut lost_count = 0;
     while let Some(piece) = table.next(&mut cursor, 1) {
         input.control().cancel.check_step(expected.len())?;
-        bytes += piece.bytes.max(1);
+        // a length that no packet has is a wrong number in the table, not many packets
+        bytes += if piece.bytes > longest { 1 } else { piece.bytes.max(1) };
         if bytes > 2 * input.size() + reach {
             return Err(Error::damaged(
                 "the tables have more packets than the file",
