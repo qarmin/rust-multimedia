@@ -86,7 +86,11 @@ impl Modes {
     /// Samples of the block in a packet. Two blocks that follow each other give a quarter of the samples of both.
     pub(crate) fn block(&self, packet: &[u8]) -> Option<u16> {
         let start = self.start(&mut LowBitReader::new(packet)).ok()?;
-        Some(if start.is_long { self.blocks[1] } else { self.blocks[0] })
+        Some(self.block_of(&start))
+    }
+
+    const fn block_of(&self, start: &Start) -> u16 {
+        if start.is_long { self.blocks[1] } else { self.blocks[0] }
     }
 }
 
@@ -117,6 +121,30 @@ impl Lengths {
     }
 }
 
+/// Whether all packets end in their last byte, which with the headers of another stream only some do by chance.
+#[cfg(all(feature = "repair", feature = "ogg"))]
+pub(crate) fn are_read_to_the_end<'a>(first: &[u8], tables: &[u8], packets: impl Iterator<Item = &'a [u8]>) -> bool {
+    /// Shorter ones may be silent, which says nothing.
+    const LEAST_BYTES: usize = 8;
+    const LEAST_PACKETS: usize = 3;
+    const MOST_PACKETS: usize = 64;
+    /// More than any code has, so that one which goes on behind the end is seen.
+    const PADDING: [u8; 8] = [0; 8];
+    let Ok(mut decoder) = VorbisDecoder::with_headers(first, tables) else {
+        return false;
+    };
+    decoder.is_heard = false;
+    let mut count = 0;
+    let telling = packets.filter(|packet| packet.len() >= LEAST_BYTES);
+    telling.take(MOST_PACKETS).all(|packet| {
+        count += 1;
+        let padded = [packet, &PADDING].concat();
+        let mut reader = LowBitReader::new(&padded);
+        let result = decoder.read_packet(&mut reader);
+        result.is_ok() && reader.position().div_ceil(8) == packet.len()
+    }) && count >= LEAST_PACKETS
+}
+
 #[derive(Debug, Default)]
 struct Channel {
     spectrum: Vec<f32>,
@@ -145,9 +173,13 @@ pub(super) struct VorbisDecoder {
 
 impl VorbisDecoder {
     pub(super) fn new(track: &Track) -> Result<Self> {
+        let headers = headers::split(&track.codec_config);
+        let [first, _, third] = headers.ok_or_else(|| Error::damaged("the headers of Vorbis are incomplete", 0))?;
+        Self::with_headers(first, third)
+    }
+
+    fn with_headers(first: &[u8], third: &[u8]) -> Result<Self> {
         let damaged = |fault: Fault| Error::damaged(fault, 0);
-        let [first, _, third] =
-            headers::split(&track.codec_config).ok_or_else(|| damaged("the headers of Vorbis are incomplete"))?;
         let identification = Identification::parse(first).map_err(damaged)?;
         let count = usize::from(identification.channels);
         if count > MAX_CHANNELS {
@@ -173,20 +205,28 @@ impl VorbisDecoder {
         })
     }
 
-    fn decode_packet(&mut self, data: &[u8], out: &mut AudioBuffer) -> Result<(), Fault> {
-        let mut reader = LowBitReader::new(data);
-        let start = self.modes.start(&mut reader)?;
-        let size = usize::from(start.is_long);
-        let block = if start.is_long {
-            self.modes.blocks[1]
-        } else {
-            self.modes.blocks[0]
-        };
-        let half = usize::from(block) / 2;
+    /// The spectra without their sound.
+    #[cfg(all(feature = "repair", feature = "ogg"))]
+    fn read_packet(&mut self, reader: &mut LowBitReader<'_>) -> Result<(), Fault> {
+        let start = self.modes.start(reader)?;
+        self.clear(usize::from(self.modes.block_of(&start)) / 2);
+        self.read_spectra(reader, start.mode)
+    }
+
+    fn clear(&mut self, half: usize) {
         for channel in &mut self.channels {
             channel.spectrum.clear();
             channel.spectrum.resize(half, 0.0);
         }
+    }
+
+    fn decode_packet(&mut self, data: &[u8], out: &mut AudioBuffer) -> Result<(), Fault> {
+        let mut reader = LowBitReader::new(data);
+        let start = self.modes.start(&mut reader)?;
+        let size = usize::from(start.is_long);
+        let block = self.modes.block_of(&start);
+        let half = usize::from(block) / 2;
+        self.clear(half);
         let result = self.read_spectra(&mut reader, start.mode);
         if !self.is_heard {
             self.skip_block(half, out);

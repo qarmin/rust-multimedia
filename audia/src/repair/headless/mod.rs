@@ -6,7 +6,7 @@ mod pcm;
 use std::ops::Range;
 
 use self::pcm::Known;
-use super::{Change, ChangeKind, Changes, DamagedSound, Reference, RepairOptions};
+use super::{Change, ChangeKind, Changes, DamagedSound, Reference, RepairOptions, reference::OfWav};
 use crate::{
     containers::wav::remains::{self, Description, Fields, SHORTEST_HEADER_BYTES},
     error::{Error, Result},
@@ -52,8 +52,9 @@ pub(super) fn write(
         };
         return file.write(input, out);
     }
-    let found = Sound::find(input, start, description.as_ref(), options.reference.as_ref())?;
-    let body = match (&description, options.reference.as_ref().and_then(Reference::of_wav)) {
+    let reference = options.references.iter().find_map(Reference::of_wav);
+    let found = Sound::find(input, start, description.as_ref(), reference)?;
+    let body = match (&description, reference) {
         (Some(description), _) => {
             let body = description.body();
             input.take(body.start, (body.end - body.start) as usize, "the format chunk")?
@@ -136,14 +137,14 @@ impl Sound {
         input: &mut Input<'_>,
         start: u64,
         description: Option<&Description>,
-        reference: Option<&Reference>,
+        reference: Option<&OfWav>,
     ) -> Result<Self> {
         let chunk = remains::find_sound(input, start)?;
         let place = match &chunk {
             Some(sound) => sound.clone(),
             None => start..remains::find_tail(input, start)?.unwrap_or_else(|| input.size()),
         };
-        let told = match (description, reference.and_then(Reference::of_wav)) {
+        let told = match (description, reference) {
             (Some(description), _) => {
                 let layout = description
                     .layout

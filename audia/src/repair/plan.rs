@@ -5,6 +5,7 @@ use crate::{
     containers::{self, ContainerFormat},
     error::Result,
     input::Input,
+    repair::RepairOptions,
 };
 
 /// Which file to write, and where the old one begins.
@@ -21,11 +22,7 @@ pub(super) struct Plan {
 
 impl Plan {
     /// `None` when there is nothing that could be repaired.
-    pub(super) fn new(
-        input: &mut Input<'_>,
-        report: &Report,
-        expected: Option<ContainerFormat>,
-    ) -> Result<Option<Self>> {
+    pub(super) fn new(input: &mut Input<'_>, report: &Report, options: &RepairOptions) -> Result<Option<Self>> {
         #[cfg(any(
             feature = "adx",
             feature = "aiff",
@@ -39,7 +36,7 @@ impl Plan {
         if let Some((format, start)) = containers::lost_start::place_to_read_from(input)?
             && match format {
                 #[cfg(feature = "ogg")]
-                ContainerFormat::Ogg => report.format.is_none() && super::ogg::is_headless_opus(input, start)?,
+                ContainerFormat::Ogg => report.format.is_none() && super::ogg::is_headless(input, start, options)?,
                 _ => report.format == Some(format),
             }
         {
@@ -63,6 +60,17 @@ impl Plan {
         }
         let start = containers::start_of(input)?;
         let format = ContainerFormat::detect(input.up_to(start, containers::DETECT_BYTES)?);
+        // A file whose first pages are cut off exactly.
+        #[cfg(feature = "ogg")]
+        if format == Some(ContainerFormat::Ogg) && super::ogg::is_headless(input, start, options)? {
+            return Ok(Some(Self {
+                format: ContainerFormat::Ogg,
+                start,
+                has_tag: start > 0,
+                #[cfg(any(feature = "caf", feature = "mp4"))]
+                is_described: true,
+            }));
+        }
         let has_tables = matches!(
             format,
             Some(ContainerFormat::Mp4 | ContainerFormat::Caf | ContainerFormat::Matroska)
@@ -129,7 +137,7 @@ impl Plan {
             }));
         }
         #[cfg(feature = "wav")]
-        if expected == Some(ContainerFormat::Wav)
+        if options.expected_format == Some(ContainerFormat::Wav)
             && !containers::is_other_file(input.up_to(start, containers::DETECT_BYTES)?)
         {
             return Ok(Some(Self {
@@ -141,7 +149,7 @@ impl Plan {
             }));
         }
         #[cfg(not(feature = "wav"))]
-        let _ = expected;
+        let _ = options;
         Ok(None)
     }
 }

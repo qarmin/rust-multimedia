@@ -79,7 +79,7 @@ mod ogg;
 mod plan;
 #[cfg(feature = "mpegps")]
 mod ps_silence;
-#[cfg(any(feature = "mp4", feature = "wav"))]
+#[cfg(any(feature = "mp4", feature = "ogg", feature = "wav"))]
 mod reference;
 #[cfg(any(
     feature = "aac",
@@ -124,7 +124,7 @@ use std::{
 };
 
 pub use self::changes::{Change, ChangeKind, Changes};
-#[cfg(any(feature = "mp4", feature = "wav"))]
+#[cfg(any(feature = "mp4", feature = "ogg", feature = "wav"))]
 pub use self::reference::Reference;
 use self::{
     embedded::{Embedded, Rest},
@@ -164,9 +164,9 @@ pub struct RepairOptions {
     pub trim_end: bool,
     /// What the file was, as its name may tell. Without it a file that has lost its header and all other marks of its format is unsupported. Only used for [`ContainerFormat::Wav`].
     pub expected_format: Option<ContainerFormat>,
-    /// Tells how the sound of an MP4 or WAV is coded that has lost its description. Without it the codec, channels and sample rate are guessed from the sound.
-    #[cfg(any(feature = "mp4", feature = "wav"))]
-    pub reference: Option<Reference>,
+    /// Tell how the sound of an MP4, WAV or Ogg with Vorbis is coded that has lost its description. Without them the codec, channels and sample rate are guessed from the sound. The first one that fits is taken, of MP4 and WAV the first one.
+    #[cfg(any(feature = "mp4", feature = "ogg", feature = "wav"))]
+    pub references: Vec<Reference>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,7 +310,7 @@ fn repair_into<W: Read + Write + Seek + Send>(
             ..repair
         });
     }
-    let plan = Plan::new(&mut input, &left, options.expected_format)?;
+    let plan = Plan::new(&mut input, &left, &options)?;
     let Some(plan) = plan else {
         repair.outcome = if repair.before.verdict == Verdict::Damaged {
             Outcome::Unrecoverable("no sound was found in the file".to_owned())

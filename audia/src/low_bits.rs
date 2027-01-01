@@ -51,7 +51,10 @@ impl<'a> LowBitReader<'a> {
     }
 
     /// Where the next bit is.
-    #[cfg(any(feature = "nellymoser", all(feature = "repair", feature = "wavpack")))]
+    #[cfg(any(
+        feature = "nellymoser",
+        all(feature = "repair", any(feature = "ogg", feature = "wavpack"))
+    ))]
     pub(crate) const fn position(&self) -> usize {
         self.position
     }

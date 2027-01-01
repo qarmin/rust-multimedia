@@ -71,7 +71,7 @@ pub(in crate::repair) fn write(
             sounds.push(rebuilt);
         }
     } else {
-        let guess = match options.reference.as_ref().and_then(Guess::of_reference) {
+        let guess = match options.references.iter().find_map(Guess::of_reference) {
             Some(told) => Some(told),
             None => guess(input, &remains.region)?,
         };

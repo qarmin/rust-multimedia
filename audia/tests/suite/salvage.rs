@@ -100,7 +100,7 @@ fn a_reference_tells_what_the_sound_does_not() {
     assert_eq!(rate(&whole), 48_000);
     assert_eq!(rate(&repaired(cut).0), 44_100);
     let options = RepairOptions {
-        reference: Some(Reference::read(whole.as_slice(), &Control::default()).unwrap()),
+        references: vec![Reference::read(whole.as_slice(), &Control::default()).unwrap()],
         ..RepairOptions::default()
     };
     let new = repaired_with(cut, &options).0;

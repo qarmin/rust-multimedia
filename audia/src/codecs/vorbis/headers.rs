@@ -11,11 +11,11 @@ use super::{
 use crate::{low_bits::LowBitReader, samples::Channels};
 
 const IDENTIFICATION: u32 = 1;
+#[cfg(all(feature = "repair", feature = "ogg"))]
+const COMMENT: u32 = 3;
 const SETUP: u32 = 5;
 const NAME: &[u8] = b"vorbis";
 const KIND_BITS: u32 = 8;
-/// Exponents of the lengths that a block may have.
-const BLOCK_BITS: core::ops::RangeInclusive<u32> = 6..=13;
 
 /// What the first packet says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,37 @@ fn start(packet: &[u8], kind: u32) -> Option<LowBitReader<'_>> {
     is_right.then_some(reader)
 }
 
+#[cfg(all(feature = "repair", feature = "ogg"))]
+pub(crate) fn is_comment(packet: &[u8]) -> bool {
+    start(packet, COMMENT).is_some()
+}
+
+#[cfg(all(feature = "repair", feature = "ogg"))]
+pub(crate) fn is_tables(packet: &[u8]) -> bool {
+    start(packet, SETUP).is_some()
+}
+
+#[cfg(all(feature = "repair", feature = "ogg"))]
 impl Identification {
+    pub(crate) const BYTES: usize = 30;
+
+    /// The packet, without bit rates.
+    pub(crate) fn write(channels: u8, sample_rate: u32, [short, long]: [u32; 2]) -> Vec<u8> {
+        let mut packet = vec![IDENTIFICATION as u8];
+        packet.extend_from_slice(NAME);
+        packet.extend([0; 4]);
+        packet.push(channels);
+        packet.extend(sample_rate.to_le_bytes());
+        packet.extend([0; 12]);
+        packet.extend([(long << 4 | short) as u8, 1]);
+        packet
+    }
+}
+
+impl Identification {
+    /// Exponents of the lengths that a block may have.
+    pub(crate) const BLOCK_BITS: core::ops::RangeInclusive<u32> = 6..=13;
+
     pub(crate) fn parse(packet: &[u8]) -> Result<Self, Fault> {
         let mut reader = start(packet, IDENTIFICATION).ok_or("the first packet is not the start of Vorbis")?;
         if reader.bits(32) != 0 {
@@ -45,7 +75,7 @@ impl Identification {
             reader.bits(32);
         }
         let (short, long) = (reader.bits(4), reader.bits(4));
-        let is_valid = BLOCK_BITS.contains(&short) && BLOCK_BITS.contains(&long) && short <= long;
+        let is_valid = Self::BLOCK_BITS.contains(&short) && Self::BLOCK_BITS.contains(&long) && short <= long;
         if !is_valid || channels == 0 || sample_rate == 0 || !reader.bit() {
             return Err("the description of the stream makes no sense");
         }

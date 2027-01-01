@@ -71,7 +71,7 @@ just run info music.wav                                     # container, codec, 
 just run info --json music.wav other.wav                    # the same, one JSON object for each file
 just runr check *.flac                                      # intact, damaged or unsupported, and where the damage is
 just runr repair *.flac                                     # writes name.repaired.flac for each damaged file
-just runr repair --reference good.m4a cut.m4a               # an MP4 or WAV without its description, with a good one of the same recorder
+just runr repair --reference good.m4a cut.m4a               # an MP4, WAV or Ogg without its description, with a good one of the same recorder
 just runr cut song.mp3 --start 30 --end 60 -o part.mp3      # copies a part without encoding, prints its exact ends
 just runr split album.flac --chapters album.cue -o songs     # one file for each song, with its title and number; without --chapters those of the file
 just runr hash *.flac *.wav                                 # MD5 of the coded and of the decoded sound

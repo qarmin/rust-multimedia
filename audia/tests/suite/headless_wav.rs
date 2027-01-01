@@ -261,7 +261,7 @@ fn a_reference_tells_what_the_samples_do_not() {
         chunk(*b"data", &[0; 12]),
     ]);
     let options = RepairOptions {
-        reference: Some(Reference::read(reference.as_slice(), &Control::default()).unwrap()),
+        references: vec![Reference::read(reference.as_slice(), &Control::default()).unwrap()],
         ..called_wav()
     };
     let (new, report) = repaired_with(&file[1001..], &options);

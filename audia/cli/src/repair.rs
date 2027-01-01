@@ -38,9 +38,9 @@ pub(crate) struct Args {
     /// Drop damaged sound behind the last good one
     #[arg(long)]
     trim_end: bool,
-    /// Good MP4 or WAV of the same device or program, for files that have lost their description
+    /// Good MP4, WAV or Ogg with Vorbis of the same device or program, for files that have lost their description; may be given several times
     #[arg(long, value_name = "FILE")]
-    reference: Option<PathBuf>,
+    reference: Vec<PathBuf>,
     /// Replace repaired files that exist already
     #[arg(long)]
     force: bool,
@@ -72,7 +72,11 @@ pub(crate) fn run(args: &Args) -> Result<Status, Box<dyn Error>> {
         },
         trim_start: args.trim_start,
         trim_end: args.trim_end,
-        reference: args.reference.as_deref().map(read_reference).transpose()?,
+        references: args
+            .reference
+            .iter()
+            .map(|path| read_reference(path))
+            .collect::<Result<_, _>>()?,
         control: stop::control(),
         expected_format: None,
     };

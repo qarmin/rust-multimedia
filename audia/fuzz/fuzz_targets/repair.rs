@@ -40,7 +40,7 @@ fuzz_target!(|data: &[u8]| {
         damaged_sound: [DamagedSound::Silence, DamagedSound::Remove, DamagedSound::Keep][data.len() % 3],
         trim_start: trim & 1 != 0,
         trim_end: trim & 2 != 0,
-        reference: None,
+        references: Vec::new(),
         expected_format: (trim & 4 != 0).then_some(ContainerFormat::Wav),
     };
     let mut repaired = Cursor::new(Vec::new());
