@@ -43,6 +43,8 @@ const OFFSETS: RangeInclusive<i32> = -12..=12;
 const USUAL_QUANTISERS: [(i32, f64); 3] = [(QP_BASE, 3.0), (28, 2.0), (23, 1.5)];
 const USUAL_OFFSETS: [(i32, f64); 3] = [(0, 3.0), (OFFSET_OF_X264, 1.5), (1, 1.0)];
 const USUAL_OFFSETS_OF_X264: [(i32, f64); 2] = [(OFFSET_OF_X264, 3.0), (0, 2.0)];
+/// The same when the quantiser is only estimated: a large advantage would lift every wrong one with which chroma looks good by chance.
+const USUAL_OFFSETS_WHEN_UNSURE: [(i32, f64); 2] = [(OFFSET_OF_X264, 2.0), (0, 2.0)];
 /// Offsets further away than those of x264 with strong psychovisual options are hardly written, each step more takes one standard
 /// error.
 const FARTHEST_USUAL_OFFSET: u32 = 7;
@@ -222,6 +224,8 @@ impl Chooser<'_> {
         let pairs = of_luma.iter().flat_map(|&(quantiser, of_quantiser)| {
             let usual: &[_] = if OF_OTHERS.contains(&quantiser) {
                 &USUAL_OFFSETS
+            } else if !settings.header.uses_cabac {
+                &USUAL_OFFSETS_WHEN_UNSURE
             } else {
                 &USUAL_OFFSETS_OF_X264
             };
