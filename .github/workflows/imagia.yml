@@ -25,6 +25,8 @@ jobs:
               cargo fmt --manifest-path "$crate/Cargo.toml" -- --check
               cargo clippy --manifest-path "$crate/Cargo.toml" --all-targets --locked -- -D warnings
           done
+          # only the format: its C libraries need nasm
+          cargo fmt --manifest-path bench/popular/Cargo.toml -- --check
 
   test:
     runs-on: ubuntu-latest
