@@ -164,7 +164,8 @@ fn compress_strip(
     match compression {
         TiffCompression::None | TiffCompression::CcittG4 => data,
         TiffCompression::Lzw => lzw_encode(&data),
-        TiffCompression::PackBits => packbits_encode(&data),
+        // no run may go over the end of a row
+        TiffCompression::PackBits => data.chunks(row_bytes).flat_map(packbits_encode).collect(),
         TiffCompression::Deflate => miniz_oxide::deflate::compress_to_vec_zlib(&data, 2),
         TiffCompression::Zstd => crate::codecs::zstd::compress(&data),
     }
