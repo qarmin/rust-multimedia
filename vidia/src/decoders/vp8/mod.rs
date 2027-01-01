@@ -8,6 +8,7 @@
 mod bits;
 #[cfg(all(test, feature = "containers"))]
 mod corpus_tests;
+mod corrected;
 mod filter;
 mod header;
 mod interpolation;
@@ -43,6 +44,7 @@ use crate::decoders::common::{
     interrupt,
     limits::Limits,
     media::{Chroma, ColorInfo, Frame, Matrix, Packet, Plane},
+    searches::Searches,
 };
 
 /// Bytes of the size of one token partition.
@@ -91,6 +93,7 @@ pub struct Vp8Decoder {
     before: Option<(u64, State, References)>,
     /// From which macroblock on the next frame is only filled.
     filled_from: Option<usize>,
+    searches: Searches,
     ready: VecDeque<Shown>,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
@@ -104,6 +107,7 @@ impl Vp8Decoder {
             references: References::default(),
             before: None,
             filled_from: None,
+            searches: Searches::default(),
             ready: VecDeque::new(),
             only_checks: false,
         }
@@ -348,6 +352,7 @@ impl VideoDecoder for Vp8Decoder {
         if let Some((width, height)) = tag.size {
             self.limits.check_frame_size(width, height)?;
             self.state.size = (width, height);
+            self.state.doubt = 0;
             let place = self.place();
             self.state.segments.clear();
             self.state.segments.resize(place.columns * place.rows, 0);
@@ -367,6 +372,9 @@ impl VideoDecoder for Vp8Decoder {
                 damaged: fault.is_some(),
             });
         }
+        if fault.is_none() {
+            self.state.note_whole_frame();
+        }
         fault.map_or(Ok(()), |what| Err(malformed(what)))
     }
 
@@ -382,6 +390,10 @@ impl VideoDecoder for Vp8Decoder {
         self.only_checks = true;
     }
 
+    fn share_searches(&mut self, searches: &Searches) {
+        self.searches = searches.clone();
+    }
+
     fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
         // one that was wiped out was never sent
         if let Some((_, state, references)) = self.before.take().filter(|(offset, ..)| *offset == packet.offset) {
@@ -393,16 +405,18 @@ impl VideoDecoder for Vp8Decoder {
         } else {
             self.references.last.as_ref()?;
         }
-        let Some(stand_in) = self.state.stand_in(&packet.data) else {
+        let Some(stand_in) = self.state.stand_in(&packet.data, &self.searches) else {
             let _faulty = self.send(packet);
             return None;
         };
+        let doubt = self.state.doubt;
         self.filled_from = stand_in.empty.first().copied();
         let result = self.send(&Packet {
             data: Cow::Borrowed(&stand_in.data),
             ..packet.clone()
         });
         self.filled_from = None;
+        self.state.doubt = doubt;
         result.is_ok().then_some(stand_in)
     }
 

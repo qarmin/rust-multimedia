@@ -67,7 +67,7 @@ impl AboveContexts {
 }
 
 /// Contexts from the blocks to the left within a row of superblocks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct LeftContexts {
     pub(super) nonzero: [[bool; SUPERBLOCK * 2]; 3],
     partition: [u8; SUPERBLOCK],

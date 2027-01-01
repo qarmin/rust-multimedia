@@ -3,7 +3,7 @@
 //!
 //! A tile tells only at its end that it was read wrongly, and shows noise from the fault on.
 
-use std::sync::Arc;
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use imagia::desync::intact_parts;
 
@@ -11,12 +11,14 @@ use super::{
     State, Vp9Decoder,
     adaptation::Counts,
     block::BlockSize,
+    corrected::{corrected_tile, corrected_updates, tally},
     decoded::Decoded,
-    header::{FrameHeader, Header},
+    header::{Format, FrameHeader, Header},
     parser::{AboveContexts, FrameContext, LeftContexts, Parser, Place},
+    probabilities::Probabilities,
     residual::{BlockProbabilities, Coefficients, Extent, Target},
     superframe,
-    tile::{self, Buffers, TileDecoder},
+    tile::{self, Buffers, Quantizers, TileDecoder},
     tile_bits::TileBits,
     tiles::{open_bits, split_tiles, tile_range},
 };
@@ -28,10 +30,21 @@ use crate::decoders::common::{
     interrupt,
     links::Need,
     media::Packet,
+    searches::Searches,
 };
 
 /// Evidence with which a tile counts as damaged that may only be followed by other data.
 const LEAST_DOUBT: f32 = 8.0;
+
+/// What is known of probabilities behind a damaged frame that changed them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Trust {
+    #[default]
+    Exact,
+    /// Frames may still be read for a while with them, but a fault of these themselves cannot be told from that.
+    Doubtful,
+    Lost,
+}
 
 /// Reads a tile and writes it again, without what is lost.
 struct TileCopier<'a> {
@@ -130,11 +143,69 @@ struct Around {
     above: AboveContexts,
 }
 
+/// What the tiles of a frame have in common when they are only read.
+struct TileReader<'a> {
+    frame: &'a FrameContext<'a>,
+    format: Format,
+    quantizers: Quantizers,
+}
+
+impl TileReader<'_> {
+    fn rows(&self, index: usize) -> Range<usize> {
+        let header = self.frame.header;
+        tile_range(
+            index >> header.tile_columns_log2,
+            header.tile_rows_log2,
+            self.frame.rows,
+        )
+    }
+
+    fn decoder<'a, B>(
+        &'a self,
+        index: usize,
+        around: &'a mut Around,
+        buffers: &'a mut Buffers<u8>,
+        bits: B,
+    ) -> TileDecoder<'a, u8, B> {
+        let columns_log2 = self.frame.header.tile_columns_log2;
+        TileDecoder {
+            parser: Parser {
+                frame: self.frame,
+                bits,
+                counts: &mut around.decoded.counts,
+                blocks: &mut around.decoded.blocks,
+                segments: &mut around.decoded.segments,
+                above: &mut around.above,
+                left: LeftContexts::default(),
+                columns: tile_range(index % (1 << columns_log2), columns_log2, self.frame.columns),
+                fault: None,
+            },
+            format: self.format,
+            planes: &mut around.decoded.planes,
+            sources: &[None, None, None],
+            quantizers: &self.quantizers,
+            has_samples: false,
+            buffers,
+            known: &mut [],
+        }
+    }
+}
+
+/// The tiles of a frame.
+struct Tiles {
+    data: Vec<u8>,
+    /// The 8x8 units without data of their own.
+    filled: Vec<bool>,
+    are_whole: bool,
+}
+
 struct Patched {
     data: Vec<u8>,
     filled: Vec<bool>,
-    /// The kept probabilities that were not changed as they should. Those that adapt may still be right after a frame with little damage.
-    lost_contexts: Vec<usize>,
+    /// The kept probabilities that were not changed as they should.
+    distrusted: Vec<(usize, Trust)>,
+    /// That all of it is as the encoder wrote it.
+    is_whole: bool,
 }
 
 impl State {
@@ -145,7 +216,7 @@ impl State {
             let sizes = state.stored_sizes();
             match state.persistent.read_header(frame, &sizes) {
                 Ok((Header::Frame(header), _)) if header.is_independent() => return true,
-                Ok((Header::Frame(header), _)) if state.lost_contexts[header.used_context()] => return false,
+                Ok((Header::Frame(header), _)) if state.trust[header.used_context()] == Trust::Lost => return false,
                 _ => {}
             }
         }
@@ -162,7 +233,8 @@ impl State {
         Some(Patched {
             data: self.persistent.show(slot),
             filled: Vec::new(),
-            lost_contexts: (0..self.contexts.len()).collect(),
+            distrusted: (0..self.contexts.len()).map(|context| (context, Trust::Lost)).collect(),
+            is_whole: false,
         })
     }
 }
@@ -185,14 +257,16 @@ impl Vp9Decoder {
             let Patched {
                 data,
                 filled,
-                lost_contexts,
+                distrusted,
+                is_whole,
             } = patched?;
             self.filled = filled;
             let result = self.decode_frame(&data, packet, Need::Everything);
             self.filled = Vec::new();
-            for context in lost_contexts {
-                self.state.lost_contexts[context] = true;
+            for (context, trust) in distrusted {
+                self.state.trust[context] = trust;
             }
+            self.state.previous.is_doubtful |= !is_whole;
             if !matches!(result, Ok(None)) {
                 return None;
             }
@@ -222,13 +296,26 @@ impl Vp9Decoder {
         let (compressed, tiles) = rest.split_at_checked(header.compressed_size).unwrap_or((rest, &[]));
         let context = header.used_context();
         let mut probabilities = self.state.contexts[context].clone();
-        let modes = open_bits(compressed).and_then(|mut bits| {
+        let read = |data: &[u8], probabilities: &mut Probabilities| {
+            let mut bits = open_bits(data)?;
             let modes = probabilities.read_updates(&mut bits, &header);
             bits.is_at_end().then_some(modes)
-        });
+        };
+        let mut compressed = Cow::Borrowed(compressed);
+        let mut modes = read(&compressed, &mut probabilities);
+        if modes.is_none() {
+            probabilities.clone_from(&self.state.contexts[context]);
+            let corrected = self.searches.corrected(&compressed, |decisions| {
+                corrected_updates(&header, &probabilities, &compressed, decisions)
+            });
+            if let Some(corrected) = corrected {
+                modes = read(&corrected, &mut probabilities);
+                compressed = Cow::Owned(corrected);
+            }
+        }
         let has_compressed = modes.is_some();
         let (compressed, modes) = if let Some(modes) = modes {
-            (compressed.to_vec(), modes)
+            (compressed.into_owned(), modes)
         } else {
             probabilities.clone_from(&self.state.contexts[context]);
             let mut unchanged = Unchanged(BoolEncoder::new());
@@ -250,93 +337,133 @@ impl Vp9Decoder {
             lacks_references: [false; 3],
             knowledge: None,
         };
-        let is_readable = has_compressed && !self.state.lost_contexts[context];
+        let trust = if has_compressed {
+            self.state.trust[context]
+        } else {
+            Trust::Lost
+        };
         let mut data = header.with_compressed_size(start, compressed.len())?;
         data.extend(compressed);
-        let (tiles, filled) = self.patched_tiles(tiles, &frame, is_readable)?;
+        let format = self.state.persistent.format;
+        let reader = TileReader {
+            frame: &frame,
+            format,
+            quantizers: tile::quantizers(&header.quantization, frame.segmentation, format.bit_depth),
+        };
+        // the length of vectors also depends on those of the picture before
+        let can_search = trust == Trust::Exact && !(uses_previous && previous.is_doubtful);
+        let searches = can_search.then_some(&self.searches);
+        let Tiles {
+            data: tiles,
+            filled,
+            are_whole,
+        } = reader.patched(tiles, self.state.segments.clone(), trust != Trust::Lost, searches)?;
         data.extend(tiles);
         let kept = filled.iter().filter(|is_filled| !**is_filled).count();
-        let is_adapted_wrongly = header.adapts_context && kept < filled.len() / 2;
-        let is_lost = !has_compressed || is_adapted_wrongly;
-        let lost_contexts = (header.saves_context && is_lost).then_some(context);
+        // those that adapt are nearly right behind a frame with little damage
+        let trust = if !has_compressed || header.adapts_context && kept < filled.len() / 2 {
+            Trust::Lost
+        } else if header.adapts_context && !are_whole {
+            Trust::Doubtful
+        } else {
+            trust
+        };
+        let distrusted = header.saves_context.then_some((context, trust));
         Some(Patched {
             data,
             filled,
-            lost_contexts: lost_contexts.into_iter().collect(),
+            distrusted: distrusted.into_iter().collect(),
+            is_whole: has_compressed && are_whole,
         })
     }
+}
 
-    /// The data of all tiles and the 8x8 units that are filled.
-    fn patched_tiles(&self, data: &[u8], frame: &FrameContext<'_>, is_readable: bool) -> Option<(Vec<u8>, Vec<bool>)> {
+impl TileReader<'_> {
+    /// Goes through a tile. `None` when the work was cancelled.
+    fn walk<'a>(
+        &self,
+        index: usize,
+        around: &mut Around,
+        buffers: &mut Buffers<u8>,
+        bits: TileCopier<'a>,
+    ) -> Option<(TileCopier<'a>, Option<&'static str>)> {
+        let mut decoder = self.decoder(index, around, buffers, bits);
+        let fault = decoder.run(self.rows(index));
+        (!interrupt::requested()).then_some((decoder.parser.bits, fault))
+    }
+
+    /// Without `searches` no wrong bits are searched for.
+    fn patched(&self, data: &[u8], segments: Vec<u8>, is_readable: bool, searches: Option<&Searches>) -> Option<Tiles> {
+        let frame = self.frame;
         let header = frame.header;
-        let columns = 1 << header.tile_columns_log2;
-        let count = columns << header.tile_rows_log2;
+        let count = 1 << (header.tile_columns_log2 + header.tile_rows_log2);
         let (tiles, _) = split_tiles(data, count);
-        let format = self.state.persistent.format;
         let mut around = Around {
-            decoded: Decoded::new(header.size, &format, self.state.segments.clone(), false),
+            decoded: Decoded::new(header.size, &self.format, segments, false),
             above: AboveContexts::new(frame.columns),
         };
-        let quantizers = tile::quantizers(&header.quantization, frame.segmentation, format.bit_depth);
         let mut buffers = Buffers::default();
-        let mut walk = |around: &mut Around, index: usize, bits| {
-            let mut decoder = TileDecoder {
-                parser: Parser {
-                    frame,
-                    bits,
-                    counts: &mut around.decoded.counts,
-                    blocks: &mut around.decoded.blocks,
-                    segments: &mut around.decoded.segments,
-                    above: &mut around.above,
-                    left: LeftContexts::default(),
-                    columns: tile_range(index % columns, header.tile_columns_log2, frame.columns),
-                    fault: None,
-                },
-                format,
-                planes: &mut around.decoded.planes,
-                sources: &[None, None, None],
-                quantizers: &quantizers,
-                has_samples: false,
-                buffers: &mut buffers,
-                known: &mut [],
-            };
-            let fault = decoder.run(tile_range(index / columns, header.tile_rows_log2, frame.rows));
-            (!interrupt::requested()).then_some((decoder.parser.bits, fault))
-        };
         let mut written = Vec::new();
         let mut filled = vec![false; frame.columns * frame.rows];
+        let mut are_whole = true;
         for index in 0..count {
-            let data = tiles.get(index).map_or(&[][..], |&(_, data)| data);
+            let mut data = Cow::Borrowed(tiles.get(index).map_or(&[][..], |&(_, data)| data));
             let mut lost_from = 0;
-            let mut whole = None;
-            if is_readable && open_bits(data).is_some() {
+            let mut is_whole = false;
+            if is_readable && open_bits(&data).is_some() {
                 let before = around.clone();
-                let (bits, fault) = walk(&mut around, index, TileCopier::new(data, None))?;
-                if fault.is_none() && bits.copier.bits().is_at_end() {
-                    whole = Some(data.to_vec());
-                } else {
+                let mut is_intact = |data: &[u8], around: &mut Around, buffers: &mut Buffers<u8>| {
+                    let (bits, fault) = self.walk(index, around, buffers, TileCopier::new(data, None))?;
+                    is_whole = fault.is_none() && bits.copier.bits().is_at_end();
                     lost_from = bits.fault();
-                    around = before;
+                    Some(is_whole)
+                };
+                let needs_repair = !is_intact(&data, &mut around, &mut buffers)?;
+                if needs_repair {
+                    around.clone_from(&before);
+                }
+                if needs_repair && let Some(searches) = searches {
+                    let corrected = searches.corrected(&data, |decisions| {
+                        let decoder = self.decoder(index, &mut around, &mut buffers, tally(&data));
+                        corrected_tile(decoder, &self.rows(index), decisions)
+                    });
+                    around.clone_from(&before);
+                    if let Some(corrected) = corrected {
+                        data = Cow::Owned(corrected);
+                        if !is_intact(&data, &mut around, &mut buffers)? {
+                            around = before;
+                        }
+                    }
                 }
             }
-            let tile = if let Some(whole) = whole {
-                whole
+            are_whole &= is_whole;
+            let tile = if is_whole {
+                data
             } else {
-                let (bits, _) = walk(&mut around, index, TileCopier::new(data, Some(lost_from)))?;
+                let (bits, _) = self.walk(
+                    index,
+                    &mut around,
+                    &mut buffers,
+                    TileCopier::new(&data, Some(lost_from)),
+                )?;
                 for &(place, size) in &bits.filled {
                     for row in filled.chunks_mut(frame.columns).skip(place.row).take(size.rows()) {
                         let end = frame.columns.min(place.column + size.columns());
                         row[place.column..end].fill(true);
                     }
                 }
-                bits.copier.finish()
+                Cow::Owned(bits.copier.finish())
             };
             if index + 1 < count {
                 written.extend(u32::try_from(tile.len()).ok()?.to_be_bytes());
             }
-            written.extend(tile);
+            written.extend(&*tile);
         }
-        Some((written, filled))
+        Some(Tiles {
+            data: written,
+            filled,
+            are_whole,
+        })
     }
 }
 

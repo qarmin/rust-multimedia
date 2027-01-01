@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use super::{Answer, Bad, MOST_UNKNOWN, Run, Segment, is_key, stand_ins::with_data};
 use crate::{
-    codecs::References,
+    codecs::{References, Searches},
     error::Result,
     media::{Packet, Track, VideoCodec},
     repair::RepairOptions,
@@ -38,6 +38,7 @@ pub(super) fn complete(
         segment,
         options,
         blank: HashSet::new(),
+        searches: Searches::for_bytes(packets.iter().map(|packet| packet.data.len()).sum()),
     };
     completion.find_blank_keys(bad)?;
     let mut restarts = 0;
@@ -79,6 +80,7 @@ struct Completion<'a> {
     options: &'a RepairOptions,
     /// Places of pictures that show next to nothing.
     blank: HashSet<usize>,
+    searches: Searches,
 }
 
 impl Completion<'_> {
@@ -90,6 +92,7 @@ impl Completion<'_> {
                 continue;
             }
             let mut run = Run::start(self.track, self.options, &self.segment.prelude)?;
+            run.decoder.share_searches(&self.searches);
             if run.accepts(packet)? == Answer::Bad
                 && let Some(stand_in) = run.decoder.stand_in(packet)
                 && stand_in.unknown > MOST_UNKNOWN
@@ -103,6 +106,7 @@ impl Completion<'_> {
     /// Goes through all pictures that stay. Returns the place of one that shows nothing, which should not have been among them.
     fn run(&self, bad: &Bad, empty: &HashSet<usize>, changes: &mut Changes) -> Result<Option<usize>> {
         let mut run = Run::start(self.track, self.options, &self.segment.prelude)?;
+        run.decoder.share_searches(&self.searches);
         let mut unseen = Vec::new();
         for (place, packet) in self.packets.iter().enumerate() {
             let is_bad = bad.places.contains(&place);

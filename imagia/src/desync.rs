@@ -55,44 +55,64 @@ impl Drift {
 #[derive(Debug, Clone, Copy)]
 pub struct Habits {
     strength: f32,
+    /// Logarithms of the odds of `true`.
+    odds: [f32; 256],
     all: Drift,
     by_probability: [Drift; 256],
 }
 
+/// Zero, which libwebp writes, leaves `false` a chance as well.
+fn chance_of_false(probability: u8) -> f32 {
+    f32::from(probability.max(1)) / 256.0
+}
+
 impl Habits {
     /// `strength` is one for VP9, whose probabilities are those of the frame, and more where they fit it less.
-    pub const fn new(strength: f32) -> Self {
+    pub fn new(strength: f32) -> Self {
         const NONE: Drift = Drift {
             surplus: 0.0,
             variance: 0.0,
         };
         Self {
             strength,
+            odds: core::array::from_fn(|probability| {
+                let of_false = chance_of_false(probability as u8);
+                ((1.0 - of_false) / of_false).ln()
+            }),
             all: NONE,
             by_probability: [NONE; 256],
         }
     }
 
-    /// The logarithm of how much better a decision was foretold than by chance, which gives `false` in `split` of `range` cases: near to the
-    /// probability, but up to twice as often when that is small. For random data the exponential of a sum of gains is 1 on average.
+    /// The logarithm of [`advantage`](Self::advantage).
     pub fn gain(&mut self, bit: bool, probability: u8, split: u32, range: u32) -> f32 {
-        let same = &mut self.by_probability[usize::from(probability)];
-        // zero, which libwebp writes, leaves `false` a chance as well
-        let of_false = f32::from(probability.max(1)) / 256.0;
-        let of_true = 1.0 - of_false;
-        let bias = self.strength * (self.all.bias(&OF_ALL) + same.bias(&OF_SAME));
-        let odds = (of_true / of_false).ln() + bias;
+        self.advantage(bit, probability, split, range).ln()
+    }
+
+    /// How many times better a decision was foretold than by chance, which gives `false` in `split` of `range` cases: near to the
+    /// probability, but up to twice as often when that is small. For random data a product of these is 1 on average.
+    pub fn advantage(&mut self, bit: bool, probability: u8, split: u32, range: u32) -> f32 {
+        let index = usize::from(probability);
+        let bias = self.strength * (self.all.bias(&OF_ALL) + self.by_probability[index].bias(&OF_SAME));
+        let odds = self.odds[index] + bias;
         let foretold = (1.0 / (1.0 + (-odds).exp())).clamp(LEAST_CHANCE, 1.0 - LEAST_CHANCE);
-        let variance = of_false * of_true;
-        let surplus = if bit { of_false } else { -of_true };
-        self.all.add(surplus, variance, &OF_ALL);
-        same.add(surplus, variance, &OF_SAME);
+        self.learn(bit, probability);
         let (cases, foretold) = if bit {
             (range - split, foretold)
         } else {
             (split, 1.0 - foretold)
         };
-        (foretold * range as f32 / cases as f32).ln()
+        foretold * range as f32 / cases as f32
+    }
+
+    /// Takes a decision into account of which nobody wants to know how well it was foretold.
+    pub fn learn(&mut self, bit: bool, probability: u8) {
+        let of_false = chance_of_false(probability);
+        let of_true = 1.0 - of_false;
+        let variance = of_false * of_true;
+        let surplus = if bit { of_false } else { -of_true };
+        self.all.add(surplus, variance, &OF_ALL);
+        self.by_probability[usize::from(probability)].add(surplus, variance, &OF_SAME);
     }
 }
 

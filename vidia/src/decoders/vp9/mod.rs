@@ -10,6 +10,7 @@ mod block;
 mod contexts;
 #[cfg(all(test, feature = "containers"))]
 mod corpus_tests;
+mod corrected;
 mod decoded;
 mod filter;
 #[cfg(target_arch = "x86_64")]
@@ -58,6 +59,7 @@ use picture::{Picture, Sample, Samples};
 #[cfg(test)]
 pub use planner::{CodedFacts, MapFacts};
 use probabilities::Probabilities;
+use stand_in::Trust;
 use tiles::{Kept, decode_tiles, open_bits};
 
 pub use self::{
@@ -73,6 +75,7 @@ use crate::decoders::common::{
     limits::Limits,
     links::Need,
     media::{Chroma, ColorInfo, Frame, Matrix, Packet},
+    searches::Searches,
 };
 
 const MISSING_REFERENCE: &str = "VP9 frame without the frames it depends on";
@@ -86,6 +89,8 @@ struct Previous {
     is_shown: bool,
     is_key: bool,
     blocks: Arc<Vec<BlockInfo>>,
+    /// That some of them, or of those that they were predicted from, are not those of the encoder.
+    is_doubtful: bool,
 }
 
 /// What frames leave behind for later ones.
@@ -93,8 +98,8 @@ struct Previous {
 struct State {
     persistent: Persistent,
     contexts: [Probabilities; CONTEXTS],
-    /// Which of these went on without a part of the frames that change them.
-    lost_contexts: [bool; CONTEXTS],
+    /// How much these are those of the encoder.
+    trust: [Trust; CONTEXTS],
     stored: [Option<Arc<Picture>>; 8],
     previous: Previous,
     /// Segment of each 8x8 unit, kept while frames do not update it.
@@ -129,6 +134,7 @@ pub struct Vp9Decoder {
     sixteen: Kept<u16>,
     ready: VecDeque<Shown>,
     threads: usize,
+    searches: Searches,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
 }
@@ -161,6 +167,7 @@ impl Vp9Decoder {
             sixteen: Kept::default(),
             ready: VecDeque::new(),
             threads: 1,
+            searches: Searches::default(),
             only_checks: false,
         }
     }
@@ -247,11 +254,11 @@ impl Vp9Decoder {
                 ContextReset::Nothing => {}
                 ContextReset::Current => {
                     self.state.contexts[header.context] = Probabilities::default();
-                    self.state.lost_contexts[header.context] = false;
+                    self.state.trust[header.context] = Trust::default();
                 }
                 ContextReset::All => {
                     self.state.contexts = Default::default();
-                    self.state.lost_contexts = Default::default();
+                    self.state.trust = Default::default();
                 }
             }
         }
@@ -348,6 +355,7 @@ impl Vp9Decoder {
             is_shown: header.is_shown,
             is_key: header.kind == header::FrameKind::Key,
             blocks: Arc::new(blocks),
+            is_doubtful: uses_previous && previous.is_doubtful,
         };
         let picture = Picture {
             size: header.size,
@@ -461,6 +469,10 @@ impl VideoDecoder for Vp9Decoder {
 
     fn only_check(&mut self) {
         self.only_checks = true;
+    }
+
+    fn share_searches(&mut self, searches: &Searches) {
+        self.searches = searches.clone();
     }
 
     fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {

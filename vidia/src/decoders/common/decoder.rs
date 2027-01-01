@@ -2,6 +2,7 @@ use crate::decoders::common::{
     error::{Error, Result},
     links::Need,
     media::{Frame, Packet},
+    searches::Searches,
 };
 
 /// What the lost part of a picture is filled with. Pictures that come out the same with both do not depend on it.
@@ -98,6 +99,9 @@ pub trait VideoDecoder {
     fn stand_in(&mut self, _packet: &Packet<'_>) -> Option<StandIn> {
         None
     }
+
+    /// Takes part in searches for wrong bits that other decoders began, which [`stand_in`](Self::stand_in) does.
+    fn share_searches(&mut self, _searches: &Searches) {}
 
     /// Share of the last picture that neither its data nor an earlier picture tells, where lost parts were left out of it by
     /// [`stand_in`](Self::stand_in). Only decoders that [only check](Self::only_check) know it, and of those only those of VP8 and VP9.

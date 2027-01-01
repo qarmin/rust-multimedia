@@ -88,7 +88,7 @@ pub(crate) use crate::decoders::av1;
 pub use crate::decoders::common::VideoDecoder;
 #[cfg(any(feature = "h264", feature = "hevc"))]
 use crate::decoders::common::nal;
-pub(crate) use crate::decoders::common::{References, Shade, StandIn};
+pub(crate) use crate::decoders::common::{References, Shade, StandIn, searches::Searches};
 #[cfg(feature = "dnxhd")]
 use crate::decoders::dnxhd;
 #[cfg(feature = "dv")]
@@ -142,6 +142,7 @@ pub fn open(track: &Track, limits: Limits, cancel: &Cancel) -> Result<BoxedDecod
         threads: 1,
         only_checks: false,
         unknown: None,
+        searches: None,
         joined_from: None,
         cancel: cancel.clone(),
     }))
@@ -307,6 +308,8 @@ struct Guarded {
     only_checks: bool,
     /// See [`VideoDecoder::shade_unknown`].
     unknown: Option<Shade>,
+    /// See [`VideoDecoder::share_searches`].
+    searches: Option<Searches>,
     /// Where the last packet begins when it was put together from several places.
     joined_from: Option<u64>,
     cancel: Cancel,
@@ -321,6 +324,9 @@ impl Guarded {
             fresh.set_threads(self.threads);
             if let Some(shade) = self.unknown {
                 fresh.shade_unknown(shade);
+            }
+            if let Some(searches) = &self.searches {
+                fresh.share_searches(searches);
             }
             if self.only_checks {
                 fresh.only_check();
@@ -406,7 +412,15 @@ impl VideoDecoder for Guarded {
 
     fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
         let inner = self.inner.as_mut()?;
-        catch_unwind(AssertUnwindSafe(|| inner.stand_in(packet))).ok()?
+        let stand_in = || catch_unwind(AssertUnwindSafe(|| inner.stand_in(packet))).ok()?;
+        interrupt::watching(&self.cancel, stand_in)
+    }
+
+    fn share_searches(&mut self, searches: &Searches) {
+        self.searches = Some(searches.clone());
+        if let Some(inner) = &mut self.inner {
+            inner.share_searches(searches);
+        }
     }
 
     fn unknown_share(&self) -> Option<f64> {

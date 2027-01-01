@@ -42,9 +42,14 @@ pub mod rgb;
 pub mod roughness;
 mod scale;
 mod scanning;
+pub mod searches;
 pub mod simd;
 pub mod stream_units;
+#[cfg(any(feature = "vp8", feature = "vp9"))]
+pub mod tally;
 pub mod windows_media;
+#[cfg(any(feature = "vp8", feature = "vp9"))]
+pub mod wrong_bit;
 
 pub use colors::ColorChange;
 #[cfg(any(feature = "h264", feature = "hevc"))]

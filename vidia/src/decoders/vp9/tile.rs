@@ -136,7 +136,7 @@ impl<S: Sample, B: TileBits> TileDecoder<'_, S, B> {
         }
     }
 
-    fn decode_block(&mut self, place: Place, size: BlockSize) {
+    pub(super) fn decode_block(&mut self, place: Place, size: BlockSize) {
         let mut info = self.parser.read_block(place, size);
         let mut has_coefficients = false;
         let lacks = |reference: usize| self.parser.frame.lacks_references[reference];
