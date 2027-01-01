@@ -99,7 +99,7 @@ pub(super) struct Output {
     pub(super) rgb: bool,
     /// [`Target::YccStored`]: three components upsampled, but not converted.
     pub(super) keep_ycc: bool,
-    /// [`Target::Rgba`]: every row is made gray or RGB in `staging`, then widened into `pixels`.
+    /// [`Target::Rgba`]: rows that need no colour conversion are made gray or RGB in `staging`, then widened into `pixels`.
     pub(super) rgba: bool,
     pub(super) staging: Vec<u8>,
     pub(super) do_fancy: bool,
@@ -202,6 +202,20 @@ impl Output {
                 self.emit_inks::<AVX2>(comps, y, layout, at);
                 continue;
             }
+            let converts = !self.gray && !self.rgb && !self.keep_ycc;
+            if converts {
+                self.upsample_chroma::<AVX2>(comps, y);
+                let (yrow, cb, cr) = (&luma.row(y)[..w], &self.rows[0][..w], &self.rows[1][..w]);
+                if self.rgba {
+                    ycc_to_rgb::<AVX2, 4>(yrow, cb, cr, &mut self.pixels[at * 4..][..w * 4]);
+                } else {
+                    ycc_to_rgb::<AVX2, 3>(yrow, cb, cr, &mut self.pixels[at * 3..][..w * 3]);
+                }
+                continue;
+            }
+            if self.keep_ycc {
+                self.upsample_chroma::<AVX2>(comps, y);
+            }
             let row = if self.rgba {
                 &mut self.staging[..row_len]
             } else {
@@ -213,24 +227,7 @@ impl Output {
             } else if self.rgb {
                 interleave_three(yrow, &comps[1].row(y)[..w], &comps[2].row(y)[..w], row);
             } else {
-                for k in 0..2 {
-                    let (he, ve) = self.expand[k + 1];
-                    upsample_row::<AVX2>(
-                        &comps[k + 1],
-                        y,
-                        he,
-                        ve,
-                        self.do_fancy,
-                        &mut self.rows[k][..w],
-                        &mut self.scratch,
-                    );
-                }
-                let (cb, cr) = (&self.rows[0][..w], &self.rows[1][..w]);
-                if self.keep_ycc {
-                    interleave_three(yrow, cb, cr, row);
-                } else {
-                    ycc_to_rgb::<AVX2>(yrow, cb, cr, row);
-                }
+                interleave_three(yrow, &self.rows[0][..w], &self.rows[1][..w], row);
             }
             if self.rgba {
                 widen_to_rgba(
@@ -239,6 +236,16 @@ impl Output {
                     &mut self.pixels[at * 4..(at + w) * 4],
                 );
             }
+        }
+    }
+
+    /// Row `y` of the two chroma components at full width into `rows`.
+    #[inline(always)]
+    fn upsample_chroma<const AVX2: bool>(&mut self, comps: &[Component], y: usize) {
+        for (k, comp) in comps[1..3].iter().enumerate() {
+            let (he, ve) = self.expand[k + 1];
+            let out = &mut self.rows[k][..self.width];
+            upsample_row::<AVX2>(comp, y, he, ve, self.do_fancy, out, &mut self.scratch);
         }
     }
 
@@ -262,7 +269,7 @@ impl Output {
         let [r0, r1, r2, r3] = &self.rows;
         if layout.ycck {
             let rgb = &mut self.staging[..w * 3];
-            ycc_to_rgb::<AVX2>(&r0[..w], &r1[..w], &r2[..w], rgb);
+            ycc_to_rgb::<AVX2, 3>(&r0[..w], &r1[..w], &r2[..w], rgb);
             for ((px, c), &k) in out
                 .as_chunks_mut::<4>()
                 .0

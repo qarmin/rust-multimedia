@@ -54,7 +54,8 @@ Ratio = time of imagia divided by the time of the other implementation, single t
 | decode ICO, PNM, HDR, GIF | `image` | 0.49, 0.56, 0.62, 0.81, 0.93 |
 | decode DDS | `image` | 1.03 |
 | decode BMP, QOI | `image` | 1.14, 1.42 |
-| decode JPEG | `zune-jpeg` | 1.21 |
+| decode JPEG | `zune-jpeg` | 0.90 |
+| encode JPEG | libjpeg-turbo | 0.83 |
 | decode PNG | `png` | 2.47 |
 | decode TIFF | `tiff` | 1.98 |
 | decode lossy WebP | `image-webp` | 1.49 |
@@ -63,7 +64,7 @@ Ratio = time of imagia divided by the time of the other implementation, single t
 | encode lossless WebP | `image-webp` | 68.4 |
 | decode JPEG XL | `djxl` (libjxl) | 3.18 |
 
-What this means: our decoders of the common formats (PNG, TIFF, JPEG, WebP) are currently slower than the specialised crates, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.
+What this means: our decoders of the common formats (PNG, TIFF, WebP) are currently slower than the specialised crates, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.
 
 Regenerate the numbers with `just bench-fast` and `just bench-report`.
 

@@ -6,7 +6,7 @@ mod place;
 mod progressive;
 mod seams;
 
-use super::{Coefficients, FAST_BITS, Huffman, MAX_COMPS_IN_SCAN, NATURAL_ORDER, Process, extend, read_header};
+use super::{Class, Coefficients, FAST_BITS, Huffman, MAX_COMPS_IN_SCAN, NATURAL_ORDER, Process, extend, read_header};
 use crate::{Limits, prelude::*};
 
 const EOI: u8 = 0xD9;
@@ -396,8 +396,8 @@ fn opened(data: &[u8], limits: &Limits) -> Option<Opened> {
         .collect();
     let layout = Layout {
         kinds,
-        dc: table(0, &first.td)?,
-        ac: table(1, &first.ta)?,
+        dc: table(Class::Dc, &first.td)?,
+        ac: table(Class::Ac, &first.ta)?,
         quant: comps.iter().map(|c| c.quant).collect(),
         mcus_x: comps[0].blocks_w / comps[0].h,
         mcus_y: comps[0].blocks_h / comps[0].v,

@@ -8,15 +8,21 @@
 //! (one interleaved scan streamed, several scans through a coefficient buffer) and progressive, 8-bit, gray or
 //! 3-component YCbCr with luma sampling 1x1, 2x1 or 2x2 and 1x1 chroma. Anything else is `Unsupported` and the
 //! caller needs another decoder.
+use alloc::sync::Arc;
 use core::{cell::Cell, num::Wrapping};
 
 use crate::prelude::*;
 
+mod entropy;
 mod output;
 pub(super) mod resume;
+mod scan_blocks;
 
+pub(super) use entropy::has_unused_data;
+use entropy::{Bits, Class, FAST_BITS, Huffman, decode_block, extend};
 use output::{CmykLayout, Output};
 pub(crate) use output::{Decoded, PlaneRect, Target};
+use scan_blocks::{AcFirst, AcRefine, DcFirst, DcRefine, ScanBlocks, SequentialBlocks};
 
 use super::enc::{self, NATURAL_ORDER};
 use crate::{Error, Image, Limits, Result, Scale};
@@ -29,367 +35,6 @@ fn corrupt(m: impl core::fmt::Display) -> Error {
 
 fn unsupported(m: impl core::fmt::Display) -> Error {
     Error::unsupported(CODEC, m)
-}
-
-const FAST_BITS: u32 = 9;
-/// Combined AC lookup: code and its extra bits resolved from this many bits.
-const AC_BITS: u32 = 11;
-const EOB: u8 = 0xFF;
-
-#[derive(Clone)]
-struct Huffman {
-    fast: Box<[(u8, u8); 1 << FAST_BITS]>,
-    maxcode: [i32; 18],
-    valoffset: [i32; 17],
-    values: Vec<u8>,
-    /// AC: (value, advance, total length) for prefixes that hold a whole code + extra bits; length 0 = slow
-    /// path. `advance` is run + 1 (the coefficient lands at k + run), 16 for ZRL (value 0), `EOB` for end of block.
-    ac: Box<[(i16, u8, u8); 1 << AC_BITS]>,
-}
-
-fn extend(v: i32, s: u32) -> i32 {
-    if s == 0 {
-        0
-    } else if v < 1 << (s - 1) {
-        v - (1 << s) + 1
-    } else {
-        v
-    }
-}
-
-impl Huffman {
-    fn new(bits: &[u8; 16], values: &[u8]) -> Result<Self> {
-        let mut fast = Box::new([(0_u8, 0_u8); 1 << FAST_BITS]);
-        let mut ac = Box::new([(0_i16, 0_u8, 0_u8); 1 << AC_BITS]);
-        let mut maxcode = [-1_i32; 18];
-        let mut valoffset = [0_i32; 17];
-        let mut code = 0_i32;
-        let mut k = 0_usize;
-        for len in 1..=16_usize {
-            let count = usize::from(bits[len - 1]);
-            valoffset[len] = k as i32 - code;
-            for _ in 0..count {
-                let symbol = *values.get(k).ok_or_else(|| {
-                    corrupt("Huffman table shorter than its counts").with_kind(crate::ErrorKind::Truncated)
-                })?;
-                if code >= 1 << len {
-                    return Err(corrupt("Huffman code overflow"));
-                }
-                if len as u32 <= FAST_BITS {
-                    let shift = FAST_BITS - len as u32;
-                    let start = (code as usize) << shift;
-                    for slot in &mut fast[start..start + (1 << shift)] {
-                        *slot = (symbol, len as u8);
-                    }
-                }
-                let (run, size) = (u32::from(symbol >> 4), u32::from(symbol & 15));
-                let total = len as u32 + size;
-                if total <= AC_BITS {
-                    let free = AC_BITS - total;
-                    for extra in 0..(1_u32 << size) {
-                        let entry = match (run, size) {
-                            (0, 0) => (0, EOB, total as u8),
-                            (15, 0) => (0, 16, total as u8),
-                            (_, 0) => continue,
-                            _ => (extend(extra as i32, size) as i16, run as u8 + 1, total as u8),
-                        };
-                        let prefix = ((((code as u32) << size) | extra) << free) as usize;
-                        for slot in &mut ac[prefix..prefix + (1 << free)] {
-                            *slot = entry;
-                        }
-                    }
-                }
-                code += 1;
-                k += 1;
-            }
-            if count > 0 {
-                maxcode[len] = code - 1;
-            }
-            code <<= 1;
-        }
-        maxcode[17] = i32::MAX;
-        Ok(Self {
-            fast,
-            maxcode,
-            valoffset,
-            values: values.to_vec(),
-            ac,
-        })
-    }
-}
-
-/// Whether whole bytes that no symbol used are left up to the next marker. Encoders that write words fill the last one with ones or zeros, so such bytes do not count.
-pub(super) fn has_unused_data(unread: &[u8]) -> bool {
-    let end = unread
-        .array_windows()
-        .position(|&[byte, next]| byte == 0xFF && next != 0)
-        .unwrap_or(unread.len());
-    unread[..end].iter().any(|&byte| is_data(byte))
-}
-
-fn is_data(byte: u8) -> bool {
-    byte != 0 && byte != 0xFF
-}
-
-/// MSB-first reader over entropy-coded data: removes stuffed zeros, stops at a marker and then supplies zeros.
-struct Bits<'a> {
-    data: &'a [u8],
-    at: usize,
-    acc: u64,
-    count: u32,
-    marker: Option<u8>,
-    /// Zero bits supplied after the data ended; more than `count` means some of them were consumed.
-    padded: usize,
-    /// `Damage::Reject`: an interval between restart markers has to end where its data ends.
-    strict: bool,
-}
-
-impl<'a> Bits<'a> {
-    fn new(data: &'a [u8], at: usize, damage: Damage) -> Self {
-        Self {
-            data,
-            at,
-            acc: 0,
-            count: 0,
-            marker: None,
-            padded: 0,
-            strict: damage == Damage::Reject,
-        }
-    }
-}
-
-impl Bits<'_> {
-    #[inline(always)]
-    fn fill(&mut self) {
-        // Fast path: the next 8 bytes hold no 0xFF (no stuffing, no marker), take as many whole bytes as fit.
-        if self.marker.is_none()
-            && let Some(next) = self.data.get(self.at..self.at + 8)
-        {
-            let word = u64::from_be_bytes([next[0], next[1], next[2], next[3], next[4], next[5], next[6], next[7]]);
-            if (!word).wrapping_sub(0x0101_0101_0101_0101) & word & 0x8080_8080_8080_8080 == 0 {
-                let take = (64 - self.count) / 8;
-                let kept = word >> (64 - take * 8) << (64 - take * 8);
-                self.acc |= kept >> self.count;
-                self.count += take * 8;
-                self.at += take as usize;
-                return;
-            }
-        }
-        while self.count <= 56 {
-            let mut byte = 0_u8;
-            if self.marker.is_none() {
-                match self.data.get(self.at) {
-                    Some(&0xFF) => match self.data.get(self.at + 1) {
-                        Some(&0x00) => {
-                            byte = 0xFF;
-                            self.at += 2;
-                        }
-                        Some(&m) => self.marker = Some(m),
-                        None => self.marker = Some(0xD9),
-                    },
-                    Some(&b) => {
-                        byte = b;
-                        self.at += 1;
-                    }
-                    None => self.marker = Some(0xD9),
-                }
-            }
-            if self.marker.is_some() {
-                self.padded = self.padded.saturating_add(8);
-            }
-            self.acc |= u64::from(byte) << (56 - self.count);
-            self.count += 8;
-        }
-    }
-
-    fn overrun(&self) -> bool {
-        self.padded > self.count as usize
-    }
-
-    /// [`has_unused_data`] including the bytes already taken into the accumulator.
-    fn has_unused_data(&self) -> bool {
-        let read = (self.count as usize).saturating_sub(self.padded);
-        let whole = (self.acc << (read % 8)).to_be_bytes();
-        if whole.iter().take(read / 8).any(|&byte| is_data(byte)) {
-            return true;
-        }
-        if self.marker.is_some() {
-            return false;
-        }
-        has_unused_data(self.data.get(self.at..).unwrap_or_default())
-    }
-
-    /// With `Damage::Reject`: a damaged code, or bytes that got lost, leave the decoder with too few or too many bits at the end of the interval.
-    fn check_interval_end(&self) -> Result<()> {
-        if !self.strict {
-            return Ok(());
-        }
-        if self.overrun() {
-            return Err(corrupt("truncated scan").with_kind(crate::ErrorKind::Truncated));
-        }
-        if self.has_unused_data() {
-            return Err(corrupt("data left over in a scan"));
-        }
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn peek(&mut self, n: u32) -> u32 {
-        if self.count < n {
-            self.fill();
-        }
-        (self.acc >> (64 - n)) as u32
-    }
-
-    #[inline(always)]
-    fn consume(&mut self, n: u32) {
-        self.acc <<= n;
-        self.count -= n;
-    }
-
-    /// `n` (1..=16) raw bits.
-    #[inline(always)]
-    fn bits(&mut self, n: u32) -> u32 {
-        let v = self.peek(n);
-        self.consume(n);
-        v
-    }
-
-    #[inline(always)]
-    fn bit(&mut self) -> bool {
-        self.bits(1) != 0
-    }
-
-    #[inline(always)]
-    fn receive(&mut self, n: u32) -> i32 {
-        if n == 0 {
-            return 0;
-        }
-        let v = self.peek(n);
-        self.consume(n);
-        extend(v as i32, n)
-    }
-
-    #[inline(always)]
-    fn symbol(&mut self, h: &Huffman) -> Result<u8> {
-        if self.count < 16 {
-            self.fill();
-        }
-        let (symbol, len) = h.fast[(self.acc >> (64 - FAST_BITS)) as usize];
-        if len > 0 {
-            self.consume(u32::from(len));
-            return Ok(symbol);
-        }
-        let code16 = (self.acc >> 48) as i32;
-        for l in FAST_BITS as usize + 1..=16 {
-            let code = code16 >> (16 - l);
-            if code <= h.maxcode[l] {
-                self.consume(l as u32);
-                return h
-                    .values
-                    .get((code + h.valoffset[l]) as usize)
-                    .copied()
-                    .ok_or_else(|| corrupt("Huffman symbol out of range"));
-            }
-        }
-        Err(corrupt("invalid Huffman code"))
-    }
-
-    /// Position of the next `RSTn` marker at or after the read position (stops at any other marker), as its number 0 to 7.
-    fn find_restart(&mut self) -> Option<u8> {
-        let mut at = self.at;
-        if self.marker.is_some() {
-            self.marker = None;
-        }
-        loop {
-            at += self.data.get(at..)?.iter().position(|&b| b == 0xFF)?;
-            match *self.data.get(at + 1)? {
-                0x00 => at += 2,
-                0xFF => at += 1,
-                m @ 0xD0..=0xD7 => {
-                    self.at = at;
-                    return Some(m - 0xD0);
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    fn restart(&mut self, expected: u8) -> Result<()> {
-        self.check_interval_end()?;
-        self.acc = 0;
-        self.count = 0;
-        self.padded = 0;
-        let marker = match self.marker.take() {
-            Some(m) => m,
-            None => loop {
-                match self.data.get(self.at..self.at + 2) {
-                    Some([0xFF, m]) if *m != 0 && *m != 0xFF => break *m,
-                    Some(_) => self.at += 1,
-                    None => return Err(corrupt("missing restart marker")),
-                }
-            },
-        };
-        if marker != 0xD0 + expected {
-            return Err(corrupt(format!("restart marker {marker:#04X}, expected RST{expected}")));
-        }
-        self.at += 2;
-        Ok(())
-    }
-}
-
-/// Decodes one block into `block` (natural order; must be zero on entry); returns the new DC predictor and whether
-/// the block has only its DC coefficient (end of block right after it).
-#[inline(always)]
-fn decode_block(
-    bits: &mut Bits<'_>,
-    dc: &Huffman,
-    ac: &Huffman,
-    pred: i32,
-    block: &mut [i16; 64],
-) -> Result<(i32, bool)> {
-    let s = u32::from(bits.symbol(dc)?);
-    if s > 11 {
-        return Err(corrupt("DC category above 11"));
-    }
-    let dcval = pred + bits.receive(s);
-    block[0] = dcval as i16;
-    let mut k = 1_usize;
-    while k < 64 {
-        if bits.count < AC_BITS {
-            bits.fill();
-        }
-        let (value, advance, len) = ac.ac[(bits.acc >> (64 - AC_BITS)) as usize];
-        if len > 0 {
-            bits.consume(u32::from(len));
-            if advance == EOB {
-                break;
-            }
-            // ZRL stores its zero at a position that is still zero.
-            k += usize::from(advance);
-            block[NATURAL_ORDER[(k - 1) & 63] & 63] = value;
-            continue;
-        }
-        let sym = bits.symbol(ac)?;
-        let (run, size) = (usize::from(sym >> 4), u32::from(sym & 15));
-        if size == 0 {
-            if run == 15 {
-                k += 16;
-                continue;
-            }
-            break;
-        }
-        k += run;
-        if k > 63 {
-            return Err(corrupt("AC run past the block"));
-        }
-        block[NATURAL_ORDER[k] & 63] = bits.receive(size) as i16;
-        k += 1;
-    }
-    if k > 64 {
-        return Err(corrupt("AC run past the block"));
-    }
-    Ok((dcval, k == 1))
 }
 
 #[derive(Clone)]
@@ -435,7 +80,7 @@ struct Frame {
 }
 
 struct HuffSpec {
-    class: u8,
+    class: Class,
     slot: usize,
     counts: [u8; 16],
     values: Vec<u8>,
@@ -451,22 +96,39 @@ struct Stream {
 
 impl Stream {
     /// The last definition of (`class`, `slot`) among the first `defined` tables.
-    fn table(&self, class: u8, slot: usize, defined: usize) -> Result<Huffman> {
+    fn table(&self, class: Class, slot: usize, defined: usize) -> Result<Huffman> {
         let defined_table = self.huffman[..defined]
             .iter()
             .rev()
             .find(|t| t.class == class && t.slot == slot);
         if let Some(t) = defined_table {
-            return Huffman::new(&t.counts, &t.values);
+            return Huffman::new(class, &t.counts, &t.values);
         }
         // Motion-JPEG frames leave the DHT out and rely on the tables of ITU-T T.81 annex K.3
         match (class, slot) {
-            (0, 0) => Huffman::new(&enc::DC_LUMA_BITS, &enc::DC_VALUES),
-            (0, 1) => Huffman::new(&enc::DC_CHROMA_BITS, &enc::DC_VALUES),
-            (1, 0) => Huffman::new(&enc::AC_LUMA_BITS, &enc::AC_LUMA_VALUES),
-            (1, 1) => Huffman::new(&enc::AC_CHROMA_BITS, &enc::AC_CHROMA_VALUES),
+            (Class::Dc, 0) => Huffman::new(class, &enc::DC_LUMA_BITS, &enc::DC_VALUES),
+            (Class::Dc, 1) => Huffman::new(class, &enc::DC_CHROMA_BITS, &enc::DC_VALUES),
+            (Class::Ac, 0) => Huffman::new(class, &enc::AC_LUMA_BITS, &enc::AC_LUMA_VALUES),
+            (Class::Ac, 1) => Huffman::new(class, &enc::AC_CHROMA_BITS, &enc::AC_CHROMA_VALUES),
             _ => Err(corrupt("missing Huffman table")),
         }
+    }
+
+    /// The tables of the components of a scan; components that name the same table share it.
+    fn tables(&self, class: Class, scan: &Scan) -> Result<Vec<Arc<Huffman>>> {
+        let slots = match class {
+            Class::Dc => &scan.td,
+            Class::Ac => &scan.ta,
+        };
+        let mut tables: Vec<Arc<Huffman>> = Vec::with_capacity(scan.comps.len());
+        for (k, &slot) in slots.iter().enumerate().take(scan.comps.len()) {
+            let table = match slots[..k].iter().position(|&earlier| earlier == slot) {
+                Some(same) => tables[same].clone(),
+                None => Arc::new(self.table(class, slot, scan.tables)?),
+            };
+            tables.push(table);
+        }
+        Ok(tables)
     }
 }
 
@@ -622,7 +284,7 @@ impl Parser<'_> {
                 0xC4 => {
                     let mut p = 0;
                     while p < seg.len() {
-                        let (class, slot) = (seg[p] >> 4, usize::from(seg[p] & 3));
+                        let (class, slot) = (Class::of(seg[p] >> 4), usize::from(seg[p] & 3));
                         let counts: [u8; 16] = seg
                             .get(p + 1..p + 17)
                             .and_then(|b| b.try_into().ok())
@@ -631,12 +293,14 @@ impl Parser<'_> {
                         let values = seg
                             .get(p + 17..p + 17 + n)
                             .ok_or_else(|| corrupt("short DHT").with_kind(crate::ErrorKind::Truncated))?;
-                        self.stream.huffman.push(HuffSpec {
-                            class,
-                            slot,
-                            counts,
-                            values: values.to_vec(),
-                        });
+                        if let Some(class) = class {
+                            self.stream.huffman.push(HuffSpec {
+                                class,
+                                slot,
+                                counts,
+                                values: values.to_vec(),
+                            });
+                        }
                         p += 17 + n;
                     }
                 }
@@ -1077,9 +741,15 @@ fn prepare(
             len += c.width * c.height;
         }
     }
-    let mut pixels = buffer;
-    pixels.clear();
-    pixels.resize(len, 0);
+    // A new zeroed allocation costs nothing until it is written, clearing a large one does.
+    let pixels = if buffer.capacity() < len {
+        vec![0; len]
+    } else {
+        let mut reused = buffer;
+        reused.clear();
+        reused.resize(len, 0);
+        reused
+    };
     let out = Output {
         mcu_base: 0,
         width: out_w,
@@ -1156,15 +826,24 @@ fn check_target(rgb: bool, components: usize, target: Target) -> Result<()> {
     Ok(())
 }
 
-/// Dequantised IDCT of one block into its component's ring of MCU rows.
+/// Dequantised IDCT of one block into its component's ring of MCU rows; `end` is the end of its coefficients in zigzag order.
 #[inline(always)]
-fn put_block<const AVX2: bool>(c: &mut Component, q: &Quant, block: &[i16; 64], dc_only: bool, at: (usize, usize)) {
+fn put_block<const AVX2: bool>(c: &mut Component, q: &Quant, block: &[i16; 64], end: usize, at: (usize, usize)) {
     let (my, bx_row) = at;
     let at = (my % RING) * c.strip_rows * c.stride + bx_row;
-    if dc_only {
+    if end <= 1 {
         // What every islow/reduced IDCT gives for a DC-only block (their `dcval` shortcuts).
         let v = clamp_sample(descale(i32::from(block[0]) * q.q32[0], 3));
         if c.ssize == 8 {
+            #[cfg(target_arch = "x86_64")]
+            if AVX2 {
+                // SAFETY: `AVX2` is only true inside `decode_avx2`, which runs after the CPU check.
+                #[expect(unsafe_code)]
+                unsafe {
+                    super::simd_x86::fill_block(v, &mut c.plane[at..], c.stride);
+                };
+                return;
+            }
             for r in 0..8 {
                 let row = at + r * c.stride;
                 c.plane[row..row + 8].copy_from_slice(&[v; 8]);
@@ -1175,7 +854,7 @@ fn put_block<const AVX2: bool>(c: &mut Component, q: &Quant, block: &[i16; 64], 
             }
         }
     } else {
-        idct::<AVX2>(block, &q.q32, &q.q16, c.ssize, &mut c.plane[at..], c.stride);
+        idct::<AVX2>(block, q, end, c.ssize, &mut c.plane[at..], c.stride);
     }
 }
 
@@ -1383,13 +1062,8 @@ fn decode_sequential<const AVX2: bool>(
     damage: Damage,
 ) -> Result<()> {
     let partial = damage.keeps();
-    let n = frame.comps.len();
-    let dcs: Vec<Huffman> = (0..n)
-        .map(|k| stream.table(0, scan.td[k], scan.tables))
-        .collect::<Result<_>>()?;
-    let acs: Vec<Huffman> = (0..n)
-        .map(|k| stream.table(1, scan.ta[k], scan.tables))
-        .collect::<Result<_>>()?;
+    let dcs = stream.tables(Class::Dc, scan)?;
+    let acs = stream.tables(Class::Ac, scan)?;
     let quants: Vec<Quant> = frame.comps.iter().map(|c| Quant::new(&stream.qt[c.tq])).collect();
     let mut bits = Bits::new(data, scan.start, damage);
     let mut preds = [0_i32; MAX_COMPS_IN_SCAN];
@@ -1533,13 +1207,8 @@ fn decode_sequential_banded<const AVX2: bool>(
     if markers.len() + 1 < intervals {
         return Ok(None);
     }
-    let n = frame.comps.len();
-    let dcs: Vec<Huffman> = (0..n)
-        .map(|k| stream.table(0, scan.td[k], scan.tables))
-        .collect::<Result<_>>()?;
-    let acs: Vec<Huffman> = (0..n)
-        .map(|k| stream.table(1, scan.ta[k], scan.tables))
-        .collect::<Result<_>>()?;
+    let dcs = stream.tables(Class::Dc, scan)?;
+    let acs = stream.tables(Class::Ac, scan)?;
     let quants: Vec<Quant> = frame.comps.iter().map(|c| Quant::new(&stream.qt[c.tq])).collect();
     let bands: Vec<(usize, usize)> = (0..geo.mcus_y)
         .step_by(per_band)
@@ -1595,7 +1264,7 @@ fn decode_mcu<const AVX2: bool>(
     bits: &mut Bits<'_>,
     comps: &mut [Component],
     geo: &Geometry,
-    tables: (&[Huffman], &[Huffman], &[Quant]),
+    tables: (&[Arc<Huffman>], &[Arc<Huffman>], &[Quant]),
     preds: &mut [i32; MAX_COMPS_IN_SCAN],
     (mx, my): (usize, usize),
 ) -> Result<()> {
@@ -1605,10 +1274,10 @@ fn decode_mcu<const AVX2: bool>(
         for yy in 0..bv {
             for xx in 0..bh {
                 let mut block = [0; 64];
-                let (dc, dc_only) = decode_block(bits, &dcs[ci], &acs[ci], preds[ci], &mut block)?;
+                let (dc, end) = decode_block(bits, &dcs[ci], &acs[ci], preds[ci], &mut block)?;
                 preds[ci] = dc;
                 let at = yy * c.ssize * c.stride + (mx * bh + xx) * c.ssize;
-                put_block::<AVX2>(c, &quants[ci], &block, dc_only, (my, at));
+                put_block::<AVX2>(c, &quants[ci], &block, end, (my, at));
             }
         }
     }
@@ -1854,10 +1523,11 @@ fn emit_band<const AVX2: bool>(
                             natural[NATURAL_ORDER[z] & 63] = block[z];
                             m &= m - 1;
                         }
-                        put_block::<AVX2>(c, &quants[ci], &natural, ac == 0, (my, at));
+                        let end = (u64::BITS - ac.leading_zeros()).max(1) as usize;
+                        put_block::<AVX2>(c, &quants[ci], &natural, end, (my, at));
                     } else {
                         let dc_only = block[1..].iter().all(|&v| v == 0);
-                        put_block::<AVX2>(c, &quants[ci], block, dc_only, (my, at));
+                        put_block::<AVX2>(c, &quants[ci], block, if dc_only { 1 } else { 64 }, (my, at));
                     }
                 }
             }
@@ -1894,211 +1564,8 @@ fn band_mask(from: usize, to: usize) -> u64 {
     (u64::MAX >> (63 - to)) & (u64::MAX << from)
 }
 
-/// What one block of a scan does to the coefficient buffer.
-trait ScanBlocks {
-    /// `k`: the component's position in the scan.
-    fn block(&mut self, bits: &mut Bits<'_>, block: &mut [i16; 64], ac_nonzero: &mut u64, k: usize) -> Result<()>;
-    fn restart(&mut self);
-}
-
-struct SequentialBlocks {
-    dc: Vec<Huffman>,
-    ac: Vec<Huffman>,
-    preds: [i32; MAX_COMPS_IN_SCAN],
-}
-
-impl ScanBlocks for SequentialBlocks {
-    #[inline(always)]
-    fn block(&mut self, bits: &mut Bits<'_>, block: &mut [i16; 64], _: &mut u64, k: usize) -> Result<()> {
-        self.preds[k] = decode_block(bits, &self.dc[k], &self.ac[k], self.preds[k], block)?.0;
-        Ok(())
-    }
-
-    fn restart(&mut self) {
-        self.preds = [0; MAX_COMPS_IN_SCAN];
-    }
-}
-
-struct DcFirst {
-    dc: Vec<Huffman>,
-    preds: [i32; MAX_COMPS_IN_SCAN],
-    al: u32,
-}
-
-impl ScanBlocks for DcFirst {
-    #[inline(always)]
-    fn block(&mut self, bits: &mut Bits<'_>, block: &mut [i16; 64], _: &mut u64, k: usize) -> Result<()> {
-        let s = u32::from(bits.symbol(&self.dc[k])?);
-        if s > 16 {
-            return Err(corrupt("DC category above 16"));
-        }
-        self.preds[k] = self.preds[k].wrapping_add(bits.receive(s));
-        block[0] = (self.preds[k] << self.al) as i16;
-        Ok(())
-    }
-
-    fn restart(&mut self) {
-        self.preds = [0; MAX_COMPS_IN_SCAN];
-    }
-}
-
-struct DcRefine {
-    p1: i16,
-}
-
-impl ScanBlocks for DcRefine {
-    #[inline(always)]
-    fn block(&mut self, bits: &mut Bits<'_>, block: &mut [i16; 64], _: &mut u64, _: usize) -> Result<()> {
-        if bits.bit() {
-            block[0] |= self.p1;
-        }
-        Ok(())
-    }
-
-    fn restart(&mut self) {}
-}
-
-struct AcFirst {
-    ac: Huffman,
-    ss: usize,
-    se: usize,
-    al: u32,
-    eobrun: u32,
-}
-
-impl ScanBlocks for AcFirst {
-    #[inline(always)]
-    fn block(&mut self, bits: &mut Bits<'_>, block: &mut [i16; 64], nonzero: &mut u64, _: usize) -> Result<()> {
-        if self.eobrun > 0 {
-            self.eobrun -= 1;
-            return Ok(());
-        }
-        let mut k = self.ss;
-        while k <= self.se {
-            if bits.count < AC_BITS {
-                bits.fill();
-            }
-            let (value, advance, len) = self.ac.ac[(bits.acc >> (64 - AC_BITS)) as usize];
-            if len > 0 {
-                bits.consume(u32::from(len));
-                if advance == EOB {
-                    break;
-                }
-                // ZRL stores its zero at a position that is still zero.
-                k += usize::from(advance);
-                let v = (i32::from(value) << self.al) as i16;
-                block[zz(k - 1)] = v;
-                *nonzero |= u64::from(v != 0) << zz(k - 1);
-                continue;
-            }
-            let sym = bits.symbol(&self.ac)?;
-            let (r, s) = (u32::from(sym >> 4), u32::from(sym & 15));
-            if s != 0 {
-                k += r as usize;
-                let v = (bits.receive(s) << self.al) as i16;
-                block[zz(k)] = v;
-                *nonzero |= u64::from(v != 0) << zz(k);
-                k += 1;
-            } else if r == 15 {
-                k += 16;
-            } else {
-                self.eobrun = (1 << r) - 1;
-                if r > 0 {
-                    self.eobrun += bits.bits(r);
-                }
-                break;
-            }
-        }
-        if bits.strict && k > self.se + 1 {
-            return Err(corrupt("coefficient outside of its scan"));
-        }
-        Ok(())
-    }
-
-    fn restart(&mut self) {
-        self.eobrun = 0;
-    }
-}
-
-struct AcRefine {
-    ac: Huffman,
-    ss: usize,
-    se: usize,
-    p1: i16,
-    m1: i16,
-    eobrun: u32,
-}
-
-impl AcRefine {
-    /// A correction bit for each already non-zero coefficient in `mask`, in order: 1 grows its magnitude by `p1`.
-    #[inline(always)]
-    fn correct_all(&self, bits: &mut Bits<'_>, block: &mut [i16; 64], mut mask: u64) {
-        while mask != 0 {
-            let coef = &mut block[mask.trailing_zeros() as usize & 63];
-            if bits.bit() && *coef & self.p1 == 0 {
-                *coef = coef.wrapping_add(if *coef >= 0 { self.p1 } else { self.m1 });
-            }
-            mask &= mask - 1;
-        }
-    }
-}
-
-impl ScanBlocks for AcRefine {
-    #[inline(always)]
-    fn block(&mut self, bits: &mut Bits<'_>, block: &mut [i16; 64], ac_nonzero: &mut u64, _: usize) -> Result<()> {
-        let se = self.se;
-        let mut k = self.ss;
-        // Positions are only refined or newly set behind `k`, so the mask stays right for everything ahead.
-        let nonzero = *ac_nonzero;
-        if self.eobrun == 0 {
-            while k <= se {
-                let sym = bits.symbol(&self.ac)?;
-                let (r, s) = (sym >> 4, sym & 15);
-                let mut value = 0;
-                if s != 0 {
-                    value = if bits.bit() { self.p1 } else { self.m1 };
-                } else if r != 15 {
-                    self.eobrun = 1 << r;
-                    if r > 0 {
-                        self.eobrun += bits.bits(u32::from(r));
-                    }
-                    break;
-                }
-                // Stop at the (r + 1)-th zero coefficient, refining the non-zero ones on the way.
-                let mut zeros = !nonzero & band_mask(k, se);
-                for _ in 0..r {
-                    zeros &= zeros.wrapping_sub(1);
-                }
-                if bits.strict && (zeros == 0 || s > 1) {
-                    return Err(corrupt("coefficient outside of its scan"));
-                }
-                let target = if zeros == 0 {
-                    se + 1
-                } else {
-                    zeros.trailing_zeros() as usize
-                };
-                self.correct_all(bits, block, nonzero & band_mask(k, target.min(se)));
-                k = target;
-                if value != 0 {
-                    block[zz(k)] = value;
-                    *ac_nonzero |= 1 << zz(k);
-                }
-                k += 1;
-            }
-        }
-        if self.eobrun > 0 {
-            self.correct_all(bits, block, nonzero & band_mask(k, se));
-            self.eobrun -= 1;
-        }
-        Ok(())
-    }
-
-    fn restart(&mut self) {
-        self.eobrun = 0;
-    }
-}
-
 /// One scan into the coefficient buffer: `jdphuff.c` for progressive scans, `jdhuff.c` for sequential ones.
+#[allow(clippy::too_many_arguments)]
 fn decode_scan(
     frame: &Frame,
     geo: &Geometry,
@@ -2109,10 +1576,46 @@ fn decode_scan(
     bits: &mut Bits<'_>,
     failed_row: Option<&Cell<Option<usize>>>,
 ) -> Result<()> {
+    #[cfg(target_arch = "x86_64")]
+    if crate::cpu::cpu_has!("bmi1") && crate::cpu::cpu_has!("bmi2") && crate::cpu::cpu_has!("lzcnt") {
+        // SAFETY: the CPU supports what `decode_scan_bmi` is compiled for.
+        #[expect(unsafe_code)]
+        return unsafe { decode_scan_bmi(frame, geo, stream, scan, widths, coefs, bits, failed_row) };
+    }
+    decode_scan_impl(frame, geo, stream, scan, widths, coefs, bits, failed_row)
+}
+
+/// The same code with the shifts and bit counts of BMI, which the entropy decoding consists of.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "bmi1,bmi2,lzcnt")]
+#[allow(clippy::too_many_arguments)]
+fn decode_scan_bmi(
+    frame: &Frame,
+    geo: &Geometry,
+    stream: &Stream,
+    scan: &Scan,
+    widths: &[usize],
+    coefs: &mut [Plane],
+    bits: &mut Bits<'_>,
+    failed_row: Option<&Cell<Option<usize>>>,
+) -> Result<()> {
+    decode_scan_impl(frame, geo, stream, scan, widths, coefs, bits, failed_row)
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn decode_scan_impl(
+    frame: &Frame,
+    geo: &Geometry,
+    stream: &Stream,
+    scan: &Scan,
+    widths: &[usize],
+    coefs: &mut [Plane],
+    bits: &mut Bits<'_>,
+    failed_row: Option<&Cell<Option<usize>>>,
+) -> Result<()> {
     let ns = scan.comps.len();
-    let table =
-        |class: u8, k: usize| stream.table(class, if class == 0 { scan.td[k] } else { scan.ta[k] }, scan.tables);
-    let tables = |class: u8| (0..ns).map(|k| table(class, k)).collect::<Result<Vec<_>>>();
+    let first_ac = || stream.table(Class::Ac, scan.ta[0], scan.tables);
     let walk = Walk {
         frame,
         geo,
@@ -2122,8 +1625,8 @@ fn decode_scan(
     };
     if frame.process == Process::Sequential {
         let mut d = SequentialBlocks {
-            dc: tables(0)?,
-            ac: tables(1)?,
+            dc: stream.tables(Class::Dc, scan)?,
+            ac: stream.tables(Class::Ac, scan)?,
             preds: [0; MAX_COMPS_IN_SCAN],
         };
         return walk.run(&mut d, coefs, bits);
@@ -2145,7 +1648,7 @@ fn decode_scan(
     match (dc_band, scan.ah) {
         (true, 0) => walk.run(
             &mut DcFirst {
-                dc: tables(0)?,
+                dc: stream.tables(Class::Dc, scan)?,
                 preds: [0; MAX_COMPS_IN_SCAN],
                 al,
             },
@@ -2155,7 +1658,7 @@ fn decode_scan(
         (true, _) => walk.run(&mut DcRefine { p1: 1 << al }, coefs, bits),
         (false, 0) => {
             let mut d = AcFirst {
-                ac: table(1, 0)?,
+                ac: first_ac()?,
                 ss,
                 se,
                 al,
@@ -2166,11 +1669,10 @@ fn decode_scan(
         }
         (false, _) => {
             let mut d = AcRefine {
-                ac: table(1, 0)?,
+                ac: first_ac()?,
                 ss,
                 se,
                 p1: 1 << al,
-                m1: -1 << al,
                 eobrun: 0,
             };
             walk.run(&mut d, coefs, bits)?;
@@ -2232,6 +1734,7 @@ impl Walk<'_> {
         }
     }
 
+    #[inline(always)]
     fn run<D: ScanBlocks>(&self, d: &mut D, coefs: &mut [Plane], bits: &mut Bits<'_>) -> Result<()> {
         let interval = self.scan.restart_interval;
         let mut resync = Resync::default();
@@ -2373,7 +1876,7 @@ fn upsample_row<const AVX2: bool>(
         (1, 1) => out.copy_from_slice(&c.row(y)[..out.len()]),
         (2, 1) if do_fancy && dw > 2 => {
             let src = row(y);
-            if (AVX2 || !cfg!(target_arch = "x86_64")) && dw >= 18 {
+            if (AVX2 || !cfg!(target_arch = "x86_64")) && dw >= FANCY_KERNEL_MIN {
                 upsample_fancy_simd::<false>(src, src, out);
                 return;
             }
@@ -2398,7 +1901,7 @@ fn upsample_row<const AVX2: bool>(
                 (r + 1).min(c.height - 1)
             };
             let (near, far) = (row(r), row(other));
-            if (AVX2 || !cfg!(target_arch = "x86_64")) && dw >= 18 {
+            if (AVX2 || !cfg!(target_arch = "x86_64")) && dw >= FANCY_KERNEL_MIN {
                 upsample_fancy_simd::<true>(near, far, out);
                 return;
             }
@@ -2449,7 +1952,13 @@ fn upsample_row<const AVX2: bool>(
     }
 }
 
-/// Fancy h2v1/h2v2 upsampling of one row with the AVX2 kernel for the inner part (`dw >= 18`); writes `out` completely.
+/// The shortest row for [`upsample_fancy_simd`].
+#[cfg(target_arch = "x86_64")]
+const FANCY_KERNEL_MIN: usize = super::simd_x86::UPSAMPLE_MIN;
+#[cfg(not(target_arch = "x86_64"))]
+const FANCY_KERNEL_MIN: usize = 18;
+
+/// Fancy h2v1/h2v2 upsampling of one row of at least [`FANCY_KERNEL_MIN`] samples, the inner part with a vector kernel; writes `out` completely.
 #[inline(always)]
 fn upsample_fancy_simd<const V2: bool>(near: &[u8], far: &[u8], out: &mut [u8]) {
     let dw = near.len();
@@ -2486,35 +1995,28 @@ fn upsample_fancy_simd<const V2: bool>(near: &[u8], far: &[u8], out: &mut [u8]) 
             (sum(i) * 3 + sum(i + 1) + 2) >> 2
         }
     };
-    out[0] = even(0) as u8;
-    if out.len() > 1 {
-        out[1] = odd(0) as u8;
-    }
     #[cfg(target_arch = "x86_64")]
     // SAFETY: `AVX2` is only true inside `decode_avx2`, which runs after the CPU check.
     #[expect(unsafe_code)]
-    let done = unsafe { super::simd_x86::upsample_h2_fancy::<V2>(near, far, out) };
+    unsafe {
+        super::simd_x86::upsample_h2_fancy::<V2>(near, far, out);
+    };
     #[cfg(not(target_arch = "x86_64"))]
-    let done = upsample_h2_fancy_inner::<V2>(near, far, out);
-    for i in done..dw {
-        if 2 * i < out.len() {
-            out[2 * i] = even(i) as u8;
-        }
-        if 2 * i + 1 < out.len() {
-            out[2 * i + 1] = odd(i) as u8;
+    upsample_h2_fancy_inner::<V2>(near, far, out);
+    for i in [0, dw - 1] {
+        out[2 * i] = even(i) as u8;
+        if let Some(o) = out.get_mut(2 * i + 1) {
+            *o = odd(i) as u8;
         }
     }
 }
 
-/// The inner pairs `1..` of `upsample_fancy_simd` as one loop LLVM vectorizes (NEON); returns the first pair left.
+/// The inner pairs `1..` of `upsample_fancy_simd` as one loop LLVM vectorizes (NEON).
 #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 #[inline(always)]
-fn upsample_h2_fancy_inner<const V2: bool>(near: &[u8], far: &[u8], out: &mut [u8]) -> usize {
+fn upsample_h2_fancy_inner<const V2: bool>(near: &[u8], far: &[u8], out: &mut [u8]) {
     let pairs = out.as_chunks_mut::<2>().0;
     let end = pairs.len().min(near.len() - 1);
-    if end <= 1 {
-        return 1;
-    }
     let taps = near
         .iter()
         .zip(far)
@@ -2530,7 +2032,6 @@ fn upsample_h2_fancy_inner<const V2: bool>(near: &[u8], far: &[u8], out: &mut [u
             [((b * 3 + a + 1) >> 2) as u8, ((b * 3 + c + 2) >> 2) as u8]
         };
     }
-    end
 }
 
 #[inline(always)]
@@ -2546,17 +2047,17 @@ fn interleave(even: &[u8], odd: &[u8], out: &mut [u8]) {
     }
 }
 
-/// `jdcolor.c` `ycc_rgb_convert` with its fixed-point tables (computed inline, identical values).
+/// `jdcolor.c` `ycc_rgb_convert` with its fixed-point tables (computed inline, identical values) into RGB (`C` 3) or opaque RGBA (4).
 #[inline(always)]
-fn ycc_to_rgb<const AVX2: bool>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) {
+fn ycc_to_rgb<const AVX2: bool, const C: usize>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) {
     #[cfg(not(target_arch = "x86_64"))]
     if !AVX2 {
-        ycc_to_rgb_per_pixel(y, cb, cr, out);
+        ycc_to_rgb_per_pixel::<C>(y, cb, cr, out);
         return;
     }
     const N: usize = 16;
     #[inline(always)]
-    fn block(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) {
+    fn block<const C: usize>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) {
         let (mut yy, mut uu, mut vv) = ([0_i32; N], [0_i32; N], [0_i32; N]);
         for k in 0..N {
             yy[k] = i32::from(y[k]);
@@ -2572,10 +2073,13 @@ fn ycc_to_rgb<const AVX2: bool>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) 
             g[k] = (yy[k] + g_off).clamp(0, 255) as u8;
             b[k] = (yy[k] + cb_b).clamp(0, 255) as u8;
         }
-        for (k, px) in out.as_chunks_mut::<3>().0.iter_mut().enumerate().take(N) {
+        for (k, px) in out.as_chunks_mut::<C>().0.iter_mut().enumerate().take(N) {
             px[0] = r[k];
             px[1] = g[k];
             px[2] = b[k];
+            if C == 4 {
+                px[3] = u8::MAX;
+            }
         }
     }
     let n = y.len();
@@ -2584,7 +2088,7 @@ fn ycc_to_rgb<const AVX2: bool>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) 
         // SAFETY: `AVX2` is only true inside `decode_avx2`, which runs after the CPU check.
         #[expect(unsafe_code)]
         unsafe {
-            super::simd_x86::ycc_to_rgb(y, cb, cr, out)
+            super::simd_x86::ycc_to_rgb::<C>(y, cb, cr, out)
         }
     } else {
         0
@@ -2594,22 +2098,22 @@ fn ycc_to_rgb<const AVX2: bool>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) 
     let full = n / N;
     for blk in done / N..full {
         let at = blk * N;
-        block(
+        block::<C>(
             &y[at..at + N],
             &cb[at..at + N],
             &cr[at..at + N],
-            &mut out[at * 3..(at + N) * 3],
+            &mut out[at * C..(at + N) * C],
         );
     }
     let at = full * N;
     if at < n {
         let rest = n - at;
-        let (mut ty, mut tb, mut tr, mut to) = ([0_u8; N], [128_u8; N], [128_u8; N], [0_u8; N * 3]);
+        let (mut ty, mut tb, mut tr, mut to) = ([0_u8; N], [128_u8; N], [128_u8; N], [0_u8; N * 4]);
         ty[..rest].copy_from_slice(&y[at..]);
         tb[..rest].copy_from_slice(&cb[at..n]);
         tr[..rest].copy_from_slice(&cr[at..n]);
-        block(&ty, &tb, &tr, &mut to);
-        out[at * 3..n * 3].copy_from_slice(&to[..rest * 3]);
+        block::<C>(&ty, &tb, &tr, &mut to[..N * C]);
+        out[at * C..n * C].copy_from_slice(&to[..rest * C]);
     }
 }
 
@@ -2617,19 +2121,22 @@ fn ycc_to_rgb<const AVX2: bool>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) 
 /// interleaved ones (NEON `vst3`) where the blocked form ends in a byte store per sample.
 #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 #[inline(always)]
-fn ycc_to_rgb_per_pixel(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) {
+fn ycc_to_rgb_per_pixel<const C: usize>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) {
     // The constants above 2^15 split off whole multiples of 2^16 (91881 = 2^16 + 26345, 116130 = 2^17 - 14942,
     // -46802 = -2^16 + 18734), so the products are 16x16 bit and the sums stay in i16.
     #[inline(always)]
     fn high(x: i32) -> i16 {
         ((x + 32768) >> 16) as i16
     }
-    for (px, ((&y, &cb), &cr)) in out.as_chunks_mut::<3>().0.iter_mut().zip(y.iter().zip(cb).zip(cr)) {
+    for (px, ((&y, &cb), &cr)) in out.as_chunks_mut::<C>().0.iter_mut().zip(y.iter().zip(cb).zip(cr)) {
         let (y, u, v) = (i16::from(y), i16::from(cb) - 128, i16::from(cr) - 128);
         let (wu, wv) = (i32::from(u), i32::from(v));
         px[0] = (y + v + high(26345 * wv)).clamp(0, 255) as u8;
         px[1] = (y - v + high(-22554 * wu + 18734 * wv)).clamp(0, 255) as u8;
         px[2] = (y + 2 * u + high(-14942 * wu)).clamp(0, 255) as u8;
+        if C == 4 {
+            px[3] = u8::MAX;
+        }
     }
 }
 
@@ -2646,12 +2153,17 @@ pub(super) fn clamp_sample(x: i32) -> u8 {
     x.saturating_add(128).clamp(0, 255) as u8
 }
 
+/// The coefficients before this zigzag position lie in the first four rows and columns.
+#[cfg(target_arch = "x86_64")]
+const CORNER_END: usize = 10;
+
 /// Dequantise + inverse DCT of `block` to a `ssize` x `ssize` block at `out` (rows `stride` apart).
 #[inline(always)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 fn idct<const AVX2: bool>(
     block: &[i16; 64],
-    q: &[i32; 64],
-    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))] q16: &[i16; 64],
+    Quant { q32: q, q16 }: &Quant,
+    end: usize,
     ssize: usize,
     out: &mut [u8],
     stride: usize,
@@ -2663,7 +2175,11 @@ fn idct<const AVX2: bool>(
                 // SAFETY: `AVX2` is only true inside `decode_avx2`, which runs after the CPU check.
                 #[expect(unsafe_code)]
                 unsafe {
-                    super::simd_x86::idct_islow_madd(block, q16, out, stride);
+                    if end <= CORNER_END {
+                        super::simd_x86::idct_islow_corner(block, q16, out, stride);
+                    } else {
+                        super::simd_x86::idct_islow_madd(block, q16, out, stride);
+                    }
                 };
                 return;
             }
@@ -2849,6 +2365,23 @@ fn idct_2x2(block: &[i16; 64], q: &[i32; 64], out: &mut [u8], stride: usize) {
     }
 }
 
+/// The transform for blocks with few coefficients must equal the full one whatever they are.
+#[cfg(all(any(test, feature = "fuzzing"), target_arch = "x86_64"))]
+fn check_corner(block: &[i16; 64], quant: &Quant) {
+    let mut corner = [0_i16; 64];
+    for &place in &NATURAL_ORDER[..CORNER_END] {
+        corner[place] = block[place];
+    }
+    let (mut full, mut short) = ([0_u8; 64], [0_u8; 64]);
+    // SAFETY: the callers checked that the CPU supports AVX2.
+    #[expect(unsafe_code)]
+    unsafe {
+        super::simd_x86::idct_islow_madd(&corner, &quant.q16, &mut full, 8);
+        super::simd_x86::idct_islow_corner(&corner, &quant.q16, &mut short, 8);
+    }
+    assert_eq!(full, short, "corner");
+}
+
 /// Fuzz entry: the AVX2 IDCT kernels and the YCbCr conversion must equal the scalar ones for any coefficients, quantiser and samples.
 #[cfg(all(feature = "fuzzing", target_arch = "x86_64"))]
 #[doc(hidden)]
@@ -2896,13 +2429,14 @@ pub fn fuzz_avx2_kernels_match_scalar(data: &[u8]) {
         super::simd_x86::idct_4x4(&block, &quant.q32, &mut simd, 8);
     }
     assert_eq!(scalar, simd, "4x4");
+    check_corner(&block, &quant);
     let n = pixels.len() / 3;
     let (y, rest) = pixels.split_at(n);
     let (cb, rest) = rest.split_at(n);
     let cr = &rest[..n];
     let (mut scalar, mut simd) = (vec![0_u8; n * 3], vec![0_u8; n * 3]);
-    ycc_to_rgb::<false>(y, cb, cr, &mut scalar);
-    ycc_to_rgb::<true>(y, cb, cr, &mut simd);
+    ycc_to_rgb::<false, 3>(y, cb, cr, &mut scalar);
+    ycc_to_rgb::<true, 3>(y, cb, cr, &mut simd);
     assert_eq!(scalar, simd, "{n} pixels");
 }
 
@@ -2938,7 +2472,7 @@ mod tests {
         let mut out = [0_u8; 256 * 3];
         for y in 0..=255_u8 {
             for cr in 0..=255_u8 {
-                ycc_to_rgb_per_pixel(&[y; 256], &cb, &[cr; 256], &mut out);
+                ycc_to_rgb_per_pixel::<3>(&[y; 256], &cb, &[cr; 256], &mut out);
                 for (u, px) in out.as_chunks::<3>().0.iter().enumerate() {
                     let (y, u, v) = (i32::from(y), u as i32 - 128, i32::from(cr) - 128);
                     let want = [
@@ -3025,8 +2559,8 @@ mod tests {
             for cb in 0..=255 {
                 for cr in 0..=255 {
                     let (cbs, crs) = ([cb; 256], [cr; 256]);
-                    ycc_to_rgb::<true>(&y, &cbs, &crs, &mut fast);
-                    ycc_to_rgb::<false>(&y, &cbs, &crs, &mut portable);
+                    ycc_to_rgb::<true, 3>(&y, &cbs, &crs, &mut fast);
+                    ycc_to_rgb::<false, 3>(&y, &cbs, &crs, &mut portable);
                     assert_eq!(fast, portable, "Cb {cb} Cr {cr}");
                 }
             }
@@ -3133,6 +2667,9 @@ mod tests {
                 super::super::simd_x86::idct_4x4(&block, &quant.q32, &mut simd, 8);
             }
             assert_eq!(scalar, simd, "4x4 round {round}");
+            let wild = core::array::from_fn(|_| xorshift(&mut state) as i16);
+            check_corner(&block, &quant);
+            check_corner(&wild, &quant);
         }
     }
 
@@ -3148,9 +2685,21 @@ mod tests {
             let (y, rest) = bytes.split_at(n);
             let (cb, cr) = rest.split_at(n);
             let (mut scalar, mut simd) = (vec![0_u8; n * 3], vec![0_u8; n * 3]);
-            ycc_to_rgb::<false>(y, cb, cr, &mut scalar);
-            ycc_to_rgb::<true>(y, cb, cr, &mut simd);
+            ycc_to_rgb::<false, 3>(y, cb, cr, &mut scalar);
+            ycc_to_rgb::<true, 3>(y, cb, cr, &mut simd);
             assert_eq!(scalar, simd, "{n} pixels");
+            let opaque: Vec<u8> = scalar
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b]| [r, g, b, u8::MAX])
+                .collect();
+            let mut rgba = vec![0_u8; n * 4];
+            ycc_to_rgb::<false, 4>(y, cb, cr, &mut rgba);
+            assert_eq!(opaque, rgba, "{n} pixels, portable RGBA");
+            rgba.fill(0);
+            ycc_to_rgb::<true, 4>(y, cb, cr, &mut rgba);
+            assert_eq!(opaque, rgba, "{n} pixels, RGBA");
         }
     }
 }

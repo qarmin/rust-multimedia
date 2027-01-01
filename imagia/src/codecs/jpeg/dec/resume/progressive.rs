@@ -15,8 +15,8 @@ use refine::Refinement;
 
 use super::{
     super::{
-        Bits, Coefficients, Damage, Frame, Geometry, NATURAL_ORDER, Parser, Plane, Process, Scan as Header, band_mask,
-        coefficients_of, decode_scan, empty_planes, read_header, zz,
+        Bits, Class, Coefficients, Damage, Frame, Geometry, NATURAL_ORDER, Parser, Plane, Process, Scan as Header,
+        band_mask, coefficients_of, decode_scan, empty_planes, read_header, zz,
     },
     EOI, MAX_QUANT, Scan, longest_by_far, runs_of_one_byte, unstuffed_until,
 };
@@ -93,7 +93,7 @@ struct Picture<'a> {
 impl<'a> Picture<'a> {
     fn first_dc(&self, header: &Header, parser: &Parser<'_>, scan: Scan) -> Option<Dc<'a>> {
         let tables: Option<Vec<_>> = (0..header.comps.len())
-            .map(|k| parser.stream.table(0, header.td[k], header.tables).ok())
+            .map(|k| parser.stream.table(Class::Dc, header.td[k], header.tables).ok())
             .collect();
         Dc::read(
             self.frame,
@@ -107,7 +107,7 @@ impl<'a> Picture<'a> {
 
     fn first_ac(&mut self, header: &Header, parser: &Parser<'_>, scan: &Scan) {
         let component = header.comps[0];
-        let Ok(table) = parser.stream.table(1, header.ta[0], header.tables) else {
+        let Ok(table) = parser.stream.table(Class::Ac, header.ta[0], header.tables) else {
             return;
         };
         let grid = Grid::new(self.frame, self.geo, self.widths, header);
@@ -167,7 +167,7 @@ impl<'a> Picture<'a> {
     /// Whether all of the scan was read.
     fn refine_ac(&mut self, header: &Header, parser: &Parser<'_>, scan: &Scan) -> bool {
         let component = header.comps[0];
-        let Ok(table) = parser.stream.table(1, header.ta[0], header.tables) else {
+        let Ok(table) = parser.stream.table(Class::Ac, header.ta[0], header.tables) else {
             return false;
         };
         let refinement = Refinement {
