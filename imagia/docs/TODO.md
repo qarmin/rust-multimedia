@@ -178,7 +178,8 @@ The renderer is a replacement for resvg on files, but the public surface is `Dec
 - Own JPEG 2000 decoder: `t1::decode_block_half` and `mq::Decoder::decode`, serial packet parsing, per-resolution barriers.
 - SSE4.1 middle level and NEON (aarch64) behind the existing dispatch; kernels in order: YUV to RGB, IDCT, upsampling, forward DCT, CDEF, Wiener, PNG filters, inflate copy loops.
 - AVX-512 where it pays off (VNNI for CDEF/Wiener, large copies).
-- Huffman and arithmetic decoding: multi-symbol lookup tables, bit-reader refill tricks (JPEG, JPEG-LS, WebP, PNG inflate).
+- Huffman and arithmetic decoding: multi-symbol lookup tables, bit-reader refill tricks (JPEG-LS, WebP).
+- PNG decoding of 16-bit RGB and RGBA is about 10 percent slower than `zune-png` 0.5.4: one row of Paeth at a time (two need a 256-bit register), the rows pass through a batch buffer before their byte order is turned, and the Adler-32, which `zune-png` does not check.
 - HEVC: CABAC renormalising several bits at a time, zero-coefficient shortcuts in the inverse transform, SIMD for intra prediction and deblocking, WPP and tile threading.
 - AV1 (rav1d): frame and tile threading for stills, replace `parking_lot` and `atomig` with std types, prune unused C-API wrappers, more kernels (inverse transforms, intra prediction, MC).
 - Multi-threading with `src/threading.rs` still missing in: J2K, HEVC WPP and tiles, JPEG (files without restart markers, `Decode::partial`, encoding other than `Encode::JpegRestart` without optimised tables), the lossy WebP encoder.

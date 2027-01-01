@@ -122,8 +122,8 @@ Without any feature you still get `Image`, colour conversions, windowing from 16
 
 Compared one image at a time, single-threaded, against the fastest other tool or crate for the same file (`just bench-fast`, details in `benchmark-results/*.md` and `docs/results/BENCHMARKS.md`). In the latest fast run (1 thread): faster in 46 comparisons, on par (0.95 to 1.05) in 6, slower in 7. Roughly:
 
-- **Faster**: JPEG decoding (1.1x `zune-jpeg` and libjpeg-turbo) and encoding (1.2x libjpeg-turbo), most simple formats (PNM, ICO, GIF, TGA, BMP, DDS encode), PNG encoding, JPEG XL lossless encoding, lossless JPEG and JPEG 2000 lossless encoding, TIFF deflate encoding, and everything that gains from threads.
-- **On par**: HDR, PNG decoding, WebP decoding, WebP lossless fast encoding, DDS decoding.
+- **Faster**: JPEG decoding (1.1x `zune-jpeg` and libjpeg-turbo) and encoding (1.2x libjpeg-turbo), PNG decoding (1.1 to 1.9x `zune-png`, 1.5 to 2.4x `png`; palettes on par with `zune-png`, 16-bit files 10 percent behind it), most simple formats (PNM, ICO, GIF, TGA, BMP, DDS encode), PNG encoding, JPEG XL lossless encoding, lossless JPEG and JPEG 2000 lossless encoding, TIFF deflate encoding, and everything that gains from threads.
+- **On par**: HDR, WebP decoding, WebP lossless fast encoding, DDS decoding.
 - **Slower**: JPEG XL decoding (about 2.4x `djxl`), JPEG 2000 decoding (1.3x `hayro-jpeg2000`), progressive JPEG lossy encoding (1.3x `cjpeg -progressive`), lossless JPEG-LS decoding (1.2x `dcmnorm-jpegls`), CMYK JPEG decoding, TIFF decoding (1.15x the `tiff` crate), QOI decoding (1.07x `image`).
 
 Speed of the own JPEG XL and JPEG 2000 decoders is the next thing to work on; correctness against openjp2, jxl-oxide and libjxl comes first and is tested on a stress corpus.

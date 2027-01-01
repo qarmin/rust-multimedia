@@ -6,7 +6,7 @@
 //! they are added to the last one that is known, so their details are right, but not their brightness.
 
 use super::{
-    super::filter,
+    super::unfilter,
     RawColor, RawPng,
     blocks::{Block, Counter, End, Inflate, Output, Start},
     walk,
@@ -341,14 +341,14 @@ fn unfiltered(kind: u8, bpp: usize, filtered: &[u8], is_known: &[bool], above: &
     let mut row = filtered.to_vec();
     let is_exact = (above.is_exact || kind <= LAST_WITHOUT_ABOVE) && is_known.iter().all(|&is_known| is_known);
     if is_exact || overflow == Overflow::Wraps && is_known.iter().all(|&is_known| is_known) {
-        filter::unfilter(kind, bpp, &mut row, &above.bytes);
+        unfilter::unfilter(kind, bpp, &mut row, &above.bytes);
         return Row { bytes: row, is_exact };
     }
     for at in 0..row.len() {
         let left = at.checked_sub(bpp).map_or(0, |at| row[at]);
         let corner = at.checked_sub(bpp).map_or(0, |at| above.bytes[at]);
         let kind = if is_known[at] { kind } else { PAETH };
-        let expected = filter::predicted(kind, left, above.bytes[at], corner);
+        let expected = unfilter::predicted(kind, left, above.bytes[at], corner);
         let change = filtered[at] as i8;
         row[at] = match overflow {
             Overflow::Stops(layout) if at.is_multiple_of(layout.sample_bytes) => expected.saturating_add_signed(change),
@@ -433,7 +433,7 @@ fn front_rows(inflate: &mut Inflate<'_>, form: Form) -> FrontRows {
     };
     for line in filtered.chunks_exact(row_len).take(form.height) {
         let mut row = line[1..].to_vec();
-        if !filter::unfilter(line[0], form.pixel_bytes, &mut row, &last.bytes) {
+        if !unfilter::unfilter(line[0], form.pixel_bytes, &mut row, &last.bytes) {
             break;
         }
         last.bytes = row;

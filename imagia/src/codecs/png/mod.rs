@@ -15,16 +15,28 @@ mod filter;
 pub(super) mod placed;
 pub(crate) mod raw;
 pub(crate) mod rewrite;
+mod samples;
 mod stream;
 pub(crate) mod text;
+mod unfilter;
+#[cfg(target_arch = "x86_64")]
+mod unfilter_rows_x86;
+#[cfg(target_arch = "x86_64")]
+mod unfilter_sse2;
+#[cfg(target_arch = "x86_64")]
+mod unfilter_x86;
 use adam7::{Pass, passes};
 #[cfg(feature = "fuzzing")]
 pub use deflate::fuzz_parallel_deflate_roundtrip;
+use samples::{Sample, Samples};
 #[cfg(feature = "fuzzing")]
-pub use filter::fuzz_filters_match_scalar;
+pub use unfilter::fuzz_filters_match_scalar;
 
 use super::DecodeOptions;
-use crate::{ColorType, Error, Image, Pixels, Result, ops::BoxRows};
+use crate::{
+    ColorType, Error, Image, Pixels, Result,
+    ops::{BoxRows, BoxSample},
+};
 
 const CODEC: &str = "png";
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -133,7 +145,7 @@ mod clmul {
 
 pub(super) fn crc32(parts: &[&[u8]]) -> u32 {
     let mut c = !0u32;
-    for part in parts.iter().copied() {
+    for &part in parts {
         #[cfg(target_arch = "x86_64")]
         let part = if part.len() >= 64 && clmul::available() {
             let (crc, used) = clmul::update(!c, part);
@@ -287,30 +299,13 @@ impl Info {
         }
     }
 
-    fn bits_per_pixel(&self) -> usize {
-        self.channels() * usize::from(self.depth)
+    /// 8-bit samples that are copied as they are.
+    fn stores_output_bytes(&self) -> bool {
+        self.depth == 8 && self.kind != 3 && self.out_color().channels() == self.channels()
     }
 
-    /// Palette (with tRNS) or gray below 8 bits (no colour key) as an 8-bit lookup table: sample value to output channels.
-    fn indexed_lut(&self) -> Option<Vec<[u8; 4]>> {
-        match self.kind {
-            3 => {
-                let entries = 1usize << self.depth;
-                Some(
-                    (0..entries)
-                        .map(|i| {
-                            let [r, g, b] = self.palette.get(i).copied().unwrap_or([0; 3]);
-                            [r, g, b, self.trns.get(i).copied().unwrap_or(255)]
-                        })
-                        .collect(),
-                )
-            }
-            0 if self.depth < 8 && self.trns.len() < 2 => {
-                let scale = 255 / ((1u16 << self.depth) - 1) as u8;
-                Some((0..1u16 << self.depth).map(|i| [i as u8 * scale, 0, 0, 255]).collect())
-            }
-            _ => None,
-        }
+    fn bits_per_pixel(&self) -> usize {
+        self.channels() * usize::from(self.depth)
     }
 
     fn out_color(&self) -> ColorType {
@@ -572,520 +567,179 @@ fn guess_header(idat: &[u8], indexed: bool, max_bytes: u64) -> Option<Info> {
     })
 }
 
-fn read_samples(row: &[u8], depth: u8, out: &mut Vec<u16>, count: usize) {
-    out.clear();
-    match depth {
-        8 => out.extend(row[..count].iter().map(|&b| u16::from(b))),
-        16 => out.extend(
-            row[..count * 2]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&p| u16::from_be_bytes(p)),
-        ),
-        _ => {
-            let per_byte = 8 / usize::from(depth);
-            let mask = (1u16 << depth) - 1;
-            out.extend((0..count).map(|i| {
-                let shift = 8 - usize::from(depth) * (i % per_byte + 1);
-                u16::from(row[i / per_byte] >> shift) & mask
-            }));
-        }
-    }
-}
-
-fn expand(info: &Info, samples: &[u16], out: &mut Vec<u16>) {
-    out.clear();
-    let opaque = if info.depth == 16 { 65535 } else { 255 };
-    match info.kind {
-        0 => {
-            let scale = if info.depth < 8 {
-                255 / ((1u16 << info.depth) - 1)
-            } else {
-                1
-            };
-            let key = (info.trns.len() >= 2).then(|| u16::from_be_bytes([info.trns[0], info.trns[1]]));
-            for &s in samples {
-                out.push(s * scale);
-                if let Some(key) = key {
-                    out.push(if s == key { 0 } else { opaque });
-                }
-            }
-        }
-        2 => {
-            let key =
-                (info.trns.len() >= 6).then(|| [0, 2, 4].map(|i| u16::from_be_bytes([info.trns[i], info.trns[i + 1]])));
-            for px in samples.as_chunks::<3>().0 {
-                out.extend_from_slice(px);
-                if let Some(key) = key {
-                    out.push(if *px == key { 0 } else { opaque });
-                }
-            }
-        }
-        3 => {
-            let alpha = !info.trns.is_empty();
-            for &s in samples {
-                let i = usize::from(s);
-                let rgb = info.palette.get(i).copied().unwrap_or([0; 3]);
-                out.extend(rgb.map(u16::from));
-                if alpha {
-                    out.push(u16::from(info.trns.get(i).copied().unwrap_or(255)));
-                }
-            }
-        }
-        _ => out.extend_from_slice(samples),
-    }
-}
-
-/// Maps the samples of one row (packed `depth` bits each) through `lut` into `OC` output channels.
-fn indexed_row<const OC: usize>(depth: u8, cur: &[u8], lut: &[[u8; 4]], dst: &mut [u8]) {
-    let mask = (1usize << depth) - 1;
-    let per_byte = 8 / usize::from(depth);
-    let mut pixels = dst.as_chunks_mut::<OC>().0.iter_mut();
-    'bytes: for &byte in cur {
-        for k in 0..per_byte {
-            let Some(out) = pixels.next() else { break 'bytes };
-            let shift = 8 - usize::from(depth) * (k + 1);
-            let entry = lut[(usize::from(byte) >> shift) & mask];
-            out.copy_from_slice(&entry[..OC]);
-        }
-    }
-}
-
-fn convert_indexed_row(oc: usize, depth: u8, cur: &[u8], lut: &[[u8; 4]], dst: &mut [u8]) {
-    match oc {
-        1 => indexed_row::<1>(depth, cur, lut, dst),
-        3 => indexed_row::<3>(depth, cur, lut, dst),
-        _ => indexed_row::<4>(depth, cur, lut, dst),
-    }
-}
-
-/// One unfiltered row of a non-interlaced image into its output row (`dst8` or `dst16`, the other is empty).
-fn store_row(
-    info: &Info,
-    cur: &[u8],
-    direct: bool,
-    lut: Option<&[[u8; 4]]>,
-    dst8: &mut [u8],
-    dst16: &mut [u16],
-    scratch: &mut (Vec<u16>, Vec<u16>),
-) {
-    let oc = if dst8.is_empty() { dst16.len() } else { dst8.len() };
-    let width = oc / info.out_color().channels();
-    if direct {
-        if dst8.is_empty() {
-            for (d, p) in dst16.iter_mut().zip(cur.as_chunks::<2>().0) {
-                *d = u16::from_be_bytes(*p);
-            }
-        } else {
-            dst8.copy_from_slice(&cur[..oc]);
-        }
-        return;
-    }
-    if let (Some(lut), false) = (lut, dst8.is_empty()) {
-        convert_indexed_row(oc / width, info.depth, cur, lut, dst8);
-        return;
-    }
-    let (samples, converted) = scratch;
-    read_samples(cur, info.depth, samples, width * info.channels());
-    expand(info, samples, converted);
-    if dst8.is_empty() {
-        dst16.copy_from_slice(&converted[..oc]);
-    } else {
-        for (d, &s) in dst8.iter_mut().zip(converted.iter()) {
-            *d = s as u8;
-        }
-    }
-}
-
-/// Unfilters every row of one pass (`height` rows of a filter byte and `stride` bytes); false for an unknown filter.
-fn unfilter_pass(pass: &mut [u8], bpp: usize, stride: usize, height: usize) -> bool {
-    let zeros = vec![0u8; stride];
-    for j in 0..height {
-        let start = j * (1 + stride);
-        let (head, tail) = pass.split_at_mut(start + 1);
-        let kind = head[start];
-        let prev = if j == 0 {
-            &zeros[..]
-        } else {
-            &head[start - stride..start]
-        };
-        if !filter::unfilter(kind, bpp, &mut tail[..stride], prev) {
-            return false;
-        }
-    }
-    true
-}
-
-/// Scatters the unfiltered rows of every Adam7 pass that land in the output rows of one band into `dst8` or `dst16`
-/// (the band starting at row `y_start`, the other slice is empty).
-fn scatter_band(
-    info: &Info,
-    raw: &[u8],
-    plan: &[Pass],
-    width: usize,
-    y_start: usize,
-    dst8: &mut [u8],
-    dst16: &mut [u16],
-) {
-    let oc = info.out_color().channels();
-    let wide = dst8.is_empty();
-    let rows = if wide { dst16.len() } else { dst8.len() } / (width * oc);
-    let y_end = y_start + rows;
-    let direct = info.depth >= 8 && info.kind != 3 && oc == info.channels();
-    let bits = info.bits_per_pixel();
-    let (mut samples, mut converted) = (Vec::new(), Vec::new());
-    let mut offset = 0;
-    for pass in plan {
-        let stride = (pass.width * bits).div_ceil(8);
-        let first = if y_start > pass.y0 {
-            (y_start - pass.y0).div_ceil(pass.dy)
-        } else {
-            0
-        };
-        for j in first..pass.height {
-            let y = pass.y0 + j * pass.dy;
-            if y >= y_end {
-                break;
-            }
-            let start = offset + j * (1 + stride) + 1;
-            let cur = &raw[start..start + stride];
-            let row_base = (y - y_start) * width;
-            if direct && pass.dx == 1 {
-                let dst = (row_base + pass.x0) * oc;
-                let count = pass.width * oc;
-                if wide {
-                    for (d, p) in dst16[dst..dst + count].iter_mut().zip(cur.as_chunks::<2>().0) {
-                        *d = u16::from_be_bytes(*p);
-                    }
-                } else {
-                    dst8[dst..dst + count].copy_from_slice(&cur[..count]);
-                }
-                continue;
-            }
-            read_samples(cur, info.depth, &mut samples, pass.width * info.channels());
-            expand(info, &samples, &mut converted);
-            for (i, px) in converted.chunks_exact(oc).enumerate() {
-                let dst = (row_base + pass.x0 + i * pass.dx) * oc;
-                if wide {
-                    dst16[dst..dst + oc].copy_from_slice(px);
-                } else {
-                    for (d, &s) in dst8[dst..dst + oc].iter_mut().zip(px) {
-                        *d = s as u8;
-                    }
-                }
-            }
-        }
-        offset += pass.height * (1 + stride);
-    }
-}
-
-/// Adam7 passes are independent of each other, so they are unfiltered side by side.
-fn unfilter_passes_parallel(raw: &mut [u8], plan: &[Pass], bits: usize, threads: usize) -> Result<()> {
-    let stride_of = |width: usize| (width * bits).div_ceil(8);
-    let bpp = bits.div_ceil(8);
-    let mut rest = raw;
-    let mut cells = Vec::with_capacity(plan.len());
-    for pass in plan {
-        let stride = stride_of(pass.width);
-        let (head, tail) = core::mem::take(&mut rest).split_at_mut(pass.height * (1 + stride));
-        rest = tail;
-        cells.push((crate::sync::Mutex::new(head), stride, pass.height));
-    }
-    let ok = crate::threading::map_parallel(&cells, threads, |(cell, stride, height)| {
-        let mut guard = cell.lock();
-        unfilter_pass(&mut guard, bpp, *stride, *height)
-    });
-    if ok.iter().all(|&ok| ok) {
-        Ok(())
-    } else {
-        Err(corrupt("unknown filter"))
-    }
-}
-
-/// Non-interlaced decode: the inverse filters run serially (every row needs the one above), the conversion of the
-/// rows to output samples is split in bands over `threads`.
-fn convert_banded(info: &Info, raw: &mut [u8], size: (usize, usize), threads: usize) -> Result<Pixels> {
-    let (wu, hu) = size;
-    let color = info.out_color();
-    let oc = color.channels();
-    let wide = info.depth == 16;
-    let stride = (wu * info.bits_per_pixel()).div_ceil(8);
-    let bpp = info.bits_per_pixel().div_ceil(8);
-    let direct = info.depth >= 8 && info.kind != 3 && oc == info.channels();
-    let lut = info.indexed_lut();
-    let zeros = vec![0u8; stride];
-    for j in 0..hu {
-        let start = j * (1 + stride);
-        let (head, tail) = raw.split_at_mut(start + 1);
-        let kind = head[start];
-        let prev = if j == 0 {
-            &zeros[..]
-        } else {
-            &head[start - stride..start]
-        };
-        if !filter::unfilter(kind, bpp, &mut tail[..stride], prev) {
-            return Err(corrupt(format!("unknown filter {kind}")));
-        }
-    }
-    let raw: &[u8] = raw;
-    let rows = crate::threading::rows_per_band(hu, threads);
-    let row_len = wu * oc;
-    let source = |y: usize| &raw[y * (1 + stride) + 1..(y + 1) * (1 + stride)];
-    if wide {
-        let mut out = vec![0u16; row_len * hu];
-        crate::threading::for_each_chunk_mut(&mut out, rows * row_len, threads, |n, band| {
-            let mut scratch = (Vec::new(), Vec::new());
-            for (r, dst) in band.chunks_mut(row_len).enumerate() {
-                store_row(
-                    info,
-                    source(n * rows + r),
-                    direct,
-                    lut.as_deref(),
-                    &mut [],
-                    dst,
-                    &mut scratch,
-                );
-            }
-        });
-        Ok(Pixels::U16(out))
-    } else {
-        let mut out = vec![0u8; row_len * hu];
-        crate::threading::for_each_chunk_mut(&mut out, rows * row_len, threads, |n, band| {
-            let mut scratch = (Vec::new(), Vec::new());
-            for (r, dst) in band.chunks_mut(row_len).enumerate() {
-                store_row(
-                    info,
-                    source(n * rows + r),
-                    direct,
-                    lut.as_deref(),
-                    dst,
-                    &mut [],
-                    &mut scratch,
-                );
-            }
-        });
-        Ok(Pixels::U8(out))
-    }
-}
-
-/// Single-threaded non-interlaced decode of a well-formed stream; `None` for anything irregular (damaged or short
-/// data, unknown filter, trailing data) so that the caller's whole-image path decides what to return.
-fn decode_streaming(info: &Info, size: (usize, usize), zdata: &[u8]) -> Option<Pixels> {
-    let (wu, hu) = size;
-    let row_len = wu * info.out_color().channels();
-    if info.depth == 16 {
-        let mut out = vec![0u16; row_len * hu];
-        let mut rows = out.chunks_exact_mut(row_len.max(1));
-        stream_rows(info, size, zdata, |_, store| {
-            store(&mut [], rows.next().unwrap_or_default());
-        })?;
-        Some(Pixels::U16(out))
-    } else {
-        let mut out = vec![0u8; row_len * hu];
-        let mut rows = out.chunks_exact_mut(row_len.max(1));
-        stream_rows(info, size, zdata, |_, store| {
-            store(rows.next().unwrap_or_default(), &mut []);
-        })?;
-        Some(Pixels::U8(out))
-    }
+/// Decodes a well-formed stream row by row; `None` for anything irregular (damaged or short data, unknown filter, trailing
+/// data), so that the whole-image path decides what to return.
+fn decode_streaming<T: Sample>(info: &Info, size: (usize, usize), plan: &[Pass], zdata: &[u8]) -> Option<Vec<T>> {
+    let (width, height) = size;
+    let mut out = vec![T::default(); width * height * info.out_color().channels()];
+    let samples = Samples::new(info, width * height);
+    let mut line = Vec::new();
+    stream_rows(info, plan, zdata, |place, row| {
+        samples.place(row, place, (&mut out, width), &mut line);
+    })?;
+    Some(out)
 }
 
 /// [`decode_streaming`] averaging `factor` x `factor` blocks as the rows come, without the full-size picture.
-fn decode_streaming_boxed(info: &Info, size: (usize, usize), zdata: &[u8], factor: usize) -> Option<Pixels> {
-    let (wu, hu) = size;
-    let oc = info.out_color().channels();
-    let row_len = wu * oc;
-    if info.depth == 16 {
-        let (mut boxed, mut row) = (BoxRows::new((wu, hu, oc), factor), vec![0u16; row_len]);
-        stream_rows(info, size, zdata, |_, store| {
-            store(&mut [], &mut row);
-            boxed.push(&row);
-        })?;
-        Some(Pixels::U16(boxed.finish()))
-    } else {
-        let (mut boxed, mut row) = (BoxRows::new((wu, hu, oc), factor), vec![0u8; row_len]);
-        let as_stored = info.depth == 8 && info.kind != 3 && oc == info.channels();
-        stream_rows(info, size, zdata, |raw, store| {
-            if as_stored {
-                boxed.push(raw);
-            } else {
-                store(&mut row, &mut []);
-                boxed.push(&row);
-            }
-        })?;
-        Some(Pixels::U8(boxed.finish()))
-    }
+fn decode_streaming_boxed<T: Sample + BoxSample>(
+    info: &Info,
+    (width, height): (usize, usize),
+    zdata: &[u8],
+    factor: usize,
+) -> Option<Vec<T>> {
+    let channels = info.out_color().channels();
+    let samples = Samples::new(info, width * height);
+    let mut boxed = BoxRows::new((width, height, channels), factor);
+    let mut line = vec![T::default(); width * channels];
+    stream_rows(info, &passes(false, width, height), zdata, |_, row| {
+        T::convert(&samples, row, &mut line);
+        boxed.push(&line);
+    })?;
+    Some(boxed.finish())
 }
 
-/// Inflates and unfilters the rows one by one; `each` gets the unfiltered row and a function that writes it into an
-/// 8-bit or a 16-bit destination.
-fn stream_rows(
-    info: &Info,
-    (wu, hu): (usize, usize),
-    zdata: &[u8],
-    mut each: impl FnMut(&[u8], &mut dyn FnMut(&mut [u8], &mut [u16])),
-) -> Option<()> {
-    let stride = (wu * info.bits_per_pixel()).div_ceil(8);
-    let bpp = info.bits_per_pixel().div_ceil(8);
-    let direct = info.depth >= 8 && info.kind != 3 && info.out_color().channels() == info.channels();
-    let lut = info.indexed_lut();
-    let mut rows = stream::RowStream::new(zdata, 1 + stride);
-    let mut cur = vec![0u8; stride];
-    let mut prev = vec![0u8; stride];
-    let mut scratch = (Vec::new(), Vec::new());
-    for _ in 0..hu {
-        let row = rows.next_row()?;
-        cur.copy_from_slice(&row[1..]);
-        if !filter::unfilter(row[0], bpp, &mut cur, &prev) {
+/// Inflates and unfilters the rows in batches; `each` gets the pass and number of an unfiltered row and the row.
+fn stream_rows(info: &Info, plan: &[Pass], zdata: &[u8], mut each: impl FnMut((&Pass, usize), &[u8])) -> Option<()> {
+    /// Large enough for rows that are restored together, small enough for the first level cache.
+    const BATCH_BYTES: usize = 16 * 1024;
+    const MIN_ROWS: usize = 4;
+    let bits = info.bits_per_pixel();
+    let stride_of = |pass: &Pass| (pass.width * bits).div_ceil(8);
+    let widest = plan.iter().map(stride_of).max()?;
+    let mut stream = stream::RowStream::new(zdata, 1 + widest);
+    let mut batch = Vec::new();
+    for pass in plan {
+        let stride = stride_of(pass);
+        let most = (BATCH_BYTES / stride).max(MIN_ROWS).min(pass.height);
+        batch.resize(batch.len().max(most * stride), 0);
+        let mut above = vec![0u8; stride];
+        let mut number = 0;
+        while number < pass.height {
+            let filtered = stream.next_rows(1 + stride, most.min(pass.height - number))?;
+            let count = filtered.len() / (1 + stride);
+            let rows = &mut batch[..count * stride];
+            if !unfilter::unfilter_rows(bits.div_ceil(8), filtered, &above, rows) {
+                return None;
+            }
+            for (nth, row) in rows.chunks_exact(stride).enumerate() {
+                each((pass, number + nth), row);
+            }
+            above.copy_from_slice(&rows[(count - 1) * stride..]);
+            number += count;
+        }
+    }
+    stream.finish().then_some(())
+}
+
+/// [`decode_streaming`] of a picture that is not interlaced and has the samples of the output: the rows are restored where they
+/// belong.
+fn decode_stored(info: &Info, (width, height): (usize, usize), zdata: &[u8]) -> Option<Vec<u8>> {
+    let bpp = info.channels();
+    let stride = width * bpp;
+    let mut out = vec![0u8; stride * height];
+    let mut stream = stream::RowStream::new(zdata, 1 + stride);
+    let first_above = vec![0u8; stride];
+    let mut at = 0;
+    while at < out.len() {
+        let filtered = stream.next_rows(1 + stride, (out.len() - at) / stride)?;
+        let (done, rest) = out.split_at_mut(at);
+        let above = if at == 0 { &first_above } else { &done[at - stride..] };
+        if !unfilter::unfilter_rows(bpp, filtered, above, rest) {
             return None;
         }
-        each(&cur, &mut |dst8, dst16| {
-            store_row(info, &cur, direct, lut.as_deref(), dst8, dst16, &mut scratch);
-        });
-        core::mem::swap(&mut cur, &mut prev);
+        at += filtered.len() / (1 + stride) * stride;
     }
-    rows.finish().then_some(())
+    stream.finish().then_some(out)
 }
 
 fn decode_pixels(info: &Info, w: u32, h: u32, zdata: &[u8], options: &DecodeOptions) -> Result<(ColorType, Pixels)> {
-    let (wu, hu) = (w as usize, h as usize);
+    let size = (w as usize, h as usize);
     let color = info.out_color();
-    let wide = info.depth == 16;
-    options.limits.check(w, h, color.channels(), if wide { 2 } else { 1 })?;
+    let is_wide = info.depth == 16;
+    options
+        .limits
+        .check(w, h, color.channels(), if is_wide { 2 } else { 1 })?;
+    let plan = passes(info.interlaced, size.0, size.1);
+    let streamed = if options.partial {
+        None
+    } else if info.stores_output_bytes() && !info.interlaced {
+        decode_stored(info, size, zdata).map(Pixels::U8)
+    } else if is_wide {
+        decode_streaming(info, size, &plan, zdata).map(Pixels::U16)
+    } else {
+        decode_streaming(info, size, &plan, zdata).map(Pixels::U8)
+    };
+    let pixels = match streamed {
+        Some(pixels) => pixels,
+        None if is_wide => Pixels::U16(decode_whole(info, size, &plan, zdata, options.partial)?),
+        None => Pixels::U8(decode_whole(info, size, &plan, zdata, options.partial)?),
+    };
+    Ok((color, pixels))
+}
+
+/// Inflates everything at first: finds out what is wrong with a stream, or with `partial` what is left of it.
+fn decode_whole<T: Sample>(
+    info: &Info,
+    (width, height): (usize, usize),
+    plan: &[Pass],
+    zdata: &[u8],
+    partial: bool,
+) -> Result<Vec<T>> {
     let bits = info.bits_per_pixel();
     let stride_of = |width: usize| (width * bits).div_ceil(8);
-    let plan = passes(info.interlaced, wu, hu);
     let expected: usize = plan.iter().map(|p| p.height * (1 + stride_of(p.width))).sum();
-    let oc = color.channels();
-    let banded_threads = crate::threading::resolve(options.threads);
-    // 8-bit samples that are copied as they are gain nothing from bands, the streaming decode is faster
-    let copies_only = info.depth == 8 && info.kind != 3 && oc == info.channels();
-    let parallel = banded_threads > 1
-        && (plan.len() > 1 || !copies_only)
-        && wu * hu * oc * (1 + usize::from(wide)) >= crate::threading::MIN_PARALLEL_BYTES;
-    if plan.len() == 1
-        && !options.partial
-        && !parallel
-        && let Some(pixels) = decode_streaming(info, (wu, hu), zdata)
-    {
-        return Ok((color, pixels));
-    }
     let mut raw = match crate::codecs::inflate_zlib_with_limit(zdata, expected) {
         Ok(v) => v,
         Err(e) if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => e.output,
-        Err(e) if options.partial && !e.output.is_empty() => e.output,
+        Err(e) if partial && !e.output.is_empty() => e.output,
         Err(e) => {
             return Err(corrupt(format!("zlib: {:?}", e.status)).with_kind(crate::codecs::zlib_error_kind(e.status)));
         }
     };
     let mut cut = None;
-    let mut valid_rows = hu;
+    let mut valid_rows = height;
     if raw.len() < expected {
-        if !options.partial {
+        if !partial {
             return Err(corrupt("image data is truncated").with_kind(crate::ErrorKind::Truncated));
         }
-        let read = adam7::Cut::new(&plan, raw.len(), |width| 1 + stride_of(width));
-        valid_rows = read.valid_rows(&plan, hu);
+        let read = adam7::Cut::new(plan, raw.len(), |width| 1 + stride_of(width));
+        valid_rows = read.valid_rows(plan, height);
         cut = Some(read);
         raw.resize(expected, 0);
     }
-    raw.truncate(expected);
 
-    if plan.len() == 1 && !options.partial && parallel {
-        return convert_banded(info, &mut raw, (wu, hu), banded_threads).map(|pixels| (color, pixels));
-    }
-    let unfiltered = plan.len() > 1 && !options.partial && parallel;
-    if unfiltered {
-        unfilter_passes_parallel(&mut raw, &plan, bits, banded_threads)?;
-        let rows = crate::threading::rows_per_band(hu, banded_threads);
-        let row_len = wu * oc;
-        let raw: &[u8] = &raw;
-        if wide {
-            let mut out = vec![0u16; row_len * hu];
-            crate::threading::for_each_chunk_mut(&mut out, rows * row_len, banded_threads, |n, band| {
-                scatter_band(info, raw, &plan, wu, n * rows, &mut [], band);
-            });
-            return Ok((color, Pixels::U16(out)));
-        }
-        let mut out = vec![0u8; row_len * hu];
-        crate::threading::for_each_chunk_mut(&mut out, rows * row_len, banded_threads, |n, band| {
-            scatter_band(info, raw, &plan, wu, n * rows, band, &mut []);
-        });
-        return Ok((color, Pixels::U8(out)));
-    }
-    let mut out8 = if wide { Vec::new() } else { vec![0u8; wu * hu * oc] };
-    let mut out16 = if wide { vec![0u16; wu * hu * oc] } else { Vec::new() };
-    let direct = info.depth >= 8 && info.kind != 3 && oc == info.channels();
-    let bpp = bits.div_ceil(8);
-    let lut = info.indexed_lut();
-    let (mut samples, mut converted) = (Vec::new(), Vec::new());
-    let mut offset = 0;
-    for pass in &plan {
+    let channels = info.out_color().channels();
+    let samples = Samples::new(info, width * height);
+    let mut out = vec![T::default(); width * height * channels];
+    let mut line = Vec::new();
+    let mut rest = raw.as_mut_slice();
+    for pass in plan {
         let stride = stride_of(pass.width);
-        let zeros = vec![0u8; stride];
-        for j in 0..pass.height {
-            let start = offset + j * (1 + stride);
-            let (head, tail) = raw.split_at_mut(start + 1);
-            let kind = head[start];
-            let prev = if j == 0 {
-                &zeros[..]
-            } else {
-                &head[start - stride..start]
+        let mut above: &[u8] = &vec![0u8; stride];
+        for number in 0..pass.height {
+            let (row, later) = core::mem::take(&mut rest).split_at_mut(1 + stride);
+            rest = later;
+            let Some((&mut kind, row)) = row.split_first_mut() else {
+                break;
             };
-            let cur = &mut tail[..stride];
-            let y = pass.y0 + j * pass.dy;
-            if !filter::unfilter(kind, bpp, cur, prev) {
-                if !options.partial {
+            if !unfilter::unfilter(kind, bits.div_ceil(8), row, above) {
+                if !partial {
                     return Err(corrupt(format!("unknown filter {kind}")));
                 }
                 // The row stays as stored (filter None) and the rows below are decoded from it.
-                valid_rows = valid_rows.min(y);
+                valid_rows = valid_rows.min(pass.y0 + number * pass.dy);
             }
-            let row_base = y * wu;
-            if direct && pass.dx == 1 {
-                let dst = (row_base + pass.x0) * oc;
-                let count = pass.width * oc;
-                if wide {
-                    for (d, p) in out16[dst..dst + count].iter_mut().zip(cur.as_chunks::<2>().0) {
-                        *d = u16::from_be_bytes(*p);
-                    }
-                } else {
-                    out8[dst..dst + count].copy_from_slice(&cur[..count]);
-                }
-                continue;
-            }
-            if let (Some(lut), false, 1) = (&lut, wide, pass.dx) {
-                let dst = (row_base + pass.x0) * oc;
-                convert_indexed_row(oc, info.depth, cur, lut, &mut out8[dst..dst + pass.width * oc]);
-                continue;
-            }
-            read_samples(cur, info.depth, &mut samples, pass.width * info.channels());
-            expand(info, &samples, &mut converted);
-            for (i, px) in converted.chunks_exact(oc).enumerate() {
-                let dst = (row_base + pass.x0 + i * pass.dx) * oc;
-                if wide {
-                    out16[dst..dst + oc].copy_from_slice(px);
-                } else {
-                    for (d, &s) in out8[dst..dst + oc].iter_mut().zip(px) {
-                        *d = s as u8;
-                    }
-                }
-            }
+            samples.place(row, (pass, number), (&mut out, width), &mut line);
+            above = row;
         }
-        offset += pass.height * (1 + stride);
     }
     if let Some(cut) = cut {
-        if wide {
-            cut.conceal(&plan, &mut out16, wu, oc);
-        } else {
-            cut.conceal(&plan, &mut out8, wu, oc);
-        }
+        cut.conceal(plan, &mut out, width, channels);
     }
-    if options.partial {
-        crate::report::record_rows(valid_rows, hu);
+    if partial {
+        crate::report::record_rows(valid_rows, height);
     }
-    Ok((color, if wide { Pixels::U16(out16) } else { Pixels::U8(out8) }))
+    Ok(out)
 }
 
 /// The image and whether `options.scale` is already applied: a non-interlaced well-formed picture is averaged in
@@ -1103,7 +757,12 @@ pub(crate) fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<(Image, bo
             .limits
             .check(info.width, info.height, color.channels(), usize::from(bits / 8))?;
         let size = (info.width as usize, info.height as usize);
-        if let Some(pixels) = decode_streaming_boxed(info, size, &parsed.idat, factor as usize) {
+        let boxed = if info.depth == 16 {
+            decode_streaming_boxed(info, size, &parsed.idat, factor as usize).map(Pixels::U16)
+        } else {
+            decode_streaming_boxed(info, size, &parsed.idat, factor as usize).map(Pixels::U8)
+        };
+        if let Some(pixels) = boxed {
             let side = |s: u32| s.div_ceil(factor);
             return Ok((
                 Image::new(side(info.width), side(info.height), bits, color, pixels)?,

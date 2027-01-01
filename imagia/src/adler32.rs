@@ -50,7 +50,77 @@ impl Adler32 {
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
     fn write_avx2(&mut self, data: &[u8]) {
-        self.write_portable(data);
+        for chunk in data.chunks(REDUCE_EVERY) {
+            let (pairs, tail) = chunk.as_chunks::<{ 2 * LANE }>();
+            if !pairs.is_empty() {
+                (self.a, self.b) = avx2::sums(pairs, self.a, self.b);
+            }
+            self.write_portable(tail);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2 {
+    use core::arch::x86_64::{
+        __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi32, _mm256_castsi256_si128,
+        _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_sad_epu8,
+        _mm256_set1_epi16, _mm256_setzero_si256, _mm256_slli_epi32,
+    };
+
+    use super::{LANE, MODULUS};
+
+    /// How often each byte of a pair of lanes is counted in `b`.
+    const WEIGHTS: [u8; 2 * LANE] = {
+        let mut weights = [0; 2 * LANE];
+        let mut i = 0;
+        while i < 2 * LANE {
+            weights[i] = (2 * LANE - i) as u8;
+            i += 1;
+        }
+        weights
+    };
+
+    #[target_feature(enable = "avx2")]
+    fn load(lane: &[u8; LANE]) -> __m256i {
+        // SAFETY: the array has the size of the register.
+        unsafe { _mm256_loadu_si256(lane.as_ptr().cast()) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    fn total(sums: __m256i) -> u32 {
+        let half = _mm_add_epi32(_mm256_castsi256_si128(sums), _mm256_extracti128_si256::<1>(sums));
+        let quarter = _mm_add_epi32(half, _mm_shuffle_epi32::<0b10_11_00_01>(half));
+        let all = _mm_add_epi32(quarter, _mm_shuffle_epi32::<0b01_00_11_10>(quarter));
+        _mm_cvtsi128_si32(all).cast_unsigned()
+    }
+
+    /// The reduced sums after at most `REDUCE_EVERY` bytes.
+    #[target_feature(enable = "avx2")]
+    pub(super) fn sums(pairs: &[[u8; 2 * LANE]], a: u32, b: u32) -> (u32, u32) {
+        let zero = _mm256_setzero_si256();
+        let ones = _mm256_set1_epi16(1);
+        let (weights, _) = WEIGHTS.as_chunks::<LANE>();
+        let (high, low) = (load(&weights[0]), load(&weights[1]));
+        // `earlier` adds up the plain sums before every pair, which count 64 times in `b`
+        let (mut plain, mut earlier, mut weighted) = (zero, zero, zero);
+        for pair in pairs {
+            let (lanes, _) = pair.as_chunks::<LANE>();
+            let (first, second) = (load(&lanes[0]), load(&lanes[1]));
+            earlier = _mm256_add_epi32(earlier, plain);
+            let bytes = _mm256_add_epi32(_mm256_sad_epu8(first, zero), _mm256_sad_epu8(second, zero));
+            plain = _mm256_add_epi32(plain, bytes);
+            let first = _mm256_madd_epi16(_mm256_maddubs_epi16(first, high), ones);
+            let second = _mm256_madd_epi16(_mm256_maddubs_epi16(second, low), ones);
+            weighted = _mm256_add_epi32(weighted, _mm256_add_epi32(first, second));
+        }
+        let weighted = _mm256_add_epi32(weighted, _mm256_slli_epi32::<6>(earlier));
+        let bytes = (pairs.len() * 2 * LANE) as u32;
+        (
+            (a + total(plain)) % MODULUS,
+            (b + a * bytes + total(weighted)) % MODULUS,
+        )
     }
 }
 
