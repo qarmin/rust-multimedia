@@ -3,8 +3,6 @@
 
 use crate::prelude::*;
 
-/// Rows of every layout looked for here start at multiples of four bytes.
-const STEP: usize = 4;
 /// Pixels of one, three and four bytes come back at this distance in the same channel.
 const SAME_CHANNEL: usize = 12;
 const SHORTEST: usize = 16;
@@ -23,8 +21,10 @@ const UNRELATED: usize = 64;
 
 const CANDIDATES: usize = 24;
 /// Neighbouring rows differ at most by this share of what unrelated places differ by.
+#[cfg(feature = "bmp")]
 const MOST_DIFFERENCE: f32 = 0.7;
 /// The part of the depth of a valley that the one of a divisor has to have to be taken instead: several rows are as alike as two.
+#[cfg(feature = "bmp")]
 const DEPTH_OF_DIVISOR: f32 = 0.65;
 /// How much less than the lengths around it a length has to differ, so that slopes of colour are no rows.
 const LEAST_DEPTH: f32 = 0.02;
@@ -92,25 +92,25 @@ impl Valley {
 }
 
 /// The deepest valleys of the difference between a place and the one a length later.
-fn valleys(samples: &[u8], longest: usize) -> Vec<Valley> {
+fn valleys(samples: &[u8], longest: usize, step_len: usize) -> Vec<Valley> {
     let searched = runs(samples, RUNS, longest);
     let chosen_by = runs(samples, RUNS_OF_CHOICE, longest);
     if searched.is_empty() || chosen_by.is_empty() {
         return Vec::new();
     }
-    let mut differences = vec![0.0; longest / STEP + 1];
+    let mut differences = vec![0.0; longest / step_len + 1];
     for run in &searched {
         for (step, sum) in differences.iter_mut().enumerate() {
-            *sum += run.differs_at(step * STEP);
+            *sum += run.differs_at(step * step_len);
         }
     }
     let is_valley = |step: usize| {
         let here = differences[step];
         let is_lower =
             |by: usize| here < differences[step - by] && differences.get(step + by).is_none_or(|&behind| here < behind);
-        is_lower(1) && is_lower(SAME_CHANNEL / STEP)
+        is_lower(1) && is_lower(SAME_CHANNEL / step_len)
     };
-    let mut steps: Vec<usize> = (SHORTEST / STEP..differences.len())
+    let mut steps: Vec<usize> = (SHORTEST / step_len..differences.len())
         .filter(|&step| is_valley(step))
         .collect();
     steps.sort_by(|&a, &b| differences[a].total_cmp(&differences[b]));
@@ -119,7 +119,7 @@ fn valleys(samples: &[u8], longest: usize) -> Vec<Valley> {
     steps
         .into_iter()
         .map(|step| {
-            let len = step * STEP;
+            let len = step * step_len;
             let behind = (len + SAME_CHANNEL).min(longest);
             let around = mean_difference(&chosen_by, len - SAME_CHANNEL) + mean_difference(&chosen_by, behind);
             Valley {
@@ -131,14 +131,28 @@ fn valleys(samples: &[u8], longest: usize) -> Vec<Valley> {
         .collect()
 }
 
-/// The bytes from one row to the next, `None` when no length stands out.
-pub(crate) fn row_len(samples: &[u8]) -> Option<usize> {
-    let longest = (samples.len() / LEAST_ROWS).min(LONGEST) / STEP * STEP;
+/// Lengths that could be the one of a row and what rows differ by then, for rows that start at multiples of `step` bytes, a divisor of 12.
+fn possible(samples: &[u8], step: usize) -> Vec<Valley> {
+    let longest = (samples.len() / LEAST_ROWS).min(LONGEST) / step * step;
     if longest < SHORTEST {
-        return None;
+        return Vec::new();
     }
-    let mut valleys = valleys(samples, longest);
+    let mut valleys = valleys(samples, longest, step);
     valleys.retain(|valley| valley.depth() > LEAST_DEPTH);
+    valleys
+}
+
+/// What [`row_len`] chooses from, for rows that start anywhere.
+#[cfg(feature = "tiff")]
+pub(crate) fn possible_lens(samples: &[u8]) -> Vec<usize> {
+    possible(samples, 1).iter().map(|valley| valley.len).collect()
+}
+
+/// The bytes from one row to the next, a multiple of four, or `None` when no length stands out.
+#[cfg(feature = "bmp")]
+pub(crate) fn row_len(samples: &[u8]) -> Option<usize> {
+    const STEP: usize = 4;
+    let valleys = possible(samples, STEP);
     let best = valleys.iter().min_by(|a, b| a.difference.total_cmp(&b.difference))?;
     if best.difference > MOST_DIFFERENCE {
         return None;

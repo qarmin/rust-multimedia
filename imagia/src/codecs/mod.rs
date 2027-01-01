@@ -105,7 +105,7 @@ pub mod raw_own;
 mod realign;
 #[cfg(feature = "rle")]
 pub(crate) mod rle;
-#[cfg(feature = "bmp")]
+#[cfg(any(feature = "bmp", feature = "tiff"))]
 mod row_len;
 pub(crate) mod strict;
 #[cfg(feature = "htj2k")]

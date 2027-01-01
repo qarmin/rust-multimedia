@@ -258,6 +258,8 @@ mod tiff_compressions;
 #[cfg(feature = "tiff")]
 mod tiff_damaged_files;
 #[cfg(feature = "tiff")]
+mod tiff_headless;
+#[cfg(feature = "tiff")]
 mod tiff_info;
 mod tiff_old_jpeg;
 mod tiff_partial_ifd;

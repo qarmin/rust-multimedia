@@ -8,18 +8,18 @@ use super::{
 };
 use crate::{codecs::realign::sample_difference, prelude::*};
 
-const IMAGE_WIDTH: u16 = 256;
-const BITS_PER_SAMPLE: u16 = 258;
-const COMPRESSION: u16 = 259;
-const STRIP_OFFSETS: u16 = 273;
-const SAMPLES_PER_PIXEL: u16 = 277;
-const STRIP_SIZES: u16 = 279;
+pub(super) const IMAGE_WIDTH: u16 = 256;
+pub(super) const BITS_PER_SAMPLE: u16 = 258;
+pub(super) const COMPRESSION: u16 = 259;
+pub(super) const STRIP_OFFSETS: u16 = 273;
+pub(super) const SAMPLES_PER_PIXEL: u16 = 277;
+pub(super) const STRIP_SIZES: u16 = 279;
 const TILE_WIDTH: u16 = 322;
 const TILE_OFFSETS: u16 = 324;
 const TILE_SIZES: u16 = 325;
-const SHORT: u16 = 3;
-const LONG: u16 = 4;
-const LONG8: u16 = 16;
+pub(super) const SHORT: u16 = 3;
+pub(super) const LONG: u16 = 4;
+pub(super) const LONG8: u16 = 16;
 /// Programs write the values that do not fit into a directory next to it.
 const NEAR: usize = 1 << 16;
 /// Rows this far from each other still look alike.
@@ -35,15 +35,19 @@ struct Reader<'a> {
     variant: Variant,
 }
 
+pub(super) fn number(data: &[u8], at: usize, size: usize, little: bool) -> Option<u64> {
+    let bytes = data.get(at..at.checked_add(size)?)?;
+    let join = |sum: u64, &byte: &u8| sum << 8 | u64::from(byte);
+    Some(if little {
+        bytes.iter().rev().fold(0, join)
+    } else {
+        bytes.iter().fold(0, join)
+    })
+}
+
 impl Reader<'_> {
     fn number(&self, at: usize, size: usize) -> Option<u64> {
-        let bytes = self.data.get(at..at.checked_add(size)?)?;
-        let join = |sum: u64, &byte: &u8| sum << 8 | u64::from(byte);
-        Some(if self.variant.little {
-            bytes.iter().rev().fold(0, join)
-        } else {
-            bytes.iter().fold(0, join)
-        })
+        number(self.data, at, size, self.variant.little)
     }
 }
 
@@ -196,7 +200,7 @@ impl<'a> Directory<'a> {
 }
 
 /// How the data of a strip begins, as far as its compression has a sign.
-fn begins_well(compression: u64, data: &[u8]) -> Option<bool> {
+pub(super) fn begins_well(compression: u64, data: &[u8]) -> Option<bool> {
     Some(match compression {
         DEFLATE | DEFLATE_OLD => {
             matches!(data, [method, flags, ..] if method & 15 == 8 && u16::from_be_bytes([*method, *flags]).is_multiple_of(31))

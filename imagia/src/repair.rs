@@ -275,7 +275,7 @@ impl Decode<'_> {
         }
     }
 
-    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks, after wrong bits that its checksums tell were put right, and with the rows behind damage, whose brightness can be a guess; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. Bytes without any header are taken for the rows of an uncompressed bitmap only when [`Decode::format`] says [`Format::Bmp`], see [`Repaired::description`]. A file with no recoverable picture gives the error of the partial decode.
+    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks, after wrong bits that its checksums tell were put right, and with the rows behind damage, whose brightness can be a guess; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. The strips of a TIFF file whose directory is lost, as it mostly is when the end of the file is cut off, are read with a size and a form that the samples lead to, see [`Repaired::description`]. Bytes without any header are taken for the rows of an uncompressed bitmap only when [`Decode::format`] says [`Format::Bmp`], see [`Repaired::description`]. A file with no recoverable picture gives the error of the partial decode.
     pub fn repair(self, fill: FillMode) -> Result<Repaired> {
         if let Some(file) = corrected_png(&self)
             && let Ok(mut repaired) = self.with_input(&file).repair_as_it_is(fill)
@@ -391,6 +391,18 @@ impl Decode<'_> {
             let moved = whole.with_input(&file).format(format).run_report();
             if moved.image.is_some() {
                 return written_back(&file, format, moved, fill, Verdict::Partial);
+            }
+        }
+        #[cfg(feature = "tiff")]
+        if format == Format::Tiff
+            && report.image.is_none()
+            && let Some(file) = crate::codecs::tiff::headless::headless(bytes, &limits)
+        {
+            let found = whole.with_input(&file).run_report();
+            if found.image.is_some() {
+                let mut repaired = written_back(&file, format, found, fill, Verdict::Partial)?;
+                repaired.description = Description::Guessed;
+                return Ok(repaired);
             }
         }
         written_back(bytes, format, report, fill, verdict)

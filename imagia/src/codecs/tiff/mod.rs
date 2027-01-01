@@ -9,6 +9,7 @@ use crate::prelude::*;
 mod ccitt;
 mod colour;
 mod encode;
+pub(crate) mod headless;
 mod ifd;
 mod info;
 mod lzw;
