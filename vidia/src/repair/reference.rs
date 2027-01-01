@@ -18,7 +18,7 @@ use crate::{
     containers,
     error::{Error, Result},
     limits::{Cancel, Limits},
-    media::{TimeBase, VideoCodec},
+    media::{TimeBase, VideoCodec, VideoTrack},
 };
 
 /// Rates such as 29.97 are multiples of 1000/1001.
@@ -29,7 +29,7 @@ const TOLERANCE: f64 = 0.002;
 /// Description of the video of an intact file, and of its sound where that is AAC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
-    pub(super) codec: VideoCodec,
+    pub(super) video: VideoTrack,
     pub(super) config: Vec<u8>,
     pub(super) frame_time: TimeBase,
     #[cfg(all(
@@ -88,7 +88,7 @@ impl Reference {
                 )
             ))]
             sound,
-            codec: video.codec,
+            video: *video,
             config: track.codec_config.clone(),
             frame_time: frame_time(track.frame_rate().unwrap_or(0.0)),
         })
@@ -110,6 +110,30 @@ impl Reference {
     pub(super) const fn sound(&self) -> Option<&ReferenceSound> {
         self.sound.as_ref()
     }
+}
+
+/// Places of the references with pictures of this codec, of those with the same size if there are any.
+pub(super) fn with_codec(references: &[Reference], codec: VideoCodec, size: (u32, u32)) -> Vec<usize> {
+    let has_size = |reference: &Reference| (reference.video.width, reference.video.height) == size;
+    let of_codec = references.iter().enumerate();
+    let of_codec: Vec<_> = of_codec
+        .filter(|(_, reference)| reference.video.codec == codec)
+        .collect();
+    let is_any = !of_codec.iter().any(|(_, reference)| has_size(reference));
+    let fitting = of_codec
+        .into_iter()
+        .filter(|(_, reference)| is_any || has_size(reference));
+    fitting.map(|(place, _)| place).collect()
+}
+
+/// What only a container knows of the pictures, when they are of the same kind and size.
+pub(super) fn dressed(video: VideoTrack, reference: &Reference) -> Option<VideoTrack> {
+    let given = reference.video;
+    let is_same = (given.codec, given.width, given.height) == (video.codec, video.width, video.height);
+    is_same.then(|| VideoTrack {
+        scanning: video.scanning.or(given.scanning),
+        ..given
+    })
 }
 
 /// Of one picture, exact for the usual rates.

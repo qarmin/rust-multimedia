@@ -11,8 +11,10 @@ use super::stream::{MPEG4_VIDEO, write_stream};
 use super::{
     assembly::{MediaData, NewTrack, Placed, assemble, put, write_box, write_full_box},
     boxes::{Boxes, FourCc, kind},
+    light,
+    matrix::{ONE, matrix, put_all},
     sample_entry::FIELDS,
-    writer::fields_of,
+    writer::{fields_of, write_color, write_shape},
 };
 #[cfg(feature = "h263")]
 use crate::containers::h263::settings_of_h263;
@@ -22,13 +24,11 @@ use crate::{
         rewrite::{Changes, Choice, Choose, Rewrite, Sink},
     },
     error::{Error, Result},
-    media::{MediaInfo, Packet, TimeBase, Track, TrackKind, VideoTrack},
+    media::{ColorInfo, MediaInfo, Orientation, Packet, PixelAspect, TimeBase, Track, TrackKind, VideoTrack},
 };
 
 const TRACK: u32 = 1;
 const SOUND: u32 = 2;
-const FIXED_ONE: u32 = 1 << 16;
-const FIXED_ONE_OF_MATRIX: u32 = 1 << 30;
 /// Undetermined language, three letters of five bits.
 const LANGUAGE: u32 = 0x55C4 << 16;
 const RESOLUTION: u32 = 72 << 16;
@@ -187,6 +187,25 @@ impl<'a> BareDemuxer<'a> {
         self.frame_time
     }
 
+    /// Before the sound is added.
+    pub(crate) fn set_frame_time(&mut self, frame_time: TimeBase) {
+        self.frame_time = frame_time;
+        for track in &mut self.info.tracks {
+            track.time_base = TimeBase::new(1, frame_time.denominator);
+        }
+    }
+
+    pub(crate) const fn video(&self) -> VideoTrack {
+        self.video
+    }
+
+    pub(crate) fn set_video(&mut self, video: VideoTrack) {
+        self.video = video;
+        if let Some(track) = self.info.tracks.first_mut() {
+            track.kind = TrackKind::Video(video);
+        }
+    }
+
     /// Puts the sound between the pictures, which have a new rate then, or times in samples of the sound.
     pub(crate) fn add_sound(&mut self, sound: BareSound, frame_time: TimeBase, times: Option<Vec<i64>>) {
         self.frame_time = if times.is_some() {
@@ -262,14 +281,15 @@ impl<'a> BareDemuxer<'a> {
             })
         };
         let (width, height) = (size(self.video.width)?, size(self.video.height)?);
+        let shape = self.video.pixel_aspect.unwrap_or(PixelAspect::SQUARE);
+        let on_screen = shape.on_screen((width.into(), height.into()));
         let mut out = Vec::new();
         write_box(&mut out, kind::TRAK, |out| {
             write_box(out, kind::TKHD, |out| {
                 // enabled and part of the presentation
                 put_all(out, &[3, 0, 0, TRACK, 0, 0, 0, 0, 0, 0]);
-                put_matrix(out);
-                put(out, u32::from(width) << 16);
-                put(out, u32::from(height) << 16);
+                put_all(out, &matrix(self.video.orientation));
+                put_all(out, &[on_screen.0 << 16, on_screen.1 << 16]);
             });
             write_box(out, kind::MDIA, |out| {
                 write_full_box(out, kind::MDHD, 0, |out| {
@@ -330,31 +350,26 @@ impl<'a> BareDemuxer<'a> {
             if let Some(scanning) = self.video.scanning {
                 write_box(out, FIELDS, |out| out.extend(fields_of(scanning)));
             }
+            if self.video.color != ColorInfo::default() {
+                write_color(out, self.video.color);
+            }
+            light::write(out, self.video.hdr, Some(&self.entry.name()));
+            write_shape(out, self.video.pixel_aspect.unwrap_or(PixelAspect::SQUARE));
         });
     }
 
     fn mvhd(&self) -> Vec<u8> {
         let mut out = Vec::new();
         write_full_box(&mut out, kind::MVHD, 0, |out| {
-            put_all(out, &[0, 0, self.frame_time.denominator, 0, FIXED_ONE]);
+            put_all(out, &[0, 0, self.frame_time.denominator, 0, ONE]);
             // full volume
             out.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-            put_matrix(out);
+            put_all(out, &matrix(Orientation::UPRIGHT));
             out.extend_from_slice(&[0; 24]);
             put(out, SOUND + 1);
         });
         out
     }
-}
-
-fn put_all(out: &mut Vec<u8>, values: &[u32]) {
-    for &value in values {
-        put(out, value);
-    }
-}
-
-fn put_matrix(out: &mut Vec<u8>) {
-    put_all(out, &[FIXED_ONE, 0, 0, 0, FIXED_ONE, 0, 0, 0, FIXED_ONE_OF_MATRIX]);
 }
 
 impl<'a> Demuxer<'a> for BareDemuxer<'a> {

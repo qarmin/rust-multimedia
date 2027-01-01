@@ -24,6 +24,19 @@ mod gaps;
 mod intra;
 mod judge;
 mod losses;
+#[cfg(all(
+    feature = "mp4",
+    any(
+        feature = "h264",
+        feature = "hevc",
+        feature = "dnxhd",
+        feature = "mjpeg",
+        feature = "prores",
+        feature = "h263",
+        feature = "av1"
+    )
+))]
+mod new_index;
 mod reference;
 mod salvage;
 #[cfg(all(
@@ -84,7 +97,8 @@ pub struct RepairOptions {
     /// Leave all times as they are. Otherwise a stretch in which damage left neither pictures nor sound shrinks to a second.
     pub keep_gaps: bool,
     /// An intact file from the same camera or program, for files that lost the description of their video.
-    pub reference: Option<Reference>,
+    /// With several the one with which most pictures decode is taken.
+    pub references: Vec<Reference>,
     /// Do not search for the settings of a video that neither the file nor a reference describes. The search takes seconds, on a
     /// single thread minutes.
     pub only_known_settings: bool,
@@ -165,9 +179,18 @@ pub struct Repaired<'a> {
     /// make no difference to the decoding are only the usual ones: the cropping, and rarely colours or the depth of samples,
     /// may differ from the original.
     pub has_guessed_settings: bool,
+    /// Place in [`RepairOptions::references`] of the one that told how the pictures of an MP4 file without its description are turned,
+    /// and the colours and shape of their samples. These are those of the reference: a phone that was held otherwise turns its
+    /// pictures otherwise.
+    pub reference: Option<usize>,
 }
 
 impl Repaired<'_> {
+    /// Nothing told how the pictures are turned. The shape of their samples and their colours are only known as far as the stream has them.
+    pub const fn has_lost_presentation(&self) -> bool {
+        matches!(self.method, Method::IndexRebuilt | Method::DescriptionRebuilt) && self.reference.is_none()
+    }
+
     /// Nobody can tell whether better settings or another way to read the file would have given whole ones.
     const fn is_all_flawed(&self) -> bool {
         self.frames_kept == 0 && self.frames_flawed > 0
@@ -310,7 +333,19 @@ fn repair_checked<'a>(data: &'a [u8], report: &Report, options: &RepairOptions) 
         options.control.finish();
         return Ok(Outcome::Repaired(Box::new(result)));
     }
-    if let Some(result) = with_new_index(data, options)? {
+    #[cfg(all(
+        feature = "mp4",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores",
+            feature = "h263",
+            feature = "av1"
+        )
+    ))]
+    if let Some(result) = new_index::repair(data, options)? {
         options.control.finish();
         return Ok(Outcome::Repaired(Box::new(result)));
     }
@@ -420,89 +455,6 @@ fn salvage_mended<'a: 'b, 'b>(
         method: result.method,
         ..result
     })))
-}
-
-/// Finds pictures that no index leads to.
-#[cfg_attr(
-    not(all(
-        feature = "mp4",
-        any(
-            feature = "h264",
-            feature = "hevc",
-            feature = "dnxhd",
-            feature = "mjpeg",
-            feature = "prores",
-            feature = "h263",
-            feature = "av1"
-        )
-    )),
-    expect(clippy::unnecessary_wraps, reason = "there is nothing to search for")
-)]
-fn with_new_index<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
-    #[cfg(all(
-        feature = "mp4",
-        any(
-            feature = "h264",
-            feature = "hevc",
-            feature = "dnxhd",
-            feature = "mjpeg",
-            feature = "prores",
-            feature = "h263",
-            feature = "av1"
-        )
-    ))]
-    #[cfg_attr(
-        not(feature = "sound"),
-        expect(unused_mut, unused_variables, reason = "no sound is searched for")
-    )]
-    let rebuilt = |mut demuxer: crate::containers::mp4::bare::BareDemuxer<'a>, is_rate_known: bool| {
-        let options = options.for_part(SEARCH_SHARE);
-        #[cfg(feature = "sound")]
-        sound::add(data, &mut demuxer, is_rate_known, &options)?;
-        salvage::salvage(Box::new(demuxer), data, Method::IndexRebuilt, None, &options)
-    };
-    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
-    let of_units = || {
-        let Some(found) = bare::open(data, &options.for_part(SEARCH_SHARE))? else {
-            return Ok(None);
-        };
-        let result = rebuilt(found.demuxer, found.is_rate_known)?;
-        Ok::<_, crate::error::Error>(result.map(|result| Repaired {
-            has_guessed_settings: found.has_guessed_settings,
-            ..result
-        }))
-    };
-    // the search for other codecs takes long in large pictures and may find some by chance
-    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
-    let is_of_units = bare::is_stream(data, options)?;
-    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
-    if is_of_units && let Some(result) = of_units()? {
-        return Ok(Some(result));
-    }
-    #[cfg(all(feature = "mp4", any(feature = "dnxhd", feature = "mjpeg", feature = "prores")))]
-    if let Some((demuxer, is_rate_known)) = intra::open(data, options)?
-        && let Some(result) = rebuilt(demuxer, is_rate_known)?
-    {
-        return Ok(Some(result));
-    }
-    #[cfg(all(feature = "mp4", feature = "h263"))]
-    if let Some((demuxer, is_rate_known)) = start_codes::open(data, options)?
-        && let Some(result) = rebuilt(demuxer, is_rate_known)?
-    {
-        return Ok(Some(result));
-    }
-    #[cfg(all(feature = "mp4", feature = "av1"))]
-    if let Some((demuxer, is_rate_known)) = temporal_units::open(data, options)?
-        && let Some(result) = rebuilt(demuxer, is_rate_known)?
-    {
-        return Ok(Some(result));
-    }
-    #[cfg(all(feature = "mp4", any(feature = "h264", feature = "hevc")))]
-    if !is_of_units && let Some(result) = of_units()? {
-        return Ok(Some(result));
-    }
-    let _ = (data, options);
-    Ok(None)
 }
 
 /// Whether it looks like a piece of an MP4 file, as many other files hold photographs.

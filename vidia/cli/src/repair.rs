@@ -51,9 +51,10 @@ pub(crate) struct Args {
     /// Leave all times as they are, instead of shortening stretches that lost pictures and sound to a second
     #[arg(long)]
     keep_gaps: bool,
-    /// Intact file from the same camera or program, for files that lost the description of their video
-    #[arg(long)]
-    reference: Option<PathBuf>,
+    /// Intact file from the same camera or program, for files that lost the description of their video; may be given several times, then
+    /// the one that fits best is taken
+    #[arg(long, value_name = "FILE")]
+    reference: Vec<PathBuf>,
     /// Do not search for the settings of a video that nothing describes, which can take minutes
     #[arg(long)]
     only_known_settings: bool,
@@ -74,9 +75,14 @@ struct Done {
     details: Value,
 }
 
-fn reference(path: Option<&Path>) -> Result<Option<Reference>, Box<dyn Error>> {
-    path.map(|path| Ok(Reference::new(&MappedFile::open(path)?, Limits::default())?))
-        .transpose()
+fn references(paths: &[PathBuf]) -> Result<Vec<Reference>, Box<dyn Error>> {
+    let read = |path: &PathBuf| -> Result<Reference, Box<dyn Error>> {
+        Ok(Reference::new(&MappedFile::open(path)?, Limits::default())?)
+    };
+    paths
+        .iter()
+        .map(|path| read(path).map_err(|error| format!("{}: {}", path.display(), with_causes(&*error)).into()))
+        .collect()
 }
 
 pub(crate) fn run(args: &Args) -> Result<ExitCode, Box<dyn Error>> {
@@ -85,7 +91,7 @@ pub(crate) fn run(args: &Args) -> Result<ExitCode, Box<dyn Error>> {
         threads: args.threads.get(),
         only_whole: args.only_whole,
         keep_gaps: args.keep_gaps,
-        reference: reference(args.reference.as_deref())?,
+        references: references(&args.reference)?,
         only_known_settings: args.only_known_settings,
         ..RepairOptions::default()
     };
@@ -152,7 +158,11 @@ fn repair_file(path: &Path, args: &Args, options: &RepairOptions) -> Result<Done
                 SOUND_LOST: repaired.sound_lost,
                 "decodes_cleanly": repaired.verified,
                 "settings_guessed": repaired.has_guessed_settings,
+                "presentation_lost": repaired.has_lost_presentation(),
             });
+            if let Some(reference) = repaired.reference.and_then(|place| args.reference.get(place)) {
+                details["reference"] = json!(reference);
+            }
             if args.verify {
                 let options = CheckOptions {
                     threads: options.threads.clone(),

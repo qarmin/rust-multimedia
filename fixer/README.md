@@ -9,6 +9,7 @@ mmfix all               # what `just verify` runs; --kinds, --samples, --only, -
 mmfix list              # the 36 kinds of damage and the samples of `all`
 mmfix make video.mp4    # one damaged copy for each of them in video_mmfix/damaged, next to video.mp4
 mmfix check video.mp4   # make + repair every copy + table of before and after
+mmfix check photo.jpg --reference-original   # the same with the healthy file as reference; --reference FILE names others
 mmfix check DIR         # the same for a directory of `make`
 mmfix repair a.flac b.png c.mkv   # repair single files and say what came back
 mmfix health a.flac     # how much can be read, and how many problems

@@ -4,8 +4,6 @@
 
 - Pictures that differ from the original only a little count as `wrong` like those that are destroyed; a third number (nearly right, by a small mean difference) would tell them apart.
 - `ms` of a row is wall time with `--jobs` copies running at once; the CPU time of the worker would not depend on the others.
-- `check` and `repair` always keep damaged pictures, as `repair_video` in `src/repair.rs` uses the default options of vidia; a switch for `RepairOptions::only_whole` and `keep_gaps` is missing.
-- `--reference FILE` for `check` and `repair`, and `--reference-original` for `check` (the healthy file as the reference of every copy): a repair of a file without its description (`CUTHEAD*`) is only complete with a reference (rotation, colour, times), and the table should say how much better it gets.
 - Ask ffmpeg as well, when it is installed (`ffmpeg -v error -i FILE -f null -`, number of complaints, and `ffprobe` for the duration of video and sound): `Q-SWAPBIG.repaired.mp4` has 662 complaints about AAC that vidia's `check` does not see. A column `ffmpeg` in `report.md`, no part of the verdict.
 - `check` of sound has only been tried on synthetic samples (`mmfix all`); run it on real files and read the rows with `NOT FIXED`: `ogg_vorbis` loses 15 of 36 copies. What pictures still lose is in `imagia/docs/TODO.md`.
 

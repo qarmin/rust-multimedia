@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{health::Health, kind::Kind, repair::CopyResult};
+use crate::{health::Health, how::How, kind::Kind, repair::CopyResult};
 
 const POLL: Duration = Duration::from_millis(50);
 
@@ -35,6 +35,7 @@ pub struct Job<'a> {
     pub log: &'a Path,
     /// Digests of the pictures of the original.
     pub pictures: Option<&'a Path>,
+    pub how: &'a How,
     pub timeout: Duration,
 }
 
@@ -64,6 +65,7 @@ fn spawn(job: &Job<'_>) -> Result<Ran, String> {
         .arg(job.kind.name())
         .arg("--output-dir")
         .arg(job.output_dir)
+        .args(job.how.arguments())
         .arg(job.file)
         .env("RUST_BACKTRACE", "full")
         .stdin(Stdio::null())

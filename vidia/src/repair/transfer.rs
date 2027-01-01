@@ -63,6 +63,7 @@ impl Original {
             sound_lost: Some(0),
             verified: true,
             has_guessed_settings: false,
+            reference: None,
         })
     }
 }

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use super::{Reference, RepairOptions, is_mp4};
+use super::{RepairOptions, is_mp4, new_index::Rebuilt, reference::with_codec};
 use crate::{
     containers::mp4::bare::{BareDemuxer, BareSample, SampleEntry},
     error::Result,
@@ -46,8 +46,8 @@ struct Picture {
     frame_time: Option<TimeBase>,
 }
 
-/// Finds the pictures when enough of the file consists of them, and whether their rate is known.
-pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<(BareDemuxer<'a>, bool)>> {
+/// Finds the pictures when enough of the file consists of them.
+pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Rebuilt<'a>>> {
     /// Of the file; the rest may be sound that is not coded.
     const LEAST_PART: usize = 4;
     const LEAST_PICTURES: usize = 2;
@@ -63,9 +63,7 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
         }
         let Some(first) = pictures.first() else { continue };
         let shape = first.shape;
-        let given = options.reference.as_ref().filter(|reference| reference.codec == codec);
-        let given = given.map(|Reference { frame_time, .. }| *frame_time);
-        let known = first.frame_time.or(given);
+        let known = first.frame_time;
         let frame_time = known.unwrap_or(DEFAULT_FRAME_TIME);
         let video = VideoTrack {
             codec,
@@ -83,7 +81,12 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
             rank: Some(rank),
         });
         let demuxer = BareDemuxer::new(data, video, shape.entry, Vec::new(), frame_time, samples.collect());
-        return Ok(Some((demuxer, known.is_some())));
+        return Ok(Some(Rebuilt {
+            demuxer,
+            is_rate_known: known.is_some(),
+            has_guessed_settings: false,
+            fitting: with_codec(&options.references, codec, (shape.width, shape.height)),
+        }));
     }
     Ok(None)
 }

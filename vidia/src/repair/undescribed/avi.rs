@@ -11,7 +11,9 @@ use crate::{
     error::Result,
     media::{Packet, TimeBase, TrackKind, VideoCodec},
     repair::{
-        Method, RepairOptions, Repaired, SEARCH_SHARE, salvage,
+        Method, RepairOptions, Repaired, SEARCH_SHARE,
+        reference::with_codec,
+        salvage,
         sound::{self, ChunkSound, Gap},
     },
 };
@@ -102,8 +104,8 @@ pub(super) fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Opti
 /// Seconds of a picture as the video or a reference tells it.
 fn known_rate(pictures: &Pictures, packets: &[&Packet<'_>], options: &RepairOptions) -> Option<TimeBase> {
     const LOOKED_AT: usize = 100;
-    let given = options.reference.as_ref();
-    let given = given.filter(|reference| reference.codec == pictures.codec);
+    let given = with_codec(&options.references, pictures.codec, pictures.size);
+    let given = given.first().and_then(|&place| options.references.get(place));
     let own = || match pictures.codec {
         VideoCodec::Mpeg4Part2 => {
             let mut stream = pictures.config.clone();

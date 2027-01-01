@@ -3,12 +3,14 @@
 //! The parameter sets come from what is left of a sample description, from the stream itself, from an intact file of
 //! the same source, or are guessed.
 
+mod look;
 mod recognizer;
 mod scan;
 mod sets;
 
 use std::{
     cmp::Reverse,
+    iter,
     ops::Range,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
@@ -20,13 +22,13 @@ use sets::ParameterSets;
 
 #[cfg(feature = "sound")]
 use super::sound;
-use super::{Reference, RepairOptions};
+use super::{RepairOptions, new_index::Rebuilt, reference::with_codec};
 use crate::{
     codecs,
     containers::mp4::bare::{BareDemuxer, BareSample, SampleEntry},
     decoders::common::guessing::Counted,
     error::{Error, Result},
-    media::{Orientation, Packet, TimeBase, Track, VideoCodec, VideoTrack},
+    media::{Frame, Orientation, Packet, TimeBase, Track, VideoCodec, VideoTrack},
 };
 
 /// Data in which candidates for the parameter sets are tried.
@@ -42,13 +44,8 @@ struct Source {
     frame_time: TimeBase,
     is_rate_known: bool,
     is_guessed: bool,
-}
-
-pub(super) struct Rebuilt<'a> {
-    pub(super) demuxer: BareDemuxer<'a>,
-    pub(super) has_guessed_settings: bool,
-    /// The stream or a reference tells the rate of the pictures.
-    pub(super) is_rate_known: bool,
+    /// Places of the references that describe the pictures as well.
+    fitting: Vec<usize>,
 }
 
 /// Finds the pictures of the video in a file without a usable index.
@@ -71,6 +68,7 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
         demuxer: demuxer.demuxer,
         has_guessed_settings: source.is_guessed,
         is_rate_known: source.is_rate_known,
+        fitting: source.fitting,
     }))
 }
 
@@ -142,7 +140,7 @@ fn find_source(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
     best_source(sets::in_boxes(data, options.control.flag()), data, options)
 }
 
-/// The candidate with which most pictures decode.
+/// The candidate with which most pictures decode, those of the file before those of references.
 fn best_source(
     described: impl Iterator<Item = ParameterSets>,
     data: &[u8],
@@ -155,27 +153,62 @@ fn best_source(
             known.push(sets);
         }
     }
-    let given = options.reference.as_ref().and_then(Reference::source);
-    let found = known.into_iter().map(|sets| {
-        let frame_time = sets.frame_time().filter(|&frame_time| is_plausible(frame_time));
-        Source {
-            sets,
-            frame_time: frame_time.unwrap_or(DEFAULT_FRAME_TIME),
-            is_rate_known: frame_time.is_some(),
-            is_guessed: false,
-        }
-    });
-    let mut best = None;
-    for source in found.chain(given) {
+    let mut own: Option<(usize, Source)> = None;
+    for sets in known {
+        let source = Source::new(sets, false);
         let score = decodable(trial, &source, options)?;
-        if score > best.as_ref().map_or(0, |(score, _)| *score) {
-            best = Some((score, source));
+        if score > own.as_ref().map_or(0, |(score, _)| *score) {
+            own = Some((score, source));
         }
     }
-    if best.is_none() && !options.only_known_settings {
-        best = guessed(data, options)?.map(|source| (0, source));
+    let mut given: Vec<(usize, Source)> = Vec::new();
+    for source in of_references(options) {
+        given.push((decodable(trial, &source, options)?, source));
     }
-    Ok(best.map(|(_, source)| source))
+    let most_given = given.iter().map(|(score, _)| *score).max().unwrap_or(0);
+    given.retain(|(score, _)| *score == most_given && *score > 0);
+    let given: Vec<Source> = given.into_iter().map(|(_, source)| source).collect();
+    if let Some((score, mut source)) = own
+        && score >= most_given
+    {
+        if score == most_given {
+            let is_same = |given: &&Source| given.sets == source.sets;
+            let places = |given: &Source| given.fitting.clone();
+            source.fitting = given
+                .iter()
+                .find(is_same)
+                .map_or_else(|| given.iter().flat_map(places).collect(), places);
+        }
+        return Ok(Some(source));
+    }
+    if let Some(source) = look::best(given, trial, options)? {
+        return Ok(Some(source));
+    }
+    if options.only_known_settings {
+        return Ok(None);
+    }
+    guessed(data, options)
+}
+
+/// One for all references with the same sets.
+fn of_references(options: &RepairOptions) -> Vec<Source> {
+    let mut sources: Vec<Source> = Vec::new();
+    for (place, reference) in options.references.iter().enumerate() {
+        let Some(sets) = ParameterSets::from_config(reference.video.codec, &reference.config) else {
+            continue;
+        };
+        if let Some(same) = sources.iter_mut().find(|source| source.sets == sets) {
+            same.fitting.push(place);
+            continue;
+        }
+        sources.push(Source {
+            fitting: vec![place],
+            // the reference tells it better
+            is_rate_known: false,
+            ..Source::new(sets, false)
+        });
+    }
+    sources
 }
 
 /// Parameter sets found by trying them out.
@@ -191,7 +224,13 @@ fn guessed(data: &[u8], options: &RepairOptions) -> Result<Option<Source>> {
             _ => None,
         };
         if let Some(units) = units {
-            return Ok(source_of(codec, units, options));
+            return Ok(ParameterSets::new(codec, units).map(|sets| {
+                let size = sets.picture_size();
+                Source {
+                    fitting: size.map_or_else(Vec::new, |size| with_codec(&options.references, codec, size)),
+                    ..Source::new(sets, true)
+                }
+            }));
         }
     }
     Ok(None)
@@ -227,14 +266,17 @@ fn likely_codecs(data: &[u8], options: &RepairOptions) -> Result<Vec<VideoCodec>
     Ok(counted.into_iter().map(|(codec, _)| codec).collect())
 }
 
-fn source_of(codec: VideoCodec, units: Vec<Vec<u8>>, options: &RepairOptions) -> Option<Source> {
-    let reference = options.reference.as_ref();
-    Some(Source {
-        sets: ParameterSets::new(codec, units)?,
-        frame_time: reference.map_or(DEFAULT_FRAME_TIME, |reference| reference.frame_time),
-        is_rate_known: reference.is_some(),
-        is_guessed: true,
-    })
+impl Source {
+    fn new(sets: ParameterSets, is_guessed: bool) -> Self {
+        let frame_time = sets.frame_time().filter(|&frame_time| is_plausible(frame_time));
+        Self {
+            sets,
+            frame_time: frame_time.unwrap_or(DEFAULT_FRAME_TIME),
+            is_rate_known: frame_time.is_some(),
+            is_guessed,
+            fitting: Vec::new(),
+        }
+    }
 }
 
 fn is_plausible(frame_time: TimeBase) -> bool {
@@ -244,20 +286,35 @@ fn is_plausible(frame_time: TimeBase) -> bool {
 
 /// Pictures at the start of the data that decode with these sets.
 fn decodable(trial: &[u8], source: &Source, options: &RepairOptions) -> Result<usize> {
+    decode_trial(trial, source, options, None)
+}
+
+/// The same, and hands out the pictures when somebody wants them.
+fn decode_trial(
+    trial: &[u8],
+    source: &Source,
+    options: &RepairOptions,
+    mut take: Option<&mut dyn FnMut(Frame)>,
+) -> Result<usize> {
     let Some(found) = demuxer(trial, trial, source, &[], options)? else {
         return Ok(0);
     };
     let Some(mut decoder) = found.decoder(options) else {
         return Ok(0);
     };
-    decoder.only_check();
+    if take.is_none() {
+        decoder.only_check();
+    }
     let first = found.pictures.iter().position(|picture| picture.is_key).unwrap_or(0);
     let mut count = 0;
     for index in first..found.pictures.len().min(first + TRIAL_PICTURES) {
         options.control.check()?;
         if let Some(packet) = found.demuxer.packet(index) {
             count += usize::from(decoder.send(&packet).is_ok());
-            while decoder.skip() {}
+            match &mut take {
+                Some(take) => iter::from_fn(|| decoder.receive()).for_each(take),
+                None => while decoder.skip() {},
+            }
         }
     }
     Ok(count)
@@ -380,25 +437,14 @@ fn order_of(found: &Found<'_>, part: Range<usize>, options: &RepairOptions) -> R
             pts: i64::try_from(index).ok(),
             ..packet
         });
-        order.extend(std::iter::from_fn(|| decoder.receive()).filter_map(|frame| frame.pts));
+        order.extend(iter::from_fn(|| decoder.receive()).filter_map(|frame| frame.pts));
     }
     let _damage_is_judged_later = decoder.flush();
-    order.extend(std::iter::from_fn(|| decoder.receive()).filter_map(|frame| frame.pts));
+    order.extend(iter::from_fn(|| decoder.receive()).filter_map(|frame| frame.pts));
     Ok(order
         .into_iter()
         .filter_map(|index| usize::try_from(index).ok())
         .collect())
-}
-
-impl Reference {
-    fn source(&self) -> Option<Source> {
-        Some(Source {
-            sets: ParameterSets::from_config(self.codec, &self.config)?,
-            frame_time: self.frame_time,
-            is_rate_known: true,
-            is_guessed: false,
-        })
-    }
 }
 
 #[cfg(all(test, feature = "h264", feature = "hevc"))]

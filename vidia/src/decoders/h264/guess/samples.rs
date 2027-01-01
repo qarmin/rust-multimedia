@@ -24,7 +24,7 @@ use crate::decoders::{
         guessing::kept,
         limits::Cancel,
         media::{Frame, Plane},
-        roughness::{Component, bends, best, expected, mean, roughness, significance},
+        roughness::{Component, bends, best, expected, mean, roughness, share_cut_off, significance},
     },
     h264::{decoder::Decoder, decoding::Rules, slice_header::SliceKind},
 };
@@ -85,22 +85,6 @@ pub(super) fn decode(settings: &Settings, pictures: &[&Picture<'_>], edges: Edge
     };
     // what was handed out before counts
     let _panicked = catch_unwind(AssertUnwindSafe(run));
-}
-
-/// Of the samples of luma, those that are black or white as far as is possible.
-fn share_cut_off(frame: &Frame) -> f64 {
-    fn share<S: Copy + Into<u32>>(samples: &[S], highest: u32) -> f64 {
-        let is_cut_off = |sample: &&S| {
-            let sample: u32 = (**sample).into();
-            sample == 0 || sample == highest
-        };
-        samples.iter().filter(is_cut_off).count() as f64 / samples.len().max(1) as f64
-    }
-    let highest = (1 << frame.bit_depth) - 1;
-    match &frame.planes[0] {
-        Plane::U8(samples) => share(samples, highest),
-        Plane::U16(samples) => share(samples, highest),
-    }
 }
 
 /// How rough each picture is at the edges of blocks when all are decoded one after the other.

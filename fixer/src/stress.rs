@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::{
     health::{Health, measure},
+    how::How,
     kind::Kind,
     manifest::{self, Entry, Manifest},
     pictures::Originals,
@@ -43,6 +44,7 @@ pub struct Summary {
 pub struct CheckOptions {
     pub jobs: usize,
     pub timeout: Duration,
+    pub how: How,
 }
 
 #[derive(Debug, Serialize)]
@@ -101,7 +103,7 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
                         break;
                     };
                     info!("{}: start ({})", entry.name, entry.damage);
-                    let result = one(manifest.kind, entry, directory, pictures.as_deref(), options.timeout);
+                    let result = one(manifest.kind, entry, directory, pictures.as_deref(), options);
                     let line = format!(
                         "{} -> {} in {} ms, log {}",
                         entry.name,
@@ -185,7 +187,7 @@ fn save_pictures(kind: Kind, original: &Path, directory: &Path) -> Option<PathBu
     }
 }
 
-fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, timeout: Duration) -> Finished {
+fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, options: &CheckOptions) -> Finished {
     let log = log_path(directory, &entry.name);
     let output_dir = directory.join(FIXED_DIR);
     let job = Job {
@@ -194,7 +196,8 @@ fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, tim
         output_dir: &output_dir,
         log: &log,
         pictures,
-        timeout,
+        how: &options.how,
+        timeout: options.timeout,
     };
     let (Ran { before, end }, elapsed) = run(&job);
     let milliseconds = elapsed.as_millis() as u64;
@@ -203,7 +206,7 @@ fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, tim
         End::TimedOut => (
             Verdict::Hangs,
             None,
-            Some(format!("no end after {} s", timeout.as_secs())),
+            Some(format!("no end after {} s", options.timeout.as_secs())),
         ),
         End::Died(how) => (Verdict::Crashed, None, Some(how)),
     };

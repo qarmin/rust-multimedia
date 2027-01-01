@@ -58,7 +58,7 @@ pub(super) struct Readable {
 }
 
 impl Readable {
-    pub(super) fn rates(&self) -> Vec<u32> {
+    fn rates(&self) -> Vec<u32> {
         self.formats.iter().flat_map(|(_, rates)| rates).copied().collect()
     }
 
@@ -67,6 +67,30 @@ impl Readable {
         of_rate
             .or(self.formats.first())
             .map_or(Format::Mpeg, |(format, _)| *format)
+    }
+}
+
+impl Readable {
+    /// The references that describe such sound.
+    pub(super) fn fitting<'r>(&self, given: &[&'r ReferenceSound]) -> Vec<&'r ReferenceSound> {
+        let fits = |given: &&ReferenceSound| {
+            given.channels == self.kind.channels()
+                && given
+                    .format()
+                    .is_some_and(|format| self.formats.iter().any(|(known, _)| *known == format))
+        };
+        given.iter().copied().filter(fits).collect()
+    }
+
+    /// Rates that the sound may have: its own, those of the references that describe it, or all that are possible.
+    pub(super) fn likely_rates(&self, fitting: &[&ReferenceSound]) -> Vec<u32> {
+        if let Some(own) = self.kind.rate() {
+            return vec![own];
+        }
+        if fitting.is_empty() {
+            return self.rates();
+        }
+        fitting.iter().map(|given| given.rate).collect()
     }
 }
 
@@ -142,13 +166,15 @@ impl Finder<'_> {
 
 impl<'s> Search<'s> {
     /// The format in which most of the first gaps can be read.
-    pub(super) fn find(&self, given: Option<&ReferenceSound>) -> Result<Option<Readable>> {
+    pub(super) fn find(&self, given: &[&ReferenceSound]) -> Result<Option<Readable>> {
         /// Of the bytes, in parts of all of them.
         const AS_GOOD: usize = 200;
-        let given = given.and_then(|given| Some((given.format()?, vec![given.rate])));
+        let given = given
+            .iter()
+            .filter_map(|given| Some((given.format()?, vec![given.rate])));
         let usual = FORMATS.map(|(format, rates)| (format, rates.to_vec()));
         let mut all = Vec::new();
-        for (format, rates) in given.into_iter().chain(usual) {
+        for (format, rates) in given.chain(usual) {
             self.options.control.check()?;
             let Some(kind) = self.kind(format)? else { continue };
             let read = self.readable(format, kind)?;

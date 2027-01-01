@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::{Reference, RepairOptions, is_mp4};
+use super::{Reference, RepairOptions, is_mp4, new_index::Rebuilt, reference::with_codec};
 use crate::{
     codecs::{parameters, rate::rate_of_times},
     containers::mp4::bare::{BareDemuxer, BareSample, SampleEntry},
@@ -31,10 +31,12 @@ enum Kind {
 struct Found {
     samples: Vec<BareSample>,
     size: (u32, u32),
+    /// Pictures that decode up to their end.
+    whole: usize,
 }
 
-/// Finds the pictures, and whether their rate is known.
-pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<(BareDemuxer<'a>, bool)>> {
+/// Finds the pictures.
+pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Rebuilt<'a>>> {
     if !is_mp4(data) {
         return Ok(None);
     }
@@ -44,16 +46,18 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
         if marks.len() < LEAST_PICTURES {
             continue;
         }
-        let given = options.reference.as_ref();
-        let given = given.filter(|reference| reference.codec == kind.codec());
-        let Some(config) = kind.config(data, given) else {
-            continue;
-        };
-        let Some(found) = pictures(kind, data, &marks, &config, options)? else {
+        let Some((config, found)) = best(kind, data, &marks, options)? else {
             continue;
         };
         let known = kind.frame_time(data, &config, &found.samples);
-        let known = known.or_else(|| given.map(|Reference { frame_time, .. }| *frame_time));
+        let mut fitting = with_codec(&options.references, kind.codec(), found.size);
+        let has_config = |place: &usize| {
+            let reference = options.references.get(*place);
+            reference.is_some_and(|reference| reference.config == config)
+        };
+        if fitting.iter().any(has_config) {
+            fitting.retain(has_config);
+        }
         let video = VideoTrack {
             codec: kind.codec(),
             width: found.size.0,
@@ -66,9 +70,35 @@ pub(super) fn open<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option
         };
         let frame_time = known.unwrap_or(DEFAULT_FRAME_TIME);
         let demuxer = BareDemuxer::new(data, video, kind.entry(), config, frame_time, found.samples);
-        return Ok(Some((demuxer, known.is_some())));
+        return Ok(Some(Rebuilt {
+            demuxer,
+            is_rate_known: known.is_some(),
+            has_guessed_settings: false,
+            fitting,
+        }));
     }
     Ok(None)
+}
+
+/// The headers of the stream, or of the reference with which most pictures are whole, and the pictures.
+fn best(kind: Kind, data: &[u8], marks: &[usize], options: &RepairOptions) -> Result<Option<(Vec<u8>, Found)>> {
+    if let Some(config) = kind.config(data) {
+        return Ok(pictures(kind, data, marks, &config, options)?.map(|found| (config, found)));
+    }
+    let mut tried: Vec<&[u8]> = Vec::new();
+    let mut best: Option<(Vec<u8>, Found)> = None;
+    for Reference { video, config, .. } in &options.references {
+        if video.codec != kind.codec() || tried.contains(&config.as_slice()) {
+            continue;
+        }
+        tried.push(config);
+        let found = pictures(kind, data, marks, config, options)?;
+        let most = best.as_ref().map_or(0, |(_, best)| best.whole);
+        if let Some(found) = found.filter(|found| found.whole > most) {
+            best = Some((config.clone(), found));
+        }
+    }
+    Ok(best)
 }
 
 impl Kind {
@@ -106,8 +136,8 @@ impl Kind {
         }
     }
 
-    /// The headers of the layer, from the stream or an intact file. H.263 has none.
-    fn config(self, data: &[u8], given: Option<&Reference>) -> Option<Vec<u8>> {
+    /// The headers of the layer in the stream. H.263 has none.
+    fn config(self, data: &[u8]) -> Option<Vec<u8>> {
         const SEQUENCE: &[u8] = &[0, 0, 1, 0xB0];
         const OBJECT: &[u8] = &[0, 0, 1, 0];
         /// Of the headers, with what programs write about themselves.
@@ -122,7 +152,6 @@ impl Kind {
             headers(rest.get(..LONGEST).unwrap_or(rest))
         });
         own.map(<[u8]>::to_vec)
-            .or_else(|| given.map(|given| given.config.clone()))
     }
 
     fn frame_time(self, data: &[u8], config: &[u8], samples: &[BareSample]) -> Option<TimeBase> {
@@ -234,7 +263,7 @@ fn pictures(kind: Kind, data: &[u8], marks: &[usize], config: &[u8], options: &R
         return Ok(None);
     };
     rank(&mut samples, data);
-    Ok(Some(Found { samples, size }))
+    Ok(Some(Found { samples, size, whole }))
 }
 
 /// The first header behind the last picture, as headers and pictures share a sample.

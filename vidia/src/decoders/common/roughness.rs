@@ -100,6 +100,22 @@ pub fn roughness(frame: &Frame, component: Component) -> Vec<f64> {
     parts.map(Differences::of_chroma).collect()
 }
 
+/// Of the samples of luma, those that are black or white as far as is possible.
+pub fn share_cut_off(frame: &Frame) -> f64 {
+    fn share<S: Copy + Into<u32>>(samples: &[S], highest: u32) -> f64 {
+        let is_cut_off = |sample: &&S| {
+            let sample: u32 = (**sample).into();
+            sample == 0 || sample == highest
+        };
+        samples.iter().filter(is_cut_off).count() as f64 / samples.len().max(1) as f64
+    }
+    let highest = (1 << frame.bit_depth) - 1;
+    match &frame.planes[0] {
+        Plane::U8(samples) => share(samples, highest),
+        Plane::U16(samples) => share(samples, highest),
+    }
+}
+
 pub fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len().max(1) as f64
 }

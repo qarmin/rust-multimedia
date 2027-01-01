@@ -21,6 +21,7 @@ mod mp4_of_gstreamer;
 mod mux_sound;
 mod ogg;
 mod pictures;
+mod references;
 mod remux;
 mod repair;
 mod shape;

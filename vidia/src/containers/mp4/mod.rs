@@ -30,6 +30,22 @@ mod keyed;
 #[cfg(feature = "repair")]
 mod lengths;
 mod light;
+#[cfg(any(
+    feature = "convert",
+    all(
+        feature = "repair",
+        any(
+            feature = "h264",
+            feature = "hevc",
+            feature = "dnxhd",
+            feature = "mjpeg",
+            feature = "prores",
+            feature = "h263",
+            feature = "av1"
+        )
+    )
+))]
+mod matrix;
 #[cfg(feature = "repair")]
 mod mend;
 mod movie;
