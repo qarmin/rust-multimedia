@@ -16,7 +16,7 @@ const ROUNDS: usize = 7;
 const DISTANCE: usize = 7;
 /// One of so many packets that have a fault after a single bit is wrong may stay without it being found.
 const FEWEST_FOR_ONE_LEFT: usize = 5;
-const FEWEST_STAND_INS: usize = 100;
+const FEWEST_STAND_INS: usize = 90;
 /// So many frames have another one for each that has none.
 const FEWEST_FOR_ONE_WITHOUT: usize = 20;
 

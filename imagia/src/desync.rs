@@ -150,3 +150,56 @@ pub fn erased_part(data: &[u8]) -> Option<usize> {
     })?;
     Some(last + 1 - ERASED_BYTES)
 }
+
+/// A pattern that is repeated for so many bytes was put in place of lost data.
+const FILLER_BYTES: usize = 256;
+/// Large pictures of one colour or with a pattern make runs of mostly other lengths.
+const PATTERN_BYTES: [usize; 5] = [1, 2, 4, 8, 16];
+
+/// Where a short pattern over and over begins that damaged data was overwritten with, also zeros up to the end. Its decisions repeat as
+/// well, which looks like a picture. Whole data of large drawings has such runs too, so they are no sign of damage.
+pub fn overwritten_part(data: &[u8]) -> Option<usize> {
+    PATTERN_BYTES
+        .into_iter()
+        .filter_map(|length| {
+            let mut run = 0;
+            let last = data.iter().zip(data.iter().skip(length)).position(|(before, byte)| {
+                run = if before == byte { run + 1 } else { 0 };
+                run >= FILLER_BYTES - length
+            })?;
+            Some(last + length + 1 - FILLER_BYTES)
+        })
+        .min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filler_is_found_where_it_begins() {
+        let mut state = 5_u32;
+        let noise: Vec<u8> = (0..2000)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (state >> 16) as u8
+            })
+            .collect();
+        assert_eq!(overwritten_part(&noise), None);
+        assert_eq!(overwritten_part(&[]), None);
+        assert_eq!(overwritten_part(&[&noise[..], &[0; 1000]].concat()), Some(noise.len()));
+        for pattern in [&[0x55][..], &[0xDE, 0xAD, 0xBE, 0xEF], &[0]] {
+            for length in [200, 256, 700] {
+                let mut data = noise.clone();
+                for (byte, filler) in data[1000..1000 + length].iter_mut().zip(pattern.iter().cycle()) {
+                    *byte = *filler;
+                }
+                assert_eq!(
+                    overwritten_part(&data),
+                    (length >= FILLER_BYTES).then_some(1000),
+                    "{pattern:?} {length}"
+                );
+            }
+        }
+    }
+}

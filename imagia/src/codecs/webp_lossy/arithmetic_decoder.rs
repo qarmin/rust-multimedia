@@ -3,7 +3,7 @@ use crate::prelude::*;
 use super::TreeNode;
 use super::common::{COEFF_BANDS, DCT_CAT_BASE, PROB_DCT_CAT, ZIGZAG};
 use super::support::DecodingError;
-use crate::desync::{Habits, erased_part};
+use crate::desync::{Habits, overwritten_part};
 
 #[must_use]
 #[repr(transparent)]
@@ -166,7 +166,7 @@ impl ArithmeticDecoder {
         self.trace = Some(Box::new(Trace {
             next_chunk: self.state.chunk_index,
             len,
-            end: erased_part(bytes).unwrap_or(len),
+            end: overwritten_part(bytes).unwrap_or(len),
             habits: Habits::new(strength),
             evidence: 0.0,
             silent_bytes: 0,
@@ -224,6 +224,11 @@ impl ArithmeticDecoder {
     /// The bytes that [`Self::trace`] found.
     pub(crate) fn len(&self) -> usize {
         self.trace.as_ref().map_or(0, |trace| trace.len)
+    }
+
+    /// Whether a part of the traced data was wiped out or overwritten with a pattern.
+    pub(crate) fn has_gap(&self) -> bool {
+        self.trace.as_ref().is_some_and(|trace| trace.end < trace.len)
     }
 
     /// How much speaks for a picture in what was read since the last call, against it below zero.

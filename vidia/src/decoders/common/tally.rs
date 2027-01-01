@@ -1,6 +1,6 @@
 //! A reader of arithmetic coded data that tells how much speaks for a picture in it, for the search in [`wrong_bit`](super::wrong_bit).
 
-use imagia::desync::{Habits, erased_part};
+use imagia::desync::{Habits, overwritten_part};
 
 use super::bool_decoder::{Decisions, EVEN};
 
@@ -14,23 +14,6 @@ const REJECTED_AGAIN: f32 = 20.0;
 const LOADED_BYTES: usize = 2;
 const LEAST_RANGE: u32 = 128;
 const BYTE_BITS: usize = 8;
-
-/// A pattern that is repeated for so many bytes was put in place of lost data.
-const FILLER_BYTES: usize = 256;
-const MAX_PATTERN_BYTES: usize = 16;
-
-/// Whether some of the data is a short pattern over and over. Its decisions repeat as well, which looks like a picture.
-fn has_filler(data: &[u8]) -> bool {
-    let end = data.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1);
-    let data = data.get(..end).unwrap_or_default();
-    (1..=MAX_PATTERN_BYTES).any(|length| {
-        let mut run = 0;
-        data.iter().zip(data.iter().skip(length)).any(|(before, byte)| {
-            run = if before == byte { run + 1 } else { 0 };
-            run >= FILLER_BYTES
-        })
-    })
-}
 
 /// The place of a [`Tally`] in its data.
 #[derive(Clone, Copy)]
@@ -96,7 +79,7 @@ impl Tally {
     /// See [`Habits::new`] for `strength`.
     pub fn new(data: &[u8], strength: f32) -> Self {
         Self {
-            end: erased_part(data).unwrap_or(data.len()),
+            end: overwritten_part(data).unwrap_or(data.len()),
             place: Place {
                 byte: LOADED_BYTES,
                 value: first_value(data),
@@ -127,9 +110,9 @@ impl Tally {
         self.load_first();
     }
 
-    /// Whether a part of the data was wiped out or overwritten with a pattern.
+    /// Whether a part of the data was wiped out or overwritten with a pattern. Zeros at the end can be padding.
     pub fn has_gap(&self) -> bool {
-        self.end < self.data.len() || has_filler(&self.data)
+        self.data.iter().skip(self.end).any(|&byte| byte != 0)
     }
 
     /// Whether everything that was read can be right.
@@ -165,6 +148,42 @@ impl Tally {
         }
     }
 
+    /// From now on evidence is counted that [`Self::add_evidence`] of `other` gets. Its trial also ends within that.
+    pub fn try_for(&mut self, other: &Self) {
+        let allowed = other.evidence.sum - other.least_sum();
+        self.evidence = Evidence {
+            trial: other
+                .evidence
+                .trial
+                .filter(|_| other.place.byte > other.evidence.from)
+                .map(|_| Limits {
+                    least: 0.0,
+                    rejected: allowed,
+                }),
+            ..Evidence::default()
+        };
+    }
+
+    /// Keeps no count of what is read up to the next [`Self::return_to`], for data that is only read on the way.
+    pub const fn silence(&mut self) {
+        self.evidence.from = usize::MAX;
+    }
+
+    /// With less evidence a trial ends.
+    fn least_sum(&self) -> f32 {
+        let evidence = &self.evidence;
+        let Some(Limits { least, rejected }) = evidence.trial else {
+            return f32::NEG_INFINITY;
+        };
+        let expected = least * self.place.byte.saturating_sub(evidence.from) as f32;
+        let rejected = if evidence.best < ACCEPTED {
+            rejected
+        } else {
+            REJECTED_AGAIN
+        };
+        evidence.best.max(expected) - rejected
+    }
+
     fn count_advantage(&mut self) {
         self.evidence.sum += std::mem::replace(&mut self.advantage, 1.0).ln();
     }
@@ -179,17 +198,8 @@ impl Tally {
         if let Some(sums) = &mut self.sums {
             sums.resize(self.place.byte, evidence.sum);
         }
-        let Some(Limits { least, rejected }) = evidence.trial else {
-            return;
-        };
-        let expected = least * self.place.byte.saturating_sub(evidence.from) as f32;
         evidence.best = evidence.best.max(evidence.sum);
-        let rejected = if evidence.best < ACCEPTED {
-            rejected
-        } else {
-            REJECTED_AGAIN
-        };
-        evidence.is_against = evidence.sum < evidence.best.max(expected) - rejected;
+        self.evidence.is_against = self.evidence.sum < self.least_sum();
     }
 
     /// Not so when the marker was changed.
@@ -233,7 +243,7 @@ impl Decisions for Tally {
         let threshold = split << u8::BITS;
         let bit = place.value >= threshold;
         // even chances tell nothing about a picture
-        if probability != EVEN {
+        if probability != EVEN && self.evidence.from != usize::MAX {
             if place.byte > self.evidence.from {
                 self.advantage *= self.habits.advantage(bit, probability, split, place.range);
             } else {

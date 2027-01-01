@@ -6,7 +6,7 @@
 use super::{
     ArithmeticDecoder, PreviousMacroBlock, Vp8Decoder,
     arithmetic_decoder::Mark,
-    faults::{Loss, MAX_PARTITIONS, Step},
+    faults::{LEAST_DOUBT_AT_GAP, Loss, MAX_PARTITIONS, Step},
 };
 use crate::prelude::*;
 
@@ -151,6 +151,8 @@ struct Places {
     last: usize,
     /// The evidence of a macroblock in front of them.
     rate: f32,
+    /// What speaks against the data behind the most likely one.
+    doubt: f32,
 }
 
 impl Places {
@@ -166,6 +168,7 @@ impl Places {
         let rate = sums[best] / best.max(1) as f32;
         Some(Self {
             rate,
+            doubt: sums[best] - sums[sums.len() - 1],
             first: (0..=best).find(is_likely)?.max(best.saturating_sub(MAX_WINDOW_BLOCKS)),
             best,
             last: (best..sums.len()).rev().find(is_likely)?.min(best + MAX_WINDOW_BLOCKS),
@@ -179,6 +182,7 @@ impl Places {
             best: index(self.best),
             last: index(self.last),
             rate: self.rate,
+            doubt: self.doubt,
         }
     }
 }
@@ -305,6 +309,9 @@ pub(crate) fn corrected(data: &[u8], flush_bytes: usize) -> Option<Corrected> {
                 Part::Tokens(p) => Places::new(evidence.tokens[p].iter().copied())?
                     .map(|place| (p + place / columns * partitions) * columns + place % columns),
             };
+            if decoder.part(part).has_gap() && places.doubt < LEAST_DOUBT_AT_GAP {
+                return None;
+            }
             // otherwise the last change was none for the better
             if last_place.is_some_and(|last| places.best <= last) {
                 return None;

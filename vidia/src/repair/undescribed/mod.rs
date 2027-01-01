@@ -38,7 +38,7 @@ struct Described {
 /// `None` when nothing tells what the pictures are.
 pub(super) fn repair<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
     #[cfg(feature = "mkv")]
-    if let Some(result) = matroska(data, options)? {
+    if let Some(result) = matroska(data, |_| true, options)? {
         return Ok(Some(result));
     }
     #[cfg(all(feature = "avi", feature = "mpeg4"))]
@@ -69,7 +69,14 @@ pub(super) fn with_new_settings<'a>(
         #[cfg(feature = "flv")]
         Some(ContainerFormat::Flv) => flash(data, Wanted::AllPictures, options)?,
         #[cfg(feature = "mkv")]
-        Some(ContainerFormat::Matroska) => matroska(data, options)?,
+        Some(ContainerFormat::Matroska) => {
+            // the others have no settings that could be wrong when some of their pictures decode
+            let has_settings = |track: &Description| {
+                use crate::media::VideoCodec::{H264, Hevc};
+                matches!(&track.kind, TrackKind::Video(video) if matches!(video.codec, H264 | Hevc))
+            };
+            matroska(data, |tracks| tracks.iter().any(has_settings), options)?
+        }
         _ => None,
     };
     let is_better =
@@ -78,7 +85,11 @@ pub(super) fn with_new_settings<'a>(
 }
 
 #[cfg(feature = "mkv")]
-fn matroska<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repaired<'a>>> {
+fn matroska<'a>(
+    data: &'a [u8],
+    is_wanted: impl Fn(&[Description]) -> bool,
+    options: &RepairOptions,
+) -> Result<Option<Repaired<'a>>> {
     let cancel = options.control.flag();
     let Some(found) = MkvDemuxer::undescribed(data, options.limits, cancel) else {
         return Ok(None);
@@ -86,6 +97,9 @@ fn matroska<'a>(data: &'a [u8], options: &RepairOptions) -> Result<Option<Repair
     let Some(described) = describe(data, &found.remains, options)? else {
         return Ok(None);
     };
+    if !is_wanted(&described.tracks) {
+        return Ok(None);
+    }
     let Some(head) = found.describe(&described.tracks) else {
         return Ok(None);
     };

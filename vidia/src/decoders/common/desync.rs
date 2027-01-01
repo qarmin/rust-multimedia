@@ -1,6 +1,6 @@
 //! Copies arithmetic coded data and tells how far it is read rightly, see [`imagia::desync`].
 
-use imagia::desync::{Habits, erased_part};
+use imagia::desync::{Habits, overwritten_part};
 
 use super::{
     bool_decoder::{BoolDecoder, Decisions, EVEN},
@@ -25,7 +25,7 @@ impl<'a> Copier<'a> {
     pub fn new(data: &'a [u8], tolerated: usize, strength: f32) -> Self {
         Self {
             bits: BoolDecoder::new(data),
-            end: erased_part(data).unwrap_or(data.len() + tolerated),
+            end: overwritten_part(data).unwrap_or(data.len() + tolerated),
             written: BoolEncoder::new(),
             habits: Box::new(Habits::new(strength)),
             evidence: 0.0,

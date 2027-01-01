@@ -10,6 +10,8 @@ use crate::{desync::intact_parts, prelude::*};
 const HABIT_STRENGTH: f32 = 1.0;
 /// Evidence with which a partition that has all of its macroblocks counts as damaged, as other data may only follow it.
 const LEAST_DOUBT: f32 = 8.0;
+/// The same for what was read in front of data that is known to be overwritten, as a second fault is unlikely.
+pub(super) const LEAST_DOUBT_AT_GAP: f32 = 20.0;
 pub(super) const MAX_PARTITIONS: usize = 8;
 
 /// The first macroblocks whose data is lost. Modes and coefficients lie apart, and the coefficients in up to eight partitions.
@@ -110,7 +112,9 @@ impl<R: Read> Vp8Decoder<R> {
         let modes = if evidence.modes.len() == count && fits(&self.b) {
             count
         } else {
-            intact_parts(evidence.with_coefficients()).0
+            let (read, doubt) = intact_parts(evidence.with_coefficients());
+            let ends_at_gap = self.b.has_gap() && doubt < LEAST_DOUBT_AT_GAP;
+            if ends_at_gap { evidence.modes.len() } else { read }
         };
         let mut tokens = [count; MAX_PARTITIONS];
         for (p, (lost, evidence)) in tokens.iter_mut().zip(&evidence.tokens).enumerate() {
@@ -122,8 +126,9 @@ impl<R: Read> Vp8Decoder<R> {
             }
             // the end of data that is read wrongly is hit by chance, and much more data may follow when something was added
             let may_be_whole = evidence.len() == total && (fits(bits) || bits.unused_bytes() > bits.len() / 2);
-            if !may_be_whole || doubt >= LEAST_DOUBT {
-                let read = if evidence.len() < total && doubt < LEAST_DOUBT {
+            let least_doubt = if bits.has_gap() { LEAST_DOUBT_AT_GAP } else { LEAST_DOUBT };
+            if !may_be_whole || doubt >= least_doubt {
+                let read = if evidence.len() < total && doubt < least_doubt {
                     // a cut or erased end tells the place by itself
                     evidence.len()
                 } else {

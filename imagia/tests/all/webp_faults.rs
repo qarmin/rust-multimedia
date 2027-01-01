@@ -57,6 +57,28 @@ fn rows_of_noise_are_not_counted_as_read() {
 }
 
 #[test]
+fn filler_is_no_picture() {
+    let file = file();
+    let whole = Decode::new(&file).run().unwrap();
+    for (from, to, pattern) in [
+        (file.len() / 2, file.len() / 2 + 2000, &[0x55][..]),
+        (file.len() / 3, file.len() / 2, &[0xDE, 0xAD, 0xBE, 0xEF]),
+        (file.len() * 3 / 4, file.len(), &[0]),
+    ] {
+        let mut damaged = file.clone();
+        for (byte, filler) in damaged[from..to].iter_mut().zip(pattern.iter().cycle()) {
+            *byte = *filler;
+        }
+        let repaired = repaired(&damaged);
+        assert_eq!(repaired.verdict, Verdict::Partial, "{pattern:?}");
+        let rows = repaired.extent.unwrap().valid_rows;
+        let right = equal_rows(&whole, &Decode::new(&repaired.bytes).run().unwrap());
+        assert!(rows <= right, "{pattern:?}: {rows} rows, {right} are right");
+        assert!(right + 48 > SIDE * from / file.len(), "{pattern:?}: {right} rows");
+    }
+}
+
+#[test]
 fn wrong_bits_are_put_right() {
     let file = file();
     let whole = Decode::new(&file).run().unwrap();

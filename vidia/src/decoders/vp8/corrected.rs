@@ -107,6 +107,9 @@ impl<'a> Macroblocks<'a> {
     fn read_macroblock(&mut self, beginning: &Beginning) -> bool {
         let Beginning { context, header } = beginning;
         let around = &mut self.around;
+        if self.part != Part::Modes {
+            self.modes.silence();
+        }
         let (row, column) = (around.index / self.place.columns, around.index % self.place.columns);
         if column == 0 {
             around.left = Macroblock::default();
@@ -139,6 +142,14 @@ impl<'a> Macroblocks<'a> {
                 ..self.place
             },
         );
+        if self.part == Part::Modes {
+            if self.modes.evidence.is_against {
+                return false;
+            }
+            tokens.try_for(&self.modes);
+        } else if self.part != Part::Tokens(row % header.partitions) {
+            tokens.silence();
+        }
         let has_second_luma = block.has_second_luma_transform();
         if block.skip {
             around.above_contexts[column].clear(has_second_luma);
