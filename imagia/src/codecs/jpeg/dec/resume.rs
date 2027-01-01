@@ -3,6 +3,7 @@
 pub(in crate::codecs::jpeg) mod borrowed;
 mod edges;
 mod place;
+mod progressive;
 mod seams;
 
 use super::{Coefficients, FAST_BITS, Huffman, MAX_COMPS_IN_SCAN, NATURAL_ORDER, Process, extend, read_header};
@@ -108,7 +109,10 @@ fn end_of_scan(data: &[u8], start: usize) -> Option<usize> {
 }
 
 fn unstuffed(data: &[u8], start: usize) -> Scan {
-    let end = end_of_scan(data, start);
+    unstuffed_until(data, start, end_of_scan(data, start))
+}
+
+fn unstuffed_until(data: &[u8], start: usize, end: Option<usize>) -> Scan {
     let coded = &data[start..end.unwrap_or(data.len())];
     let mut bytes = Vec::with_capacity(coded.len());
     let mut unreadable = Vec::new();
@@ -419,8 +423,12 @@ fn scan_of(data: &[u8], start: usize, layout: &Layout) -> (Scan, Vec<(usize, usi
     (scan, flat)
 }
 
-/// The coefficients of a damaged sequential file with what follows the damage in its place; `None` when nothing follows it or the file is of another kind.
+/// The coefficients of a damaged file with what follows the damage in its place; `None` when nothing follows it or the file is of another kind.
 pub(in crate::codecs::jpeg) fn resumed(data: &[u8], limits: &Limits) -> Option<Coefficients> {
+    progressive::resumed(data, limits).or_else(|| resumed_sequential(data, limits))
+}
+
+fn resumed_sequential(data: &[u8], limits: &Limits) -> Option<Coefficients> {
     let Opened {
         mut coefficients,
         layout,

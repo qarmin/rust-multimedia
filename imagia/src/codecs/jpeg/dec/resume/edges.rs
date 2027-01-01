@@ -67,6 +67,39 @@ fn column_mean(block: &[i16; 64], quant: &[u16; 64], x: usize) -> i32 {
     ((sum >> SCALE_BITS) * BASIS[0][0]) >> SCALE_BITS
 }
 
+/// What the AC values add to the mean of the samples along every side of a block, in parts of a sample: [`SIDE_SCALE`] of them are one.
+pub(super) struct Sides {
+    pub left: i32,
+    pub right: i32,
+    pub top: i32,
+    pub bottom: i32,
+}
+
+pub(super) const SIDE_SCALE: i32 = 16;
+
+impl Sides {
+    pub(super) fn of(block: &[i16; 64], quant: &[u16; 64]) -> Self {
+        /// More than any picture of 8 bits gives.
+        const MOST_VALUE: i32 = 1 << 12;
+        // the waves along a side cancel out
+        let mean = |step: usize, x: usize| {
+            let sum: i32 = (1..SIDE)
+                .map(|u| {
+                    let value = i32::from(block[u * step]) * i32::from(quant[u * step]);
+                    value.clamp(-MOST_VALUE, MOST_VALUE) * BASIS[x][u]
+                })
+                .sum();
+            ((sum >> SCALE_BITS) * BASIS[0][0] * SIDE_SCALE) >> SCALE_BITS
+        };
+        Self {
+            left: mean(1, 0),
+            right: mean(1, SIDE - 1),
+            top: mean(SIDE, 0),
+            bottom: mean(SIDE, SIDE - 1),
+        }
+    }
+}
+
 /// The top and bottom rows of samples of every MCU, one component after the other.
 pub(super) struct Edges {
     top: Vec<i16>,

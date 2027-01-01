@@ -125,6 +125,7 @@ mod jpeg_lossless_partial;
 mod jpeg_reference;
 mod jpeg_restart;
 mod jpeg_resume;
+mod jpeg_resume_progressive;
 #[cfg(feature = "jpeg")]
 mod jpeg_resync;
 mod jpeg_scale_eighths;

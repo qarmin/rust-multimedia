@@ -979,6 +979,20 @@ struct Geometry {
 }
 
 impl Geometry {
+    fn of(frame: &Frame) -> Self {
+        let gray = frame.comps.len() == 1;
+        let max_h = frame.comps.iter().map(|c| c.h).max().unwrap_or(1);
+        let max_v = frame.comps.iter().map(|c| c.v).max().unwrap_or(1);
+        let (mcu_w, mcu_h) = if gray { (8, 8) } else { (8 * max_h, 8 * max_v) };
+        Self {
+            gray,
+            max_h,
+            max_v,
+            mcus_x: frame.width.div_ceil(mcu_w),
+            mcus_y: frame.height.div_ceil(mcu_h),
+        }
+    }
+
     /// Blocks per MCU of component `c` (gray images have 1x1 MCUs whatever the SOF says).
     fn mcu_blocks(&self, c: &Component) -> (usize, usize) {
         if self.gray { (1, 1) } else { (c.h, c.v) }
@@ -1207,33 +1221,29 @@ pub(super) fn read_coefficients(data: &[u8], limits: &Limits) -> Result<Coeffici
 pub(super) fn read_coefficients_with(data: &[u8], limits: &Limits, damage: Damage) -> Result<Coefficients> {
     let (frame, mut parser, first) = read_header(data, damage.keeps(), None)?;
     limits.check(frame.width as u32, frame.height as u32, frame.comps.len(), 2)?;
-    let gray = frame.comps.len() == 1;
-    let max_h = frame.comps.iter().map(|c| c.h).max().unwrap_or(1);
-    let max_v = frame.comps.iter().map(|c| c.v).max().unwrap_or(1);
-    let (mcus_x, mcus_y) = if gray {
-        (frame.width.div_ceil(8), frame.height.div_ceil(8))
-    } else {
-        (frame.width.div_ceil(8 * max_h), frame.height.div_ceil(8 * max_v))
-    };
-    let geo = Geometry {
-        gray,
-        max_h,
-        max_v,
-        mcus_x,
-        mcus_y,
-    };
-    let zigzag = frame.process == Process::Progressive;
+    let geo = Geometry::of(&frame);
     let Collected {
         planes,
         quant: latched,
         widths,
         ..
     } = collect_coefficients(&frame, &geo, &mut parser, first, limits, damage)?;
+    Ok(coefficients_of(&frame, &geo, planes, &latched, &widths))
+}
+
+fn coefficients_of(
+    frame: &Frame,
+    geo: &Geometry,
+    planes: Vec<Plane>,
+    latched: &[Option<[u16; 64]>],
+    widths: &[usize],
+) -> Coefficients {
+    let zigzag = frame.process == Process::Progressive;
     let comps = frame
         .comps
         .iter()
         .zip(planes)
-        .zip(latched.iter().zip(&widths))
+        .zip(latched.iter().zip(widths))
         .map(|((c, plane), (quant, &blocks_w))| {
             let (h, v) = geo.mcu_blocks(c);
             let blocks = plane
@@ -1260,18 +1270,18 @@ pub(super) fn read_coefficients_with(data: &[u8], limits: &Limits, damage: Damag
                 h,
                 v,
                 blocks_w,
-                blocks_h: mcus_y * v,
+                blocks_h: geo.mcus_y * v,
                 quant: quant.unwrap_or([0; 64]),
                 blocks,
             }
         })
         .collect();
-    Ok(Coefficients {
+    Coefficients {
         precision: 8,
         width: frame.width,
         height: frame.height,
         comps,
-    })
+    }
 }
 
 /// Pixels of coefficients entropy-decoded elsewhere (arithmetic streams): the same IDCT, upsampling and colour
@@ -1629,15 +1639,8 @@ struct Collected {
     valid_mcu_rows: usize,
 }
 
-fn collect_coefficients(
-    frame: &Frame,
-    geo: &Geometry,
-    parser: &mut Parser<'_>,
-    first: Scan,
-    limits: &Limits,
-    damage: Damage,
-) -> Result<Collected> {
-    let partial = damage.keeps();
+/// Coefficients that are all zero, and the blocks of a row, for every component.
+fn empty_planes(frame: &Frame, geo: &Geometry, limits: &Limits) -> Result<(Vec<Plane>, Vec<usize>)> {
     let widths: Vec<usize> = frame.comps.iter().map(|c| geo.mcus_x * geo.mcu_blocks(c).0).collect();
     let blocks: u64 = frame
         .comps
@@ -1653,7 +1656,7 @@ fn collect_coefficients(
             limit: limits.max_bytes,
         });
     }
-    let mut coefs: Vec<Plane> = frame
+    let planes = frame
         .comps
         .iter()
         .zip(&widths)
@@ -1665,6 +1668,19 @@ fn collect_coefficients(
             }
         })
         .collect();
+    Ok((planes, widths))
+}
+
+fn collect_coefficients(
+    frame: &Frame,
+    geo: &Geometry,
+    parser: &mut Parser<'_>,
+    first: Scan,
+    limits: &Limits,
+    damage: Damage,
+) -> Result<Collected> {
+    let partial = damage.keeps();
+    let (mut coefs, widths) = empty_planes(frame, geo, limits)?;
     let mut latched: Vec<Option<[u16; 64]>> = vec![None; frame.comps.len()];
     let mut scan = Some(first);
     let mut scans = 0;
@@ -1863,6 +1879,7 @@ fn zz(k: usize) -> usize {
 }
 
 /// One component's blocks; progressive scans also track which AC positions (zigzag bits) are non-zero.
+#[derive(Clone)]
 struct Plane {
     blocks: Vec<[i16; 64]>,
     ac_nonzero: Vec<u64>,
@@ -1992,6 +2009,9 @@ impl ScanBlocks for AcFirst {
                 break;
             }
         }
+        if bits.strict && k > self.se + 1 {
+            return Err(corrupt("coefficient outside of its scan"));
+        }
         Ok(())
     }
 
@@ -2048,6 +2068,9 @@ impl ScanBlocks for AcRefine {
                 let mut zeros = !nonzero & band_mask(k, se);
                 for _ in 0..r {
                     zeros &= zeros.wrapping_sub(1);
+                }
+                if bits.strict && (zeros == 0 || s > 1) {
+                    return Err(corrupt("coefficient outside of its scan"));
                 }
                 let target = if zeros == 0 {
                     se + 1
@@ -2130,30 +2153,38 @@ fn decode_scan(
             bits,
         ),
         (true, _) => walk.run(&mut DcRefine { p1: 1 << al }, coefs, bits),
-        (false, 0) => walk.run(
-            &mut AcFirst {
+        (false, 0) => {
+            let mut d = AcFirst {
                 ac: table(1, 0)?,
                 ss,
                 se,
                 al,
                 eobrun: 0,
-            },
-            coefs,
-            bits,
-        ),
-        (false, _) => walk.run(
-            &mut AcRefine {
+            };
+            walk.run(&mut d, coefs, bits)?;
+            check_blocks_end(bits, d.eobrun)
+        }
+        (false, _) => {
+            let mut d = AcRefine {
                 ac: table(1, 0)?,
                 ss,
                 se,
                 p1: 1 << al,
                 m1: -1 << al,
                 eobrun: 0,
-            },
-            coefs,
-            bits,
-        ),
+            };
+            walk.run(&mut d, coefs, bits)?;
+            check_blocks_end(bits, d.eobrun)
+        }
     }
+}
+
+/// With `Damage::Reject`: no encoder counts more empty blocks than the picture has.
+fn check_blocks_end(bits: &Bits<'_>, empty: u32) -> Result<()> {
+    if bits.strict && empty > 0 {
+        return Err(corrupt("more blocks than the picture has"));
+    }
+    Ok(())
 }
 
 /// The block order of a scan: MCU by MCU when interleaved, the component's own block grid when not.
