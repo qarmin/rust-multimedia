@@ -154,14 +154,32 @@ fn repaired_jpeg_coefficients(_: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// A PNG file with the wrong bits put right that its checksums tell.
+#[cfg(feature = "png")]
+fn corrected_png(decode: &Decode<'_>) -> Option<Vec<u8>> {
+    let (bytes, forced) = decode.input();
+    let format = forced.or_else(|| Format::detect(bytes))?;
+    (format == Format::Png)
+        .then(|| crate::codecs::png::raw::corrected::corrected(bytes, &decode.current_limits()))
+        .flatten()
+}
+
+#[cfg(not(feature = "png"))]
+fn corrected_png(_: &Decode<'_>) -> Option<Vec<u8>> {
+    None
+}
+
 /// The damaged PNG with the palette, the depth and the chunks that it had, when that gives a file that decodes strictly.
 #[cfg(feature = "png")]
-fn repaired_png_rows(bytes: &[u8], fill: FillMode) -> Option<(Vec<u8>, Extent)> {
-    use crate::codecs::png::raw::{RawOptions, decode_rows};
+fn repaired_png_rows(bytes: &[u8], fill: FillMode, limits: &crate::Limits) -> Option<(Vec<u8>, Extent)> {
+    use crate::codecs::png::raw::{RawOptions, corrected::is_within, decode_rows, resume::resumed};
 
+    if !is_within(bytes, limits) {
+        return None;
+    }
     let options = RawOptions {
         ignore_checksums: true,
-        ..RawOptions::default()
+        max_bytes: limits.max_bytes,
     };
     let raw = decode_rows(bytes, &options).ok()?;
     let extent = Extent {
@@ -172,13 +190,17 @@ fn repaired_png_rows(bytes: &[u8], fill: FillMode) -> Option<(Vec<u8>, Extent)> 
     if extent.valid_rows == 0 {
         return None;
     }
-    let fixed = raw.completed(fill).encode(raw.height).ok()?;
+    let completed = match resumed(bytes, &raw) {
+        Some(behind) => behind.picture.completed_where(fill, |row| behind.is_there[row]),
+        None => raw.completed(fill),
+    };
+    let fixed = completed.encode(raw.height).ok()?;
     Decode::new(&fixed).strict(true).run().ok()?;
     Some((fixed, extent))
 }
 
 #[cfg(not(feature = "png"))]
-fn repaired_png_rows(_: &[u8], _: FillMode) -> Option<(Vec<u8>, Extent)> {
+fn repaired_png_rows(_: &[u8], _: FillMode, _: &crate::Limits) -> Option<(Vec<u8>, Extent)> {
     None
 }
 
@@ -253,8 +275,20 @@ impl Decode<'_> {
         }
     }
 
-    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. Bytes without any header are taken for the rows of an uncompressed bitmap only when [`Decode::format`] says [`Format::Bmp`], see [`Repaired::description`]. A file with no recoverable picture gives the error of the partial decode.
+    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks, after wrong bits that its checksums tell were put right, and with the rows behind damage, whose brightness can be a guess; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. Bytes without any header are taken for the rows of an uncompressed bitmap only when [`Decode::format`] says [`Format::Bmp`], see [`Repaired::description`]. A file with no recoverable picture gives the error of the partial decode.
     pub fn repair(self, fill: FillMode) -> Result<Repaired> {
+        if let Some(file) = corrected_png(&self)
+            && let Ok(mut repaired) = self.with_input(&file).repair_as_it_is(fill)
+        {
+            if repaired.verdict == Verdict::Intact {
+                repaired.verdict = Verdict::Tolerated;
+            }
+            return Ok(repaired);
+        }
+        self.repair_as_it_is(fill)
+    }
+
+    fn repair_as_it_is(self, fill: FillMode) -> Result<Repaired> {
         let (bytes, forced) = self.input();
         let Some(format) = forced.or_else(|| Format::detect(bytes)) else {
             let file = crate::decode::from_picture(&self, bytes).ok_or(Error::UnknownFormat)?;
@@ -322,7 +356,7 @@ impl Decode<'_> {
             });
         }
         if format == Format::Png
-            && let Some((bytes, own_extent)) = repaired_png_rows(bytes, fill)
+            && let Some((bytes, own_extent)) = repaired_png_rows(bytes, fill, &limits)
         {
             // the rows as they are stored end later than the picture of the decoder
             let is_lost = report.image.is_none();

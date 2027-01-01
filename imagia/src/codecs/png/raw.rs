@@ -2,8 +2,11 @@
 //! chunks before `IDAT`, for tools that repair or rewrite a PNG and must not change its colour model.
 //! Decoding stops at the first damaged row and keeps what came before; encoding writes the rows back with the same chunks.
 
+mod blocks;
 mod chunks;
 mod complete;
+pub(crate) mod corrected;
+pub(crate) mod resume;
 
 use super::{
     CODEC, Chunks, SIGNATURE, adam7::passes, compress_rows, corrupt, crc32, filter, parse_header, write_chunk,

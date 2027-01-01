@@ -13,6 +13,17 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+/// What filter `kind` expects of a sample, from those to the left, above and above to the left.
+pub(super) fn predicted(kind: u8, left: u8, up: u8, corner: u8) -> u8 {
+    match kind {
+        1 => left,
+        2 => up,
+        3 => left.midpoint(up),
+        4 => paeth(left, up, corner),
+        _ => 0,
+    }
+}
+
 /// Reverses filter `kind` in place; `prev` is the previous unfiltered row (zeros for the first). False for an unknown filter.
 pub(super) fn unfilter(kind: u8, bpp: usize, cur: &mut [u8], prev: &[u8]) -> bool {
     #[cfg(target_arch = "x86_64")]

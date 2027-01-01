@@ -5,7 +5,7 @@
 use std::{fs, path::Path};
 
 use imagia::{
-    Decode, FillMode, Format, Verdict,
+    ColorType, Decode, Encode, FillMode, Format, Image, PngFilter, Verdict,
     png_raw::{RawChunk, RawOptions, RawPng, decode_rows},
 };
 
@@ -153,4 +153,104 @@ fn chunks_behind_the_picture_stay_there() {
         raw(&repaired(&damaged, FillMode::Gray)).chunks_behind,
         source.chunks_behind
     );
+}
+
+/// A picture whose deflate stream has several blocks of 32 KiB and more.
+fn drawing(filter: PngFilter) -> (Image, Vec<u8>) {
+    const SIDE: u32 = 360;
+    let mut state = 1_u32;
+    let samples = (0..SIDE * SIDE * 3)
+        .map(|at| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let (x, y) = (at / 3 % SIDE, at / 3 / SIDE);
+            (40 + (x + y) / 5 + at % 3 * 9 + (state >> 26)) as u8
+        })
+        .collect();
+    let image = Image::from_u8(SIDE, SIDE, ColorType::Rgb, samples).unwrap();
+    let encoder = Encode::PngWith { level: 6, filter };
+    let file = image.encode(encoder).unwrap();
+    (image, file)
+}
+
+/// How far the samples of every row are from those of the picture, in the mean.
+fn distances(file: &[u8], image: &Image) -> Vec<f64> {
+    let found = Decode::new(file).strict(true).run().unwrap();
+    assert_eq!((found.width(), found.height()), (image.width(), image.height()));
+    let stride = image.width() as usize * 3;
+    let rows = found
+        .as_u8()
+        .unwrap()
+        .chunks(stride)
+        .zip(image.as_u8().unwrap().chunks(stride));
+    rows.map(|(a, b)| {
+        let sum: u32 = a.iter().zip(b).map(|(a, b)| u32::from(a.abs_diff(*b))).sum();
+        f64::from(sum) / stride as f64
+    })
+    .collect()
+}
+
+#[test]
+fn wrong_bits_are_put_right_by_the_checksum_of_their_chunk() {
+    let whole = sample("palette");
+    let data = place(&whole, b"IDAT");
+    for places in [vec![data + 30], vec![data + 9, data + 200], vec![data + 2], vec![18]] {
+        let mut damaged = whole.clone();
+        for &at in &places {
+            damaged[at] ^= 4;
+        }
+        let fixed = Decode::new(&damaged).repair(FillMode::Gray).unwrap();
+        assert_eq!(fixed.verdict, Verdict::Tolerated, "{places:?}");
+        assert_eq!(raw(&fixed.bytes).rows, raw(&whole).rows, "{places:?}");
+    }
+}
+
+#[test]
+fn rows_behind_a_hole_come_back() {
+    let (image, whole) = drawing(PngFilter::Sub);
+    let hole = whole.len() / 3..whole.len() / 3 + 5000;
+    let mut damaged = whole.clone();
+    damaged.drain(hole.clone());
+    let fixed = repaired(&damaged, FillMode::Gray);
+    let distances_of_hole = distances(&fixed, &image);
+    let exact = distances_of_hole.iter().filter(|distance| **distance == 0.0).count();
+    assert!(exact > 290, "{exact}");
+    assert!(*distances_of_hole.last().unwrap() == 0.0);
+
+    // noise of the same length instead
+    let mut damaged = whole;
+    for (at, byte) in damaged[hole].iter_mut().enumerate() {
+        *byte = (at * at / 7 + at * 31) as u8;
+    }
+    let distances = distances(&repaired(&damaged, FillMode::Gray), &image);
+    let exact = distances.iter().filter(|distance| **distance == 0.0).count();
+    assert!(exact > 290, "{exact}");
+}
+
+#[test]
+fn rows_that_build_on_a_missing_one_are_shown() {
+    for filter in [PngFilter::Up, PngFilter::Paeth, PngFilter::Average] {
+        let (image, mut damaged) = drawing(filter);
+        let third = damaged.len() / 3;
+        damaged.drain(third..third + 5000);
+        let fixed = repaired(&damaged, FillMode::Gray);
+        let furthest = distances(&fixed, &image).into_iter().fold(0.0, f64::max);
+        assert!(furthest < 70.0, "{filter:?} {furthest}");
+        let rows = raw(&fixed).rows;
+        let empty = rows
+            .chunks(360 * 3)
+            .filter(|row| row.iter().all(|&sample| sample == 128));
+        assert!(empty.count() < 40, "{filter:?}");
+    }
+}
+
+#[test]
+fn two_holes_leave_the_ends_in_their_place() {
+    let (image, mut damaged) = drawing(PngFilter::Sub);
+    let fifth = damaged.len() / 5;
+    damaged.drain(3 * fifth..3 * fifth + 3000);
+    damaged.drain(fifth..fifth + 3000);
+    let distances = distances(&repaired(&damaged, FillMode::Gray), &image);
+    assert!(distances[..60].iter().all(|distance| *distance == 0.0));
+    let exact = distances[300..].iter().filter(|distance| **distance == 0.0).count();
+    assert!(exact > 50, "{exact}");
 }
