@@ -20,7 +20,7 @@ use header::{Kind, Picture, Refusal, Sequence, read_extension};
 use slice::{Canvas, MISSING_REFERENCE, SliceDecoder, Tables};
 
 use crate::decoders::common::{
-    VideoDecoder,
+    Shade, VideoDecoder,
     blocks::{
         bits::BitReader,
         has_foreign_start,
@@ -130,6 +130,8 @@ pub struct Mpeg2Decoder {
     threads: usize,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
+    /// See [`VideoDecoder::shade_unknown`].
+    unknown: Option<Shade>,
 }
 
 /// The last byte of the start code, what follows it and the offset of the code.
@@ -154,6 +156,7 @@ impl Mpeg2Decoder {
             order: Order::default(),
             threads: 1,
             only_checks: false,
+            unknown: None,
         };
         decoder.configure(config)?;
         Ok(decoder)
@@ -246,6 +249,16 @@ impl Mpeg2Decoder {
         if self.references.iter().flatten().any(is_other_size) {
             self.references = [None, None];
         }
+        if let Some(shade) = self.unknown
+            && header.kind != Kind::Bidirectional
+            && self.references[1].is_none()
+        {
+            self.references[1] = Some(canvas.shaded(shade));
+        }
+        if let Some(shade) = self.unknown {
+            // the other field may never come
+            canvas.planes = canvas.shaded(shade).planes;
+        }
         let [older, newer] = self.references.each_ref().map(Option::is_some);
         let lacks_one = header.kind == Kind::Bidirectional && !(older && newer);
         let may_need_past = lacks_one && newer && self.is_closed_group;
@@ -293,6 +306,7 @@ impl Mpeg2Decoder {
             },
             is_second_field: current.is_second_field,
             has_samples: !self.only_checks,
+            distrusts_faults: self.unknown.is_some(),
         };
         let Err((_, what, offset)) = decode_slices(&decoder, &mut current.canvas, slices, self.threads) else {
             return result;
@@ -482,5 +496,10 @@ impl VideoDecoder for Mpeg2Decoder {
 
     fn set_threads(&mut self, count: usize) {
         self.threads = count;
+    }
+
+    fn shade_unknown(&mut self, shade: Shade) {
+        self.unknown = Some(shade);
+        self.order.keep_own_times();
     }
 }

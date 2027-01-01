@@ -1,4 +1,4 @@
-//! Leaving out the pictures at the start of H.264 of which hardly anything is left. Decoders hide what is lost with an earlier
+//! Leaving out the pictures at the start of a video of which hardly anything is left. Decoders hide what is lost with an earlier
 //! picture, but while there is none they show grey or a smear.
 //!
 //! How much of a picture nothing tells is found by decoding twice, with what is lost filled in two different ways. What was
@@ -30,9 +30,10 @@ pub(super) fn leave_out(
     options: &RepairOptions,
     stays: impl Fn(&Segment, &Bad, usize) -> bool,
 ) -> Result<()> {
-    if track.video().is_none_or(|video| video.codec != VideoCodec::H264) {
+    let Some(hides_faults) = track.video().and_then(|video| hides_faults(video.codec)) else {
         return Ok(());
-    }
+    };
+    let mut is_first = true;
     for (segment, bad) in judged {
         let Some(bad) = bad else { continue };
         let packets = packets.get(segment.packets.clone()).unwrap_or_default();
@@ -49,9 +50,15 @@ pub(super) fn leave_out(
                 staying,
                 bad,
                 prelude,
+                hides_faults,
             };
-            let blank = group.blank()?;
-            let is_over = blank.len() < count;
+            let mut blank = group.blank()?;
+            if is_first && !hides_faults {
+                blank.extend(group.without_past(&blank));
+            }
+            is_first &= blank.len() == count;
+            let is_whole = |place: &usize| !bad.places.contains(place);
+            let is_over = blank.len() < count && (hides_faults || group.staying.iter().any(is_whole));
             for place in blank {
                 bad.flawed.remove(&place);
                 bad.stand_ins.remove(&place);
@@ -63,6 +70,19 @@ pub(super) fn leave_out(
         }
     }
     Ok(())
+}
+
+/// Whether other decoders always hide what a key picture lost with the picture before it. Those of MPEG do so only when both
+/// look alike, otherwise they continue what is around the loss. `None` for codecs whose decoders do not know
+/// [`VideoDecoder::shade_unknown`].
+const fn hides_faults(codec: VideoCodec) -> Option<bool> {
+    match codec {
+        VideoCodec::H264 => Some(true),
+        VideoCodec::Mpeg1 | VideoCodec::Mpeg2 | VideoCodec::Mpeg4Part2 | VideoCodec::H263 | VideoCodec::Sorenson => {
+            Some(false)
+        }
+        _ => None,
+    }
 }
 
 /// Parts of a segment that each begin with a key packet, and what a decoder has to know before them.
@@ -98,6 +118,8 @@ struct Group<'a> {
     staying: Vec<usize>,
     bad: &'a Bad,
     prelude: Prelude,
+    /// See [`hides_faults`].
+    hides_faults: bool,
 }
 
 impl Group<'_> {
@@ -133,11 +155,30 @@ impl Group<'_> {
         Ok(blank)
     }
 
+    /// Damaged pictures that are predicted from one before the group, when nothing stays there.
+    fn without_past(&self, blank: &[usize]) -> Vec<usize> {
+        let segmenter = Segmenter::new(self.track);
+        let rest = self.staying.iter().copied().filter(|place| !blank.contains(place));
+        rest.skip(1)
+            .take_while(|&place| self.is_between(&segmenter, place))
+            .filter(|place| self.bad.places.contains(place) && !self.bad.needed.contains(place))
+            .collect()
+    }
+
+    fn is_between(&self, segmenter: &Segmenter, place: usize) -> bool {
+        let packet = self.packets.get(place);
+        packet.is_some_and(|packet| segmenter.is_bidirectional(packet))
+    }
+
     /// Those of these places whose pictures do not show enough, and the first one that does. Those behind it do as well.
     fn unrecognizable(&self, places: &[usize]) -> Result<(HashSet<usize>, Option<usize>)> {
         let mut decoders = [self.decoder(Shade::Dark)?, self.decoder(Shade::Bright)?];
         let mut unknown = HashSet::new();
         let mut known = None;
+        let segmenter = Segmenter::new(self.track);
+        // what is predicted from two pictures of noise can look like less of it, and no other picture is predicted from that
+        let is_between = |place| !self.hides_faults && self.is_between(&segmenter, place);
+        let mut between = Vec::new();
         let mut compare = |decoders: &mut [Decoder; 2]| {
             while let [Some(dark), Some(bright)] = decoders.each_mut().map(|decoder| decoder.receive()) {
                 let Some(place) = dark.pts.and_then(|place| usize::try_from(place).ok()) else {
@@ -145,6 +186,8 @@ impl Group<'_> {
                 };
                 if unknown_share(&dark, &bright) > MOST_UNKNOWN {
                     unknown.insert(place);
+                } else if is_between(place) {
+                    between.push(place);
                 } else {
                     known = Some(known.map_or(place, |known: usize| known.min(place)));
                 }
@@ -170,6 +213,11 @@ impl Group<'_> {
             let _damaged = decoder.flush();
         }
         let known = compare(&mut decoders);
+        unknown.extend(
+            between
+                .into_iter()
+                .filter(|&place| known.is_none_or(|known| place < known)),
+        );
         Ok((unknown, known))
     }
 

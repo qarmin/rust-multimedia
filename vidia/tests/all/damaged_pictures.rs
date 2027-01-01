@@ -117,6 +117,33 @@ fn only_pictures_that_show_something_are_better_than_none() {
 }
 
 #[test]
+fn groups_of_mpeg_that_show_nothing_are_left_out() {
+    for name in [
+        "mpeg2/simple.mkv",
+        "mpeg2/bidirectional.mp4",
+        "mpeg4/simple.avi",
+        "mpeg4/quarter_samples.mkv",
+        "h263/sorenson.flv",
+    ] {
+        let original = read(name);
+        let places = places(&original);
+        let first = &places[0].1;
+        let second_key = 1 + places[1..].iter().position(|(key, _)| *key).unwrap();
+        let repaired_from = |from: usize| {
+            let mut data = original.clone();
+            data[from..first.end].fill(0x55);
+            let result = repaired(&data, &RepairOptions::default());
+            (result.frames_kept, result.frames_flawed)
+        };
+        let slightly = repaired_from(first.end - first.len() / 20);
+        assert!(slightly.1 as usize >= second_key, "{name}");
+        let badly = repaired_from(first.start + first.len() / 8);
+        assert!(slightly.0 > 0, "{name}");
+        assert_eq!(badly, (slightly.0, 0), "{name}");
+    }
+}
+
+#[test]
 fn packets_without_any_picture_are_left_out() {
     let mut data = read("hevc/open_gop.mp4");
     let places = places(&data);

@@ -14,7 +14,7 @@ pub enum Shade {
 }
 
 impl Shade {
-    #[cfg(any(feature = "h264", feature = "hevc"))]
+    #[cfg(any(feature = "h264", feature = "hevc", feature = "mpeg2", feature = "mpeg4"))]
     pub(crate) const fn sample(self, bit_depth: u32) -> i32 {
         match self {
             Self::Dark => 0,
@@ -109,6 +109,8 @@ pub trait VideoDecoder {
     fn shade_next(&mut self, _shade: Shade, _slices: &[usize]) {}
 
     /// From now on samples that damage took away, and that other decoders do not take from an earlier picture either, are filled
-    /// with this shade. What differs between two shades is not known. Only H.264 does it.
+    /// with this shade. What differs between two shades is not known. Only H.264, MPEG-1, MPEG-2, MPEG-4
+    /// and H.263 do it. Every picture keeps the time of its own packet then, and nothing is trusted that was read up to a fault
+    /// where others can go on behind it.
     fn shade_unknown(&mut self, _shade: Shade) {}
 }

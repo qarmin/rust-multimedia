@@ -121,16 +121,10 @@ fn conceal(planes: &mut [Plane; 3], past: &[Plane; 3], columns: usize, done: usi
 
 impl Decoding<'_> {
     pub(super) fn run(mut self, (columns, rows): (usize, usize)) -> Decoded {
-        let new = if self.has_samples {
-            Plane::new
-        } else {
-            Plane::without_samples
-        };
-        let plane = |size: usize| new(columns * size, rows * size);
         let blocks = if self.has_samples { columns * rows } else { 0 };
         let mut state = State {
             columns,
-            planes: [plane(MACROBLOCK), plane(MACROBLOCK / 2), plane(MACROBLOCK / 2)],
+            planes: Plane::of_macroblocks((columns, rows), self.has_samples),
             motions: vec![Motion::default(); columns * rows],
             grids: [
                 Grid::new(2 * columns, 4 * blocks),

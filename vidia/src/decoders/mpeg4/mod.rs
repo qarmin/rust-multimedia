@@ -17,6 +17,7 @@ mod header;
 #[cfg(feature = "msmpeg4")]
 mod microsoft;
 mod motion;
+mod packets;
 mod partitions;
 mod rate;
 mod tables;
@@ -36,7 +37,7 @@ pub use rate::frame_rate;
 use vop::{Picture, References, Tables, decode, end_of_picture};
 
 use crate::decoders::common::{
-    VideoDecoder,
+    Shade, VideoDecoder,
     blocks::{bits::BitReader, has_foreign_start, order::Order, picture::to_frame, sections},
     error::{Error, Result},
     limits::Limits,
@@ -227,6 +228,8 @@ pub struct Mpeg4Decoder {
     end: Option<u64>,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
+    /// See [`VideoDecoder::shade_unknown`].
+    unknown: Option<Shade>,
     /// Takes over when the stream holds pictures of H.263.
     #[cfg(feature = "h263")]
     short: Option<H263Decoder>,
@@ -254,6 +257,7 @@ impl Mpeg4Decoder {
             order: Order::default(),
             end: None,
             only_checks: false,
+            unknown: None,
             #[cfg(feature = "h263")]
             short: None,
         };
@@ -336,7 +340,7 @@ impl Mpeg4Decoder {
             let (references, distances) = (References::default(), Distances::default());
             vop.is_coded
                 && vop.kind == VopKind::Intra
-                && decode(&TABLES, layer, &vop, references, distances, &mut bits, false)
+                && decode(&TABLES, layer, &vop, references, distances, &mut bits, false, false)
                     .1
                     .is_ok()
         })
@@ -399,6 +403,9 @@ impl Mpeg4Decoder {
         } else {
             distances = self.clock.distances(&vop, resolution);
         }
+        if let Some(shade) = self.unknown.filter(|_| self.references[1].is_none()) {
+            self.references[1] = Some(Picture::shaded(layer, shade));
+        }
         let [older, newer] = self.references.each_ref().map(Option::as_ref);
         let references = match vop.kind {
             VopKind::Intra | VopKind::Predicted | VopKind::Sprite => References {
@@ -418,6 +425,7 @@ impl Mpeg4Decoder {
             distances,
             &mut bits,
             !self.only_checks,
+            self.unknown.is_some(),
         );
         self.end = end_of_picture(result, &bits).map(|bits| end_of_section(offset, bits));
         let size = (layer.width, layer.height);
@@ -451,6 +459,9 @@ impl VideoDecoder for Mpeg4Decoder {
                     let mut short = H263Decoder::new(Dialect::Itu, self.limits);
                     if self.only_checks {
                         short.only_check();
+                    }
+                    if let Some(shade) = self.unknown {
+                        short.shade_unknown(shade);
                     }
                     short
                 })
@@ -493,6 +504,11 @@ impl VideoDecoder for Mpeg4Decoder {
 
     fn only_check(&mut self) {
         self.only_checks = true;
+    }
+
+    fn shade_unknown(&mut self, shade: Shade) {
+        self.unknown = Some(shade);
+        self.order.keep_own_times();
     }
 
     fn flush(&mut self) -> Result<()> {
