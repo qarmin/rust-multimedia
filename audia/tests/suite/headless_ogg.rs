@@ -119,6 +119,18 @@ fn a_reference_has_the_tables_and_the_rate() {
     assert!(samples.len() > 2048 && right.ends_with(&samples[2048..]));
 }
 
+/// As when a disk lost the first blocks, which are more than the longest page.
+#[test]
+fn a_long_lost_start_is_passed_over() {
+    const LOST: usize = 100_000;
+    let whole = sample(STEREO);
+    let rest = &whole[pages(&whole)[2].start..];
+    let (expected, _) = repaired(rest, &[&whole]);
+    let (new, report) = repaired(&[&vec![0; LOST], rest].concat(), &[&whole]);
+    assert_eq!(report.outcome, Outcome::Repaired, "{report:?}");
+    assert_eq!(sound(&new), sound(&expected));
+}
+
 #[test]
 fn without_tables_nothing_is_written() {
     let whole = sample(STEREO);
