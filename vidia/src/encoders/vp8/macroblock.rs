@@ -371,7 +371,13 @@ impl FrameCoder<'_> {
         let missed: f32 = cells.iter().map(|cell| cell.missed).sum();
         let detail: f32 = cells.iter().map(|cell| cell.detail).sum();
         let blocks = cells.into_iter().map(|cell| cell.block).collect();
-        (missed <= detail).then_some((blocks, rebuilding::Picture { planes }))
+        (missed <= detail).then_some((
+            blocks,
+            rebuilding::Picture {
+                planes,
+                known: Vec::new(),
+            },
+        ))
     }
 }
 

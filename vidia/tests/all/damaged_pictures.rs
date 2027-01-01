@@ -37,7 +37,7 @@ fn longest_gap(data: &[u8]) -> f64 {
     longest as f64 * tick
 }
 
-fn repaired<'a>(data: &'a [u8], options: &RepairOptions) -> Repaired<'a> {
+pub(crate) fn repaired<'a>(data: &'a [u8], options: &RepairOptions) -> Repaired<'a> {
     match repair(data, options).unwrap() {
         Outcome::Repaired(result) => *result,
         other => panic!("{other:?}"),
@@ -58,7 +58,7 @@ fn spoil(data: &mut [u8], packet: &Range<usize>) {
     data[middle..middle + DAMAGED].fill(0x55);
 }
 
-fn places(data: &[u8]) -> Vec<(bool, Range<usize>)> {
+pub(crate) fn places(data: &[u8]) -> Vec<(bool, Range<usize>)> {
     let place = |packet: &Packet<'_>| packet.offset as usize..packet.offset as usize + packet.data.len();
     let (_, packets) = video_of(data);
     packets.iter().map(|packet| (packet.key, place(packet))).collect()

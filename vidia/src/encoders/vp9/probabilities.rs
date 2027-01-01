@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use crate::encoders::{
-    common::bool_coder::BoolEncoder,
+    common::BoolEncoder,
     vp9::{
         probability_tables as defaults,
         symbols::{Counts, bit_price},

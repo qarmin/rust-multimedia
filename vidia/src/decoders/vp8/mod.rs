@@ -14,6 +14,7 @@ mod interpolation;
 mod modes;
 mod picture;
 mod residual;
+mod stand_in;
 pub mod tables;
 
 /// What an encoder needs to predict and rebuild pictures like the decoder.
@@ -26,24 +27,24 @@ pub mod rebuilding {
     };
 }
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
-use bits::{BoolDecoder, HeaderBits};
+use bits::{BoolDecoder, is_plausible_end};
 use filter::{Strength, filter_picture};
-use header::{Context, FrameHeader, FrameTag, Refresh};
+use header::{FrameHeader, FrameTag, Refresh};
 use modes::{Macroblock, Neighbours, Place, Reference};
 use picture::{Interpolation, Picture, reconstruct_inter, reconstruct_intra};
 use residual::{EdgeContext, Residual};
+use stand_in::State;
 
 use crate::decoders::common::{
-    VideoDecoder,
+    References as Needed, StandIn, VideoDecoder,
     error::{Error, Result},
     interrupt,
     limits::Limits,
     media::{Chroma, ColorInfo, Frame, Matrix, Packet, Plane},
 };
 
-const MACROBLOCK: u32 = 16;
 /// Bytes of the size of one token partition.
 const PARTITION_SIZE_BYTES: usize = 3;
 
@@ -56,11 +57,22 @@ pub fn is_disposable(data: &[u8]) -> bool {
     header::is_isolated(data)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct References {
     last: Option<Arc<Picture>>,
     golden: Option<Arc<Picture>>,
     alternate: Option<Arc<Picture>>,
+}
+
+impl References {
+    const fn of(&self, reference: Reference) -> Option<&Arc<Picture>> {
+        match reference {
+            Reference::Intra => None,
+            Reference::Last => self.last.as_ref(),
+            Reference::Golden => self.golden.as_ref(),
+            Reference::Alternate => self.alternate.as_ref(),
+        }
+    }
 }
 
 /// A picture that nobody has asked for yet. Its samples are copied only when somebody does.
@@ -73,11 +85,12 @@ struct Shown {
 
 pub struct Vp8Decoder {
     limits: Limits,
-    size: (u32, u32),
-    context: Context,
+    state: State,
     references: References,
-    /// Segment of each macroblock, kept while frames do not update it.
-    segments: Vec<u8>,
+    /// Where the last packet lies and what was known before it, for [`VideoDecoder::stand_in`].
+    before: Option<(u64, State, References)>,
+    /// From which macroblock on the next frame is only filled.
+    filled_from: Option<usize>,
     ready: VecDeque<Shown>,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
@@ -87,39 +100,36 @@ impl Vp8Decoder {
     pub fn new(limits: Limits) -> Self {
         Self {
             limits,
-            size: (0, 0),
-            context: Context::default(),
+            state: State::default(),
             references: References::default(),
-            segments: Vec::new(),
+            before: None,
+            filled_from: None,
             ready: VecDeque::new(),
             only_checks: false,
         }
     }
 
     fn place(&self) -> Place {
-        Place {
-            column: 0,
-            row: 0,
-            columns: self.size.0.div_ceil(MACROBLOCK) as usize,
-            rows: self.size.1.div_ceil(MACROBLOCK) as usize,
-        }
+        Place::first(self.state.size)
     }
 }
 
-/// Token partitions, one for every so many rows of macroblocks.
-fn split_partitions(data: &[u8], count: usize) -> Result<Vec<BoolDecoder<'_>>, &'static str> {
-    let (sizes, mut rest) = data
-        .split_at_checked((count - 1) * PARTITION_SIZE_BYTES)
-        .ok_or("VP8 partition sizes")?;
+/// Token partitions, one for every so many rows of macroblocks, and whether all of them are there.
+fn split_partitions(data: &[u8], count: usize) -> (Vec<&[u8]>, bool) {
+    let sizes = (count - 1) * PARTITION_SIZE_BYTES;
+    let (sizes, mut rest) = data.split_at_checked(sizes).unwrap_or((&[], data));
+    let mut fits = sizes.len() == (count - 1) * PARTITION_SIZE_BYTES;
     let mut partitions = Vec::with_capacity(count);
     for &[low, middle, high] in sizes.as_chunks::<PARTITION_SIZE_BYTES>().0 {
         let size = u32::from_le_bytes([low, middle, high, 0]) as usize;
-        let (partition, following) = rest.split_at_checked(size).ok_or("VP8 partition size")?;
-        partitions.push(BoolDecoder::new(partition));
+        fits &= size <= rest.len();
+        let (partition, following) = rest.split_at(size.min(rest.len()));
+        partitions.push(partition);
         rest = following;
     }
-    partitions.push(BoolDecoder::new(rest));
-    Ok(partitions)
+    partitions.push(rest);
+    partitions.resize(count, &[]);
+    (partitions, fits)
 }
 
 struct Decoded {
@@ -134,8 +144,12 @@ impl Vp8Decoder {
             .split_at_checked(tag.first_partition)
             .ok_or("size of the first VP8 partition")?;
         let mut bits = BoolDecoder::new(first);
-        let header = self.context.read_header(&mut bits, tag.is_key);
-        let mut partitions = split_partitions(tokens, header.partitions)?;
+        let header = self.state.context.read_header(&mut bits, tag.is_key);
+        let (partitions, fits) = split_partitions(tokens, header.partitions);
+        if !fits {
+            return Err("VP8 partition size");
+        }
+        let mut partitions: Vec<_> = partitions.into_iter().map(BoolDecoder::new).collect();
         let place = self.place();
         let mut picture = if self.only_checks {
             Picture::default()
@@ -167,18 +181,18 @@ impl Vp8Decoder {
                     above_left: &above_left,
                 };
                 let place = Place { column, row, ..place };
-                let old_segment = self.segments[index];
+                let old_segment = self.state.segments[index];
                 let block = Macroblock::read(
                     &mut bits,
-                    &self.context,
+                    &self.state.context,
                     &header,
                     tag.is_key,
                     old_segment,
                     &neighbours,
                     place,
                 );
-                self.segments[index] = block.segment;
-                let segment = if self.context.segmentation.enabled {
+                self.state.segments[index] = block.segment;
+                let segment = if self.state.context.segmentation.enabled {
                     usize::from(block.segment)
                 } else {
                     0
@@ -194,31 +208,47 @@ impl Vp8Decoder {
                 } else {
                     residual.read(
                         tokens,
-                        &self.context.entropy.tokens,
+                        &self.state.context.entropy.tokens,
                         &header.quantizers[segment],
                         has_second_luma,
                         above_context,
                         &mut left_context,
                     )
                 };
-                let reference = match block.reference {
-                    Reference::Intra => None,
-                    Reference::Last => Some(&self.references.last),
-                    Reference::Golden => Some(&self.references.golden),
-                    Reference::Alternate => Some(&self.references.alternate),
-                };
-                match reference {
-                    Some(None) => return Err("VP8 frame without the key frame it depends on"),
+                if self.only_checks {
+                    let is_filled = self.filled_from.is_some_and(|from| index >= from);
+                    let last = self.references.of(block.reference);
+                    let is_known = match last {
+                        Some(last) => last
+                            .known
+                            .get(place.pointed_to(block.vector()))
+                            .is_none_or(|&known| known),
+                        None if is_filled => false,
+                        // one without coefficients goes on with what is around it
+                        None => {
+                            is_coded
+                                || [index.checked_sub(1), index.checked_sub(place.columns)]
+                                    .into_iter()
+                                    .all(|other| other.is_none_or(|other| picture.known[other]))
+                        }
+                    };
+                    picture.known.push(is_known);
+                }
+                let is_predicted = block.reference != Reference::Intra;
+                match self.references.of(block.reference) {
+                    None if is_predicted => return Err("VP8 frame without the key frame it depends on"),
                     _ if self.only_checks => {}
                     None => reconstruct_intra(&mut picture, &block, &residual, column, row),
-                    Some(Some(reference)) => {
+                    Some(reference) => {
                         reconstruct_inter(&mut picture, reference, &block, &residual, interpolation, column, row);
                     }
                 }
                 strengths.push(Strength {
-                    level: self
-                        .context
-                        .filter_level(segment, block.reference as usize, block.filter_mode_delta()),
+                    level: self.state.context.filter_level(
+                        segment,
+                        block.reference as usize,
+                        block.filter_mode_delta(),
+                    ),
                     inner: is_coded || !has_second_luma,
                 });
                 above_left = above;
@@ -226,13 +256,13 @@ impl Vp8Decoder {
                 above_row[column] = block;
             }
         }
-        if !bits.is_plausible_end() {
+        if !is_plausible_end(&bits) {
             fault = Some("size of the first VP8 partition");
-        } else if !partitions.iter().all(BoolDecoder::is_plausible_end) {
+        } else if !partitions.iter().all(is_plausible_end) {
             fault = Some("size of a VP8 token partition");
         }
         if !self.only_checks {
-            let filter = self.context.filter;
+            let filter = self.state.context.filter;
             filter_picture(
                 &mut picture,
                 &strengths,
@@ -307,6 +337,9 @@ impl VideoDecoder for Vp8Decoder {
         if packet.data.is_empty() {
             return Ok(());
         }
+        if self.only_checks {
+            self.before = Some((packet.offset, self.state.clone(), self.references.clone()));
+        }
         let malformed = |what| Error::Malformed {
             what,
             offset: packet.offset,
@@ -314,22 +347,22 @@ impl VideoDecoder for Vp8Decoder {
         let (tag, data) = FrameTag::parse(&packet.data).map_err(malformed)?;
         if let Some((width, height)) = tag.size {
             self.limits.check_frame_size(width, height)?;
-            self.size = (width, height);
+            self.state.size = (width, height);
             let place = self.place();
-            self.segments.clear();
-            self.segments.resize(place.columns * place.rows, 0);
+            self.state.segments.clear();
+            self.state.segments.resize(place.columns * place.rows, 0);
         } else if self.references.last.is_none() {
             return Err(malformed("VP8 frame without the key frame it depends on"));
         }
         let decoded = self.decode_frame(tag, data);
-        self.context.finish_frame();
+        self.state.context.finish_frame();
         let Decoded { picture, header, fault } = decoded.map_err(malformed)?;
         let picture = Arc::new(picture);
         self.update_references(&picture, &header);
         if tag.is_shown {
             self.ready.push_back(Shown {
                 picture,
-                size: self.size,
+                size: self.state.size,
                 pts: packet.pts,
                 damaged: fault.is_some(),
             });
@@ -347,6 +380,52 @@ impl VideoDecoder for Vp8Decoder {
 
     fn only_check(&mut self) {
         self.only_checks = true;
+    }
+
+    fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
+        // one that was wiped out was never sent
+        if let Some((_, state, references)) = self.before.take().filter(|(offset, ..)| *offset == packet.offset) {
+            self.state = state;
+            self.references = references;
+        }
+        if let Ok((FrameTag { size: Some(size), .. }, _)) = FrameTag::parse(&packet.data) {
+            self.limits.check_frame_size(size.0, size.1).ok()?;
+        } else {
+            self.references.last.as_ref()?;
+        }
+        let Some(stand_in) = self.state.stand_in(&packet.data) else {
+            let _faulty = self.send(packet);
+            return None;
+        };
+        self.filled_from = stand_in.empty.first().copied();
+        let result = self.send(&Packet {
+            data: Cow::Borrowed(&stand_in.data),
+            ..packet.clone()
+        });
+        self.filled_from = None;
+        result.is_ok().then_some(stand_in)
+    }
+
+    fn unknown_share(&self) -> Option<f64> {
+        let known = &self.references.last.as_ref()?.known;
+        let unknown = known.iter().filter(|known| !**known).count();
+        self.only_checks.then(|| unknown as f64 / known.len().max(1) as f64)
+    }
+
+    fn hidden(&self, data: &[u8]) -> Option<Vec<u8>> {
+        let (tag, rest) = FrameTag::parse(data).ok()?;
+        let tag = FrameTag { is_shown: false, ..tag };
+        let mut hidden = tag.to_bytes(tag.first_partition)?;
+        hidden.extend(rest);
+        Some(hidden)
+    }
+
+    fn references(&mut self, packet: &Packet<'_>) -> Needed {
+        if self.references.last.is_some() || starts_with_key_frame(&packet.data) {
+            Needed::Present
+        } else {
+            Needed::Missing
+        }
     }
 
     fn flush(&mut self) -> Result<()> {

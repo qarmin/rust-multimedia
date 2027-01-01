@@ -117,6 +117,7 @@ use crate::decoders::vp8;
 use crate::decoders::vp9;
 use crate::{
     decoders::common::{
+        erased::erased_part,
         interrupt,
         links::{Follower, Need},
     },
@@ -124,9 +125,6 @@ use crate::{
     limits::{Cancel, Limits},
     media::{Frame, Packet, Track, VideoCodec, VideoTrack},
 };
-
-/// Healthy streams of nearly empty pictures have runs of up to about 180 zeros.
-const ERASED_BYTES: usize = 256;
 
 type BoxedDecoder = Box<dyn VideoDecoder + Send>;
 
@@ -276,16 +274,6 @@ const fn may_hide_zeros(codec: VideoCodec) -> bool {
     matches!(codec, VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Av1)
 }
 
-/// Looks for zeros where a disk or a copy lost a sector; zeros at the end are padding.
-fn has_erased_part(data: &[u8]) -> bool {
-    let end = data.iter().rposition(|&byte| byte != 0).unwrap_or(0);
-    let mut run = 0;
-    data.iter().take(end).any(|&byte| {
-        run = if byte == 0 { run + 1 } else { 0 };
-        run >= ERASED_BYTES
-    })
-}
-
 /// The data of a packet that was put together lies in several places of the file, of which only the first is known.
 fn at_start(mut error: Error, start: u64) -> Error {
     if let Error::Malformed { offset, .. } | Error::Truncated { offset, .. } = &mut error {
@@ -374,7 +362,7 @@ impl VideoDecoder for Guarded {
         let result = self.run(packet.offset, |inner| inner.send_needed(packet, needs));
         self.joined_from = matches!(packet.data, Cow::Owned(_)).then_some(packet.offset);
         result.map_err(|error| self.placed(error))?;
-        if may_hide_zeros(self.video.codec) && has_erased_part(&packet.data) {
+        if may_hide_zeros(self.video.codec) && erased_part(&packet.data).is_some() {
             return Err(Error::Malformed {
                 what: "long run of zeros in compressed data",
                 offset: packet.offset,
@@ -420,6 +408,14 @@ impl VideoDecoder for Guarded {
     fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
         let inner = self.inner.as_mut()?;
         catch_unwind(AssertUnwindSafe(|| inner.stand_in(packet))).ok()?
+    }
+
+    fn unknown_share(&self) -> Option<f64> {
+        self.inner.as_ref()?.unknown_share()
+    }
+
+    fn hidden(&self, data: &[u8]) -> Option<Vec<u8>> {
+        self.inner.as_ref()?.hidden(data)
     }
 
     fn references(&mut self, packet: &Packet<'_>) -> References {

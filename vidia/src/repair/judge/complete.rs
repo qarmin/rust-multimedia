@@ -1,8 +1,8 @@
-//! Damaged pictures of HEVC that stay, made so that every decoder takes them.
+//! Damaged pictures of HEVC and VP8 that stay, made so that every decoder takes them.
 //!
 //! Decoders of HEVC, other than those of H.264, hide nothing: what is lost of a picture is green, in all pictures that are
 //! predicted from it as well, and one that lacks a reference is refused together with everything that needs it, up to the next
-//! key picture.
+//! key picture. Those of VP8 show noise behind a fault and in all pictures after it.
 
 use std::collections::HashSet;
 
@@ -16,6 +16,8 @@ use crate::{
 
 /// Pictures between two key pictures that turn out to show nothing. Each makes the work begin anew without it.
 const MAX_RESTARTS: usize = 4;
+/// The same as [`MOST_UNKNOWN`] for the pictures behind one that is not shown.
+const MOST_UNKNOWN_AGAIN: f64 = 0.25;
 
 /// `empty` are places of packets without a picture.
 pub(super) fn complete(
@@ -26,7 +28,8 @@ pub(super) fn complete(
     empty: &HashSet<usize>,
     bad: &mut Bad,
 ) -> Result<()> {
-    if track.video().is_none_or(|video| video.codec != VideoCodec::Hevc) || bad.places.is_empty() {
+    let is_known = |codec| matches!(codec, VideoCodec::Hevc | VideoCodec::Vp8);
+    if !track.video().is_some_and(|video| is_known(video.codec)) || bad.places.is_empty() {
         return Ok(());
     }
     let mut completion = Completion {
@@ -38,7 +41,7 @@ pub(super) fn complete(
     };
     completion.find_blank_keys(bad)?;
     let mut restarts = 0;
-    let changes = loop {
+    let mut changes = loop {
         let mut changes = Changes::default();
         match completion.run(bad, empty, &mut changes)? {
             Some(blank) if restarts < MAX_RESTARTS => {
@@ -48,7 +51,8 @@ pub(super) fn complete(
             _ => break changes,
         }
     };
-    let left_out = completion.blank.iter().chain(&changes.left_out).copied();
+    let left_out: HashSet<_> = completion.blank.iter().chain(&changes.left_out).copied().collect();
+    changes.data.retain(|(place, _)| !left_out.contains(place));
     for place in left_out {
         bad.stand_ins.remove(&place);
         bad.flawed.remove(&place);
@@ -97,11 +101,15 @@ impl Completion<'_> {
     /// Goes through all pictures that stay. Returns the place of one that shows nothing, which should not have been among them.
     fn run(&self, bad: &Bad, empty: &HashSet<usize>, changes: &mut Changes) -> Result<Option<usize>> {
         let mut run = Run::start(self.track, self.options, &self.segment.prelude)?;
+        let mut unseen = Vec::new();
         for (place, packet) in self.packets.iter().enumerate() {
             let is_bad = bad.places.contains(&place);
             let is_left_out = self.blank.contains(&place) || bad.hinders.contains(&place);
             if is_left_out || is_bad && empty.contains(&place) {
                 continue;
+            }
+            if packet.key && is_key(self.track, packet) {
+                changes.left_out.append(&mut unseen);
             }
             let mut data = bad.stand_ins.get(&place).cloned();
             match run.decoder.references(&changed(packet, data.as_deref())) {
@@ -123,8 +131,21 @@ impl Completion<'_> {
                 }
                 data = Some(stand_in.data);
             }
+            let most_unknown = if unseen.is_empty() {
+                MOST_UNKNOWN
+            } else {
+                MOST_UNKNOWN_AGAIN
+            };
+            if is_bad && run.decoder.unknown_share().is_some_and(|share| share > most_unknown) {
+                data = run.decoder.hidden(data.as_deref().unwrap_or(&packet.data));
+                unseen.push(place);
+            } else {
+                unseen.clear();
+            }
             changes.data.extend(data.map(|data| (place, data)));
         }
+        // no picture that is seen needs them
+        changes.left_out.append(&mut unseen);
         Ok(None)
     }
 }

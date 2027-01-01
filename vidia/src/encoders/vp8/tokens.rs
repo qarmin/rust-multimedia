@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use crate::{
     decoders::vp8::tables::{COEFF_BANDS, COEFF_UPDATE_PROBS, DCT_CAT_BASE, PROB_DCT_CAT, TokenProbs},
-    encoders::common::bool_coder::BoolEncoder,
+    encoders::common::BoolEncoder,
 };
 
 const LENGTH: usize = 16;

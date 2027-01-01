@@ -1,13 +1,15 @@
 //! Modes and motion vectors of macroblocks, RFC 6386 sections 10, 11, 16 and 17.
 
 use super::{
-    bits::BoolDecoder,
+    bits::Decisions,
     header::{Context, FrameHeader},
+    picture::LUMA_SIZE,
     tables::{
         BPRED_MODE_PROBS, KEYFRAME_BPRED_MODE_PROBS, KEYFRAME_UV_MODE_PROBS, KEYFRAME_YMODE_PROBS, MODE_CONTEXTS,
         SPLIT_COUNTS, SPLIT_LAYOUTS, SPLIT_PROBS, SUB_VECTOR_PROBS, VECTOR_PROB_COUNT,
     },
 };
+use crate::decoders::common::bool_encoder::BoolEncoder;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BlockMode {
@@ -78,7 +80,7 @@ pub(super) struct Macroblock {
     /// One for each 4x4 block, zero in intra macroblocks.
     pub(super) vectors: [Vector; 16],
     pub(super) is_split: bool,
-    is_zero_mode: bool,
+    pub(super) is_zero_mode: bool,
 }
 
 impl Macroblock {
@@ -87,7 +89,7 @@ impl Macroblock {
     }
 
     /// Vector that neighbours see for the whole macroblock.
-    fn vector(&self) -> Vector {
+    pub(super) fn vector(&self) -> Vector {
         self.vectors[15]
     }
 
@@ -119,6 +121,31 @@ pub(super) struct Place {
 }
 
 impl Place {
+    /// The macroblock of another picture that a vector points to, or the one next to it.
+    pub(super) fn pointed_to(self, vector: Vector) -> usize {
+        const SIZE: isize = 16 << 3;
+        let moved = |position: usize, vector: i16, count: usize| {
+            let blocks = (isize::from(vector) + SIZE / 2).div_euclid(SIZE);
+            position.saturating_add_signed(blocks).min(count.saturating_sub(1))
+        };
+        moved(self.row, vector.row, self.rows) * self.columns + moved(self.column, vector.column, self.columns)
+    }
+
+    /// The first one of a picture of this size in samples.
+    pub(super) const fn first((width, height): (u32, u32)) -> Self {
+        Self {
+            column: 0,
+            row: 0,
+            columns: width.div_ceil(LUMA_SIZE as u32) as usize,
+            rows: height.div_ceil(LUMA_SIZE as u32) as usize,
+        }
+    }
+
+    /// Of the macroblocks in the picture.
+    pub(super) const fn count(self) -> usize {
+        self.columns * self.rows
+    }
+
     /// Keeps a vector from pointing more than a macroblock out of the picture.
     fn clamp(self, vector: Vector) -> Vector {
         /// A macroblock in eighths of a sample.
@@ -137,7 +164,7 @@ impl Place {
 
 impl Macroblock {
     pub(super) fn read(
-        bits: &mut BoolDecoder<'_>,
+        bits: &mut impl Decisions,
         context: &Context,
         header: &FrameHeader,
         is_key: bool,
@@ -146,36 +173,41 @@ impl Macroblock {
         place: Place,
     ) -> Self {
         let mut block = Self {
-            segment: old_segment,
+            segment: read_segment(bits, context, old_segment),
             ..Self::default()
         };
-        if context.segmentation.update_map {
-            let [first, low, high] = context.segmentation.tree;
-            block.segment = if bits.bool(first) {
-                2 + u8::from(bits.bool(high))
-            } else {
-                u8::from(bits.bool(low))
-            };
-        }
         block.skip = header
             .skip_probability
             .is_some_and(|probability| bits.bool(probability));
+        block.read_prediction(bits, context, header, is_key, neighbours, place);
+        block
+    }
+
+    /// What follows the segment and whether there are coefficients.
+    pub(super) fn read_prediction(
+        &mut self,
+        bits: &mut impl Decisions,
+        context: &Context,
+        header: &FrameHeader,
+        is_key: bool,
+        neighbours: &Neighbours<'_>,
+        place: Place,
+    ) {
         if is_key {
-            block.read_key_modes(bits, neighbours);
+            self.read_key_modes(bits, neighbours);
         } else if bits.bool(header.inter_probability) {
-            block.reference = match bits.bool(header.last_probability) {
+            self.reference = match bits.bool(header.last_probability) {
                 false => Reference::Last,
                 true if bits.bool(header.golden_probability) => Reference::Alternate,
                 true => Reference::Golden,
             };
-            block.read_vectors(bits, context, neighbours, place);
+            self.read_vectors(bits, context, neighbours, place);
         } else {
-            block.read_intra_modes(bits, context);
+            self.read_intra_modes(bits, context);
         }
-        block
     }
 
-    fn read_key_modes(&mut self, bits: &mut BoolDecoder<'_>, neighbours: &Neighbours<'_>) {
+    fn read_key_modes(&mut self, bits: &mut impl Decisions, neighbours: &Neighbours<'_>) {
         let [is_whole, direction, vertical, horizontal] = KEYFRAME_YMODE_PROBS;
         self.luma = if !bits.bool(is_whole) {
             LumaMode::Blocks
@@ -210,7 +242,7 @@ impl Macroblock {
         self.chroma = read_chroma_mode(bits, KEYFRAME_UV_MODE_PROBS);
     }
 
-    fn read_intra_modes(&mut self, bits: &mut BoolDecoder<'_>, context: &Context) {
+    fn read_intra_modes(&mut self, bits: &mut impl Decisions, context: &Context) {
         let [is_other, direction, horizontal, blocks] = context.entropy.luma_modes;
         self.luma = if !bits.bool(is_other) {
             LumaMode::Dc
@@ -244,7 +276,7 @@ impl Macroblock {
 
     fn read_vectors(
         &mut self,
-        bits: &mut BoolDecoder<'_>,
+        bits: &mut impl Decisions,
         context: &Context,
         neighbours: &Neighbours<'_>,
         place: Place,
@@ -270,9 +302,40 @@ impl Macroblock {
         self.vectors = [vector; 16];
     }
 
+    /// Writes a macroblock that repeats the last picture, or one that goes on with what is around it in a key frame. `bits` are behind the
+    /// decision about coefficients.
+    pub(super) fn write_plain(
+        bits: &mut BoolEncoder,
+        context: &Context,
+        header: &FrameHeader,
+        is_key: bool,
+        neighbours: &Neighbours<'_>,
+    ) -> Self {
+        let mut block = Self {
+            skip: true,
+            ..Self::default()
+        };
+        if is_key {
+            let [is_whole, direction, vertical, _] = KEYFRAME_YMODE_PROBS;
+            bits.put(true, is_whole);
+            bits.put(false, direction);
+            bits.put(false, vertical);
+            let [is_other, ..] = KEYFRAME_UV_MODE_PROBS;
+            bits.put(false, is_other);
+        } else {
+            block.reference = Reference::Last;
+            block.is_zero_mode = true;
+            bits.put(true, header.inter_probability);
+            bits.put(false, header.last_probability);
+            let near = NearVectors::find(neighbours, block.reference, context.sign_bias);
+            bits.put(false, MODE_CONTEXTS[near.counts[0]][0]);
+        }
+        block
+    }
+
     fn read_split(
         &mut self,
-        bits: &mut BoolDecoder<'_>,
+        bits: &mut impl Decisions,
         probabilities: &[[u8; VECTOR_PROB_COUNT]; 2],
         neighbours: &Neighbours<'_>,
         best: Vector,
@@ -326,7 +389,29 @@ impl Macroblock {
     }
 }
 
-fn read_block_mode(bits: &mut BoolDecoder<'_>, probabilities: &[u8; 9]) -> BlockMode {
+pub(super) fn read_segment(bits: &mut impl Decisions, context: &Context, old_segment: u8) -> u8 {
+    if !context.segmentation.update_map {
+        return old_segment;
+    }
+    let [first, low, high] = context.segmentation.tree;
+    if bits.bool(first) {
+        2 + u8::from(bits.bool(high))
+    } else {
+        u8::from(bits.bool(low))
+    }
+}
+
+/// The other way round.
+pub(super) fn write_segment(bits: &mut BoolEncoder, context: &Context, segment: u8) {
+    if context.segmentation.update_map {
+        let [first, low, high] = context.segmentation.tree;
+        let is_high = segment >= 2;
+        bits.put(is_high, first);
+        bits.put(segment % 2 == 1, if is_high { high } else { low });
+    }
+}
+
+fn read_block_mode(bits: &mut impl Decisions, probabilities: &[u8; 9]) -> BlockMode {
     let mut bit = |index: usize| bits.bool(probabilities[index]);
     if !bit(0) {
         BlockMode::Dc
@@ -353,7 +438,7 @@ fn read_block_mode(bits: &mut BoolDecoder<'_>, probabilities: &[u8; 9]) -> Block
     }
 }
 
-fn read_chroma_mode(bits: &mut BoolDecoder<'_>, [is_other, is_horizontal, is_true_motion]: [u8; 3]) -> LumaMode {
+fn read_chroma_mode(bits: &mut impl Decisions, [is_other, is_horizontal, is_true_motion]: [u8; 3]) -> LumaMode {
     if !bits.bool(is_other) {
         LumaMode::Dc
     } else if !bits.bool(is_horizontal) {
@@ -430,7 +515,7 @@ impl NearVectors {
     }
 }
 
-fn read_vector(bits: &mut BoolDecoder<'_>, probabilities: &[[u8; VECTOR_PROB_COUNT]; 2], base: Vector) -> Vector {
+fn read_vector(bits: &mut impl Decisions, probabilities: &[[u8; VECTOR_PROB_COUNT]; 2], base: Vector) -> Vector {
     let [rows, columns] = probabilities;
     let row = read_vector_component(bits, rows);
     let column = read_vector_component(bits, columns);
@@ -440,7 +525,7 @@ fn read_vector(bits: &mut BoolDecoder<'_>, probabilities: &[[u8; VECTOR_PROB_COU
     }
 }
 
-fn read_vector_component(bits: &mut BoolDecoder<'_>, probabilities: &[u8; VECTOR_PROB_COUNT]) -> i16 {
+fn read_vector_component(bits: &mut impl Decisions, probabilities: &[u8; VECTOR_PROB_COUNT]) -> i16 {
     const LONG_BITS: usize = 10;
     let [is_long, sign, rest @ ..] = probabilities;
     let (short, long) = rest.split_at(7);

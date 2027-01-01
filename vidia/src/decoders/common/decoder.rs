@@ -36,7 +36,7 @@ pub(crate) const fn unknown_sample(shade: Option<Shade>, bit_depth: u32) -> i32 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StandIn {
     pub data: Vec<u8>,
-    /// Numbers of the slices that only repeat the pictures around them.
+    /// Numbers of the slices that only repeat the pictures around them, for VP8 the first macroblock that does.
     pub empty: Vec<usize>,
     /// Otherwise nothing was wrong inside of it, so that none of it is trusted.
     pub has_fault: bool,
@@ -96,6 +96,17 @@ pub trait VideoDecoder {
     /// What takes the place of this damaged packet, as others need its picture. `None` for those whose headers cannot be read, and
     /// for codecs where this does not exist, for H.264 also for pictures that are predicted from nothing.
     fn stand_in(&mut self, _packet: &Packet<'_>) -> Option<StandIn> {
+        None
+    }
+
+    /// Share of the last picture that neither its data nor an earlier picture tells, where lost parts were left out of it by
+    /// [`stand_in`](Self::stand_in). Only decoders that [only check](Self::only_check) know it, and of those only that of VP8.
+    fn unknown_share(&self) -> Option<f64> {
+        None
+    }
+
+    /// The same packet with a picture that is decoded, as others need it, but not shown.
+    fn hidden(&self, _data: &[u8]) -> Option<Vec<u8>> {
         None
     }
 

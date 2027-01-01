@@ -9,7 +9,6 @@
 )]
 
 pub mod blocks;
-pub mod bool_coder;
 mod buffer;
 mod config;
 pub mod crew;
@@ -46,3 +45,5 @@ pub use look::Look;
 pub use pace::{Pace, SHORT_GROUP, USUAL_GROUP};
 pub use rate::{MAX_QP, RateControl, code_near_share};
 pub use rate_target::{Budget, NoQuality, Quality, Rate};
+
+pub use crate::decoders::common::bool_encoder::BoolEncoder;
