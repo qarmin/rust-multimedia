@@ -13,13 +13,15 @@ pub mod bit_reader;
 pub(crate) mod bit_writer;
 pub mod blocks;
 pub mod bool_decoder;
-#[cfg(any(feature = "encoding", feature = "vp8"))]
+#[cfg(any(feature = "encoding", feature = "vp8", feature = "vp9"))]
 pub mod bool_encoder;
 pub mod bytes;
 pub mod checksum;
 mod colors;
+#[cfg(all(test, feature = "containers", any(feature = "vp8", feature = "vp9")))]
+pub mod damaging;
 mod decoder;
-#[cfg(feature = "vp8")]
+#[cfg(any(feature = "vp8", feature = "vp9"))]
 pub mod desync;
 pub mod dv;
 pub mod erased;

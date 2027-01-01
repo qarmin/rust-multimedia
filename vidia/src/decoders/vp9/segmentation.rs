@@ -1,7 +1,7 @@
 //! Parameters that differ between the segments of a frame, VP9 bitstream specification, section 6.2.11.
 
 use super::{block::Reference, header::Quantization};
-use crate::decoders::common::{bit_reader::BitReader, bool_decoder::BoolDecoder};
+use crate::decoders::common::{bit_reader::BitReader, bool_decoder::Decisions};
 
 pub(super) const SEGMENTS: usize = 8;
 const CERTAIN: u8 = 255;
@@ -24,7 +24,7 @@ pub(super) struct MapUpdate {
 }
 
 impl MapUpdate {
-    pub(super) fn read_segment(&self, bits: &mut BoolDecoder<'_>) -> u8 {
+    pub(super) fn read_segment(&self, bits: &mut impl Decisions) -> u8 {
         let high = usize::from(bits.bool(self.tree[0]));
         let middle = usize::from(bits.bool(self.tree[1 + high]));
         let low = usize::from(bits.bool(self.tree[3 + 2 * high + middle]));

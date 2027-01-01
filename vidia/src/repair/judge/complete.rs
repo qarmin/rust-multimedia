@@ -1,8 +1,8 @@
-//! Damaged pictures of HEVC and VP8 that stay, made so that every decoder takes them.
+//! Damaged pictures of HEVC, VP8 and VP9 that stay, made so that every decoder takes them.
 //!
 //! Decoders of HEVC, other than those of H.264, hide nothing: what is lost of a picture is green, in all pictures that are
 //! predicted from it as well, and one that lacks a reference is refused together with everything that needs it, up to the next
-//! key picture. Those of VP8 show noise behind a fault and in all pictures after it.
+//! key picture. Those of VP8 and VP9 show noise behind a fault and in all pictures after it.
 
 use std::collections::HashSet;
 
@@ -28,7 +28,7 @@ pub(super) fn complete(
     empty: &HashSet<usize>,
     bad: &mut Bad,
 ) -> Result<()> {
-    let is_known = |codec| matches!(codec, VideoCodec::Hevc | VideoCodec::Vp8);
+    let is_known = |codec| matches!(codec, VideoCodec::Hevc | VideoCodec::Vp8 | VideoCodec::Vp9);
     if !track.video().is_some_and(|video| is_known(video.codec)) || bad.places.is_empty() {
         return Ok(());
     }
@@ -58,7 +58,7 @@ pub(super) fn complete(
         bad.flawed.remove(&place);
         bad.hinders.insert(place);
     }
-    bad.leaves_doubt |= changes.data.iter().any(|(place, _)| bad.places.contains(place));
+    bad.leaves_doubt |= changes.keeps_fault || changes.data.iter().any(|(place, _)| bad.places.contains(place));
     bad.stand_ins.extend(changes.data);
     Ok(())
 }
@@ -68,6 +68,8 @@ struct Changes {
     data: Vec<(usize, Vec<u8>)>,
     /// Pictures with nothing to refer to.
     left_out: Vec<usize>,
+    /// That a picture stays as it is although something is wrong with it.
+    keeps_fault: bool,
 }
 
 struct Completion<'a> {
@@ -121,15 +123,18 @@ impl Completion<'_> {
                 References::Present | References::Missing => {}
             }
             let current = changed(packet, data.as_deref());
-            if run.accepts(&current)? == Answer::Bad
-                && !bad.needed.contains(&place)
-                // otherwise nothing is wrong inside of it
-                && let Some(stand_in) = run.decoder.stand_in(&current).filter(|stand_in| stand_in.has_fault)
-            {
-                if stand_in.unknown > MOST_UNKNOWN {
-                    return Ok(Some(place));
+            if run.accepts(&current)? == Answer::Bad && !bad.needed.contains(&place) {
+                match run.decoder.stand_in(&current) {
+                    Some(stand_in) if stand_in.has_fault => {
+                        if stand_in.unknown > MOST_UNKNOWN {
+                            return Ok(Some(place));
+                        }
+                        data = Some(stand_in.data);
+                    }
+                    // nothing is wrong inside of it
+                    Some(_) => {}
+                    None => changes.keeps_fault = true,
                 }
-                data = Some(stand_in.data);
             }
             let most_unknown = if unseen.is_empty() {
                 MOST_UNKNOWN
@@ -137,7 +142,7 @@ impl Completion<'_> {
                 MOST_UNKNOWN_AGAIN
             };
             if is_bad && run.decoder.unknown_share().is_some_and(|share| share > most_unknown) {
-                data = run.decoder.hidden(data.as_deref().unwrap_or(&packet.data));
+                data = run.decoder.hidden(data.as_deref().unwrap_or(&packet.data)).or(data);
                 unseen.push(place);
             } else {
                 unseen.clear();

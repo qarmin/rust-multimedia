@@ -6,7 +6,7 @@ use super::{
     PARTITION_SIZE_BYTES,
     bits::{TOLERATED_BYTES, is_plausible_end},
     header::{Context, FrameHeader, FrameTag},
-    modes::{Macroblock, Neighbours, Place, read_segment, write_segment},
+    modes::{Macroblock, Neighbours, Place, Reference, read_segment, write_segment},
     residual::{EdgeContext, Residual},
     split_partitions,
 };
@@ -14,20 +14,12 @@ use crate::decoders::common::{
     StandIn,
     bool_decoder::Decisions,
     bool_encoder::BoolEncoder,
-    desync::{Copier, Habit, Tally, evidence, intact_parts},
+    desync::{Copier, intact_parts},
     interrupt,
 };
 
-/// Measured on frames with single wrong bits.
-const TOKENS: Habit = Habit {
-    window: 16.0,
-    spread: 4.0,
-};
-const MODES: Habit = Habit {
-    window: 8.0,
-    spread: 1.0,
-};
-
+/// Measured on frames with single wrong bits, whose probabilities are often those of the frames before.
+const HABIT_STRENGTH: f32 = 1.4;
 /// Evidence with which a frame counts as damaged that may only be followed by other data.
 const LEAST_DOUBT: f32 = 8.0;
 
@@ -39,18 +31,21 @@ pub(super) struct State {
     pub(super) size: (u32, u32),
 }
 
-/// Everything from one macroblock on, in the order in which they are coded.
+/// The first macroblocks whose data is lost. Modes and coefficients lie apart, so one may be whole where the other is not, but coefficients
+/// cannot be read without the modes.
 #[derive(Clone, Copy)]
 struct Loss {
-    from: usize,
-    /// Otherwise it is only coefficients that are lost.
-    with_modes: bool,
+    modes: usize,
+    tokens: usize,
 }
 
 /// What a decoder finds in a frame.
 struct Walk {
-    modes: Vec<Tally>,
-    tokens: Vec<Tally>,
+    /// That the macroblocks belong to a picture.
+    modes: Vec<f32>,
+    tokens: Vec<f32>,
+    /// Places of the macroblocks at the upper and left edge that are predicted from those around them, of which some are missing.
+    grey: Vec<usize>,
     modes_fit: bool,
     /// All of it was read and much more data follows, as when something was lost between two frames.
     has_surplus: bool,
@@ -72,30 +67,25 @@ impl State {
         };
         let count = self.place(&tag).count();
         let walk = self.walk(tag, rest, None)?;
-        let of_tokens = evidence(&walk.tokens, &TOKENS);
-        let (from, doubt) = if walk.modes_fit {
-            intact_parts(of_tokens.into_iter())
+        let (modes, doubt_of_modes) = if walk.modes_fit {
+            (count, 0.0)
         } else {
-            let of_modes = evidence(&walk.modes, &MODES);
-            intact_parts(
-                of_tokens
-                    .into_iter()
-                    .zip(of_modes)
-                    .map(|(tokens, modes)| tokens + modes),
-            )
+            intact_parts(with_coefficients(&walk.modes, &walk.tokens))
         };
-        if from == count || walk.has_surplus && doubt < LEAST_DOUBT {
+        let (tokens, doubt) = intact_parts(walk.tokens.iter().take(modes).copied());
+        if tokens == count || walk.has_surplus && doubt + doubt_of_modes < LEAST_DOUBT {
             return None;
         }
-        let loss = Loss {
-            from,
-            with_modes: !walk.modes_fit,
-        };
-        let is_headless = loss.from == 0 && loss.with_modes;
-        if is_headless && !tag.is_key {
+        if modes == 0 && !tag.is_key {
             return Some(replaced(self.repetition(tag.version)?, 0));
         }
-        Some(replaced(self.walk(tag, rest, Some(loss))?.data, from))
+        // without its coefficients such a macroblock is grey, and spreads over those behind it
+        let smears = walk.grey.into_iter().find(|&index| !tag.is_key && index >= tokens);
+        let loss = Loss {
+            modes: smears.map_or(modes, |index| modes.min(index)),
+            tokens,
+        };
+        Some(replaced(self.walk(tag, rest, Some(loss))?.data, tokens))
     }
 
     fn place(&self, tag: &FrameTag) -> Place {
@@ -106,14 +96,14 @@ impl State {
     fn walk(&self, tag: FrameTag, rest: &[u8], loss: Option<Loss>) -> Option<Walk> {
         let mut context = self.context.clone();
         let (first, tokens) = rest.split_at_checked(tag.first_partition).unwrap_or((rest, &[]));
-        let mut bits = Copier::new(first, TOLERATED_BYTES);
+        let mut bits = Copier::new(first, TOLERATED_BYTES, HABIT_STRENGTH);
         let header = context.read_header(&mut bits, tag.is_key);
         let skip_probability = header.skip_probability?;
-        bits.take_tally();
+        bits.take_evidence();
         let mut partitions: Vec<_> = split_partitions(tokens, header.partitions)
             .0
             .into_iter()
-            .map(|data| Copier::new(data, TOLERATED_BYTES))
+            .map(|data| Copier::new(data, TOLERATED_BYTES, HABIT_STRENGTH))
             .collect();
         let place = self.place(&tag);
         let mut segments = if tag.is_key { Vec::new() } else { self.segments.clone() };
@@ -124,6 +114,7 @@ impl State {
         let mut above_contexts = vec![EdgeContext::default(); place.columns];
         let mut residual = Residual::EMPTY;
         let (mut modes, mut all_tokens) = (Vec::new(), Vec::new());
+        let mut grey = Vec::new();
         let (mut has_modes, mut has_tokens) = (true, true);
         'rows: for row in 0..place.rows {
             if interrupt::requested() {
@@ -142,16 +133,16 @@ impl State {
                     above_left: &above_left,
                 };
                 let place = Place { column, row, ..place };
-                let lost = loss.filter(|loss| index >= loss.from);
+                let has_lost_tokens = loss.is_some_and(|loss| index >= loss.tokens);
                 let segment = segments.get_mut(index)?;
-                let block = if lost.is_some_and(|loss| loss.with_modes) {
+                let block = if loss.is_some_and(|loss| index >= loss.modes) {
                     write_plain(bits.written(), &context, &header, tag.is_key, &neighbours, *segment)
                 } else {
                     let mut block = Macroblock {
                         segment: read_segment(&mut bits, &context, *segment),
                         ..outside
                     };
-                    block.skip = if lost.is_some() {
+                    block.skip = if has_lost_tokens {
                         bits.replace(skip_probability, true);
                         true
                     } else {
@@ -181,9 +172,12 @@ impl State {
                     if !has_modes {
                         break 'rows;
                     }
-                    modes.push(bits.take_tally());
+                    modes.push(bits.take_evidence());
+                    if block.reference == Reference::Intra && (row == 0 || column == 0) {
+                        grey.push(index);
+                    }
                     if has_tokens {
-                        all_tokens.push(tokens.take_tally());
+                        all_tokens.push(tokens.take_evidence());
                     }
                 }
                 above_left = above;
@@ -199,6 +193,7 @@ impl State {
             has_surplus: has_tokens && used < tokens.len() / 2,
             modes,
             tokens: all_tokens,
+            grey,
             modes_fit: has_modes && is_plausible_end(bits.bits()),
             data: assembled(
                 tag,
@@ -239,6 +234,22 @@ impl State {
     }
 }
 
+/// The evidence of the modes together with that of all coefficients that can have been read with them.
+fn with_coefficients(modes: &[f32], tokens: &[f32]) -> impl Iterator<Item = f32> {
+    let (mut sum, mut best) = (0.0, 0.0);
+    let gains = tokens
+        .iter()
+        .copied()
+        .chain(std::iter::repeat(0.0))
+        .map(move |evidence| {
+            sum += evidence;
+            let gain = f32::max(sum - best, 0.0);
+            best += gain;
+            gain
+        });
+    modes.iter().zip(gains).map(|(modes, gain)| modes + gain)
+}
+
 /// A macroblock without any data of its own.
 fn write_plain(
     bits: &mut BoolEncoder,
@@ -276,78 +287,20 @@ fn assembled(tag: FrameTag, first: &[u8], tokens: &[Vec<u8>]) -> Option<Vec<u8>>
 
 #[cfg(all(test, feature = "containers"))]
 mod tests {
-    use std::{fs, path::Path};
-
     use crate::{
-        Cancel, Limits, containers,
-        decoders::{
-            common::{VideoDecoder, media::Packet},
-            vp8::Vp8Decoder,
-        },
+        Limits,
+        decoders::{common::damaging::assert_stand_ins_have_no_faults, vp8::Vp8Decoder},
     };
-
-    fn random(state: &mut u32) -> usize {
-        *state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
-        (*state >> 8) as usize
-    }
-
-    /// Changes a few bytes anywhere, cuts the end off or puts noise there.
-    fn damaged(data: &[u8], state: &mut u32) -> Vec<u8> {
-        let mut data = data.to_vec();
-        let place = random(state) % data.len();
-        match random(state) % 4 {
-            0 => data.truncate(place),
-            1 => data[place..].fill_with(|| random(state) as u8),
-            2 => data[place..].fill(0),
-            _ => data[place] ^= 1 << (random(state) % 8),
-        }
-        data
-    }
 
     #[test]
     fn stand_ins_have_no_faults() {
-        const ROUNDS: usize = 20;
-        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/vp8");
-        let mut state = 1;
-        let mut count = 0;
-        for name in [
-            "good.webm",
-            "partitions.mkv",
-            "alt_ref.webm",
-            "odd_size.webm",
-            "realtime.ivf",
-        ] {
-            let file = fs::read(corpus.join(name)).unwrap();
-            let mut demuxer = containers::open(&file, Limits::default(), &Cancel::default()).unwrap();
-            let packets: Vec<Packet<'_>> = std::iter::from_fn(|| demuxer.next_packet().unwrap()).collect();
-            for round in 0..ROUNDS {
-                let mut checker = Vp8Decoder::new(Limits::default());
-                checker.only_check();
-                let mut decoder = Vp8Decoder::new(Limits::default());
-                for (index, packet) in packets.iter().enumerate() {
-                    let mut packet = packet.clone();
-                    if index % 7 == round % 7 && !packet.data.is_empty() {
-                        packet.data = damaged(&packet.data, &mut state).into();
-                    }
-                    if checker.send(&packet).is_err() {
-                        let Some(stand_in) = checker.stand_in(&packet) else {
-                            let _faulty = decoder.send(&packet);
-                            continue;
-                        };
-                        packet.data = stand_in.data.into();
-                        count += 1;
-                        assert!(
-                            checker
-                                .unknown_share()
-                                .is_some_and(|share| (0.0..=1.0).contains(&share))
-                        );
-                        decoder.send(&packet).unwrap();
-                    } else {
-                        let _unnoticed = decoder.send(&packet);
-                    }
-                }
-            }
-        }
-        assert!(count > 100, "{count}");
+        let names = [
+            "vp8/good.webm",
+            "vp8/partitions.mkv",
+            "vp8/alt_ref.webm",
+            "vp8/odd_size.webm",
+            "vp8/realtime.ivf",
+        ];
+        assert_stand_ins_have_no_faults(&names, || Vp8Decoder::new(Limits::default()));
     }
 }

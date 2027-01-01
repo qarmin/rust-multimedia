@@ -329,7 +329,10 @@ fn repair_checked<'a>(data: &'a [u8], report: &Report, options: &RepairOptions) 
         any(feature = "mkv", feature = "flv", feature = "avi"),
         any(feature = "h264", feature = "hevc")
     ))]
-    if let Some(result) = undescribed::repair(data, options)? {
+    if let Some(result) = undescribed::repair(data, options)?
+        // sound alone is less than sound with pictures that are damaged
+        .filter(|result| result.frames_kept > 0 || flawed.is_none())
+    {
         options.control.finish();
         return Ok(Outcome::Repaired(Box::new(result)));
     }

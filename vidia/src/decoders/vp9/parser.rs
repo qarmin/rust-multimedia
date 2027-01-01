@@ -7,6 +7,7 @@ use super::{
     block::{BlockInfo, BlockSize, Interpolation, Mode, Partition, Reference, SUPERBLOCK, TransformSize, Vector},
     contexts::{self, Neighbours},
     header::FrameHeader,
+    knowledge::Knowledge,
     motion::Predictions,
     probabilities::{Modes, Probabilities, ReferenceMode, TransformMode},
     probability_tables::{KEY_PARTITION, KEY_UV_MODE, KEY_Y_MODE},
@@ -14,8 +15,9 @@ use super::{
     tables::{
         INTER_MODE_TREE, INTERPOLATION_TREE, INTRA_MODE_TREE, PARTITION_TREE, SIZE_GROUP, TRANSFORM_TREES, WIDTH_LOG2,
     },
+    tile_bits::TileBits,
 };
-use crate::decoders::common::bool_decoder::BoolDecoder;
+use crate::decoders::common::bool_decoder::Decisions;
 
 /// In 8x8 units.
 #[derive(Clone, Copy, Debug)]
@@ -38,12 +40,15 @@ pub(super) struct FrameContext<'a> {
     pub(super) previous_segments: &'a [u8],
     /// References that cannot be used, only told when no samples are made and nobody else would notice.
     pub(super) lacks_references: [bool; 3],
+    /// Only when no samples are made and somebody asks for it.
+    pub(super) knowledge: Option<Knowledge<'a>>,
 }
 
 /// Flags of the 4x4 units on a side of the current blocks for each plane: whether they had coefficients.
 pub(super) type NonzeroRow = [Vec<bool>; 3];
 
 /// Contexts from the blocks above, kept over the whole width.
+#[derive(Clone)]
 pub(super) struct AboveContexts {
     pub(super) nonzero: NonzeroRow,
     partition: Vec<u8>,
@@ -69,9 +74,9 @@ pub(super) struct LeftContexts {
     segment_predicted: [bool; SUPERBLOCK],
 }
 
-pub(super) struct Parser<'a> {
+pub(super) struct Parser<'a, B> {
     pub(super) frame: &'a FrameContext<'a>,
-    pub(super) bits: BoolDecoder<'a>,
+    pub(super) bits: B,
     pub(super) counts: &'a mut Counts,
     /// Of the whole frame, row by row.
     pub(super) blocks: &'a mut [BlockInfo],
@@ -101,7 +106,7 @@ pub(super) trait ReadTree {
     fn tree(&mut self, tree: &[i8], probabilities: &[u8]) -> usize;
 }
 
-impl ReadTree for BoolDecoder<'_> {
+impl<D: Decisions> ReadTree for D {
     fn tree(&mut self, tree: &[i8], probabilities: &[u8]) -> usize {
         let mut node = 0;
         loop {
@@ -114,7 +119,7 @@ impl ReadTree for BoolDecoder<'_> {
     }
 }
 
-impl Parser<'_> {
+impl<B: TileBits> Parser<'_, B> {
     const fn index(&self, place: Place) -> usize {
         place.row * self.frame.columns + place.column
     }
@@ -229,7 +234,7 @@ impl Parser<'_> {
                 let above = &mut self.above.segment_predicted[place.column..][..size.columns()];
                 let left = &mut self.left.segment_predicted[place.row % SUPERBLOCK..][..size.rows()];
                 let context = usize::from(above[0]) + usize::from(left[0]);
-                let is_predicted = self.bits.bool(probabilities[context]);
+                let is_predicted = self.bits.bool_or(probabilities[context], true);
                 above.fill(is_predicted);
                 left.fill(is_predicted);
                 if is_predicted {
@@ -251,7 +256,7 @@ impl Parser<'_> {
             return true;
         }
         let context = contexts::skip(near);
-        let skip = self.bits.bool(self.frame.probabilities.skip[context]);
+        let skip = self.bits.bool_or(self.frame.probabilities.skip[context], true);
         self.counts.skip[context][usize::from(skip)] += 1;
         skip
     }
@@ -335,7 +340,7 @@ impl Parser<'_> {
             return reference != Reference::None;
         }
         let context = contexts::is_inter(near);
-        let is_inter = self.bits.bool(self.frame.probabilities.is_inter[context]);
+        let is_inter = self.bits.bool_or(self.frame.probabilities.is_inter[context], true);
         self.counts.is_inter[context][usize::from(is_inter)] += 1;
         is_inter
     }

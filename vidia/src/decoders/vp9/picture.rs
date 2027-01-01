@@ -275,6 +275,7 @@ impl Sample for u16 {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct PlaneBuffer<S> {
     /// Whole superblocks, so that blocks at the edges need no special care.
     pub(super) samples: Vec<S>,
@@ -326,6 +327,8 @@ pub(super) struct Picture {
     pub(super) size: Size,
     pub(super) format: Format,
     pub(super) samples: Samples,
+    /// Of the 8x8 units, see [`Knowledge`](super::knowledge::Knowledge). Empty when nobody asked.
+    pub(super) known: Vec<bool>,
 }
 
 impl Picture {

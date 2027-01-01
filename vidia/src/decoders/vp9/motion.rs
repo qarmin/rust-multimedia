@@ -6,6 +6,7 @@ use super::{
     parser::{Parser, Place, ReadTree},
     probabilities::VectorProbabilities,
     tables::{VECTOR_CANDIDATES, VECTOR_CLASS_TREE, VECTOR_FRACTION_TREE, VECTOR_JOINT_TREE},
+    tile_bits::TileBits,
 };
 
 /// How far a predicted vector may point out of the picture, in eighths of a sample.
@@ -116,7 +117,7 @@ pub(super) struct Predictions {
     pub(super) near: Vector,
 }
 
-impl Parser<'_> {
+impl<B: TileBits> Parser<'_, B> {
     fn clamp_vector(&self, vector: Vector, place: Place, size: BlockSize, border: i32) -> Vector {
         let clamp = |value: i16, position: usize, length: usize, end: usize| {
             let before = -(position as i32 * 64);

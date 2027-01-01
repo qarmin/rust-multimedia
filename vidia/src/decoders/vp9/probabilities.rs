@@ -7,7 +7,7 @@ use super::{
     probability_tables as defaults,
     tables::UPDATE_ORDER,
 };
-use crate::decoders::common::bool_decoder::BoolDecoder;
+use crate::decoders::common::bool_decoder::Decisions;
 
 /// Of an update being present.
 const NO_UPDATE: u8 = 252;
@@ -135,7 +135,7 @@ pub(super) struct Modes {
 
 /// Number of the step, small ones coded shorter.
 #[expect(clippy::same_functions_in_if_condition, reason = "each call reads the next bit")]
-fn read_step(bits: &mut BoolDecoder<'_>) -> usize {
+fn read_step(bits: &mut impl Decisions) -> usize {
     let value = if !bits.flag() {
         bits.literal(4)
     } else if !bits.flag() {
@@ -176,7 +176,7 @@ fn apply_step(probability: u8, step: usize) -> u8 {
     result as u8
 }
 
-fn update<'a>(bits: &mut BoolDecoder<'_>, probabilities: impl IntoIterator<Item = &'a mut u8>) {
+fn update<'a>(bits: &mut impl Decisions, probabilities: impl IntoIterator<Item = &'a mut u8>) {
     for probability in probabilities {
         if bits.bool(NO_UPDATE) {
             *probability = apply_step(*probability, read_step(bits));
@@ -184,7 +184,7 @@ fn update<'a>(bits: &mut BoolDecoder<'_>, probabilities: impl IntoIterator<Item 
     }
 }
 
-fn update_vector<'a>(bits: &mut BoolDecoder<'_>, probabilities: impl IntoIterator<Item = &'a mut u8>) {
+fn update_vector<'a>(bits: &mut impl Decisions, probabilities: impl IntoIterator<Item = &'a mut u8>) {
     for probability in probabilities {
         if bits.bool(NO_UPDATE) {
             *probability = (bits.literal(7) << 1 | 1) as u8;
@@ -192,7 +192,7 @@ fn update_vector<'a>(bits: &mut BoolDecoder<'_>, probabilities: impl IntoIterato
     }
 }
 
-fn read_transform_mode(bits: &mut BoolDecoder<'_>, is_lossless: bool) -> TransformMode {
+fn read_transform_mode(bits: &mut impl Decisions, is_lossless: bool) -> TransformMode {
     if is_lossless {
         return TransformMode::UpTo(TransformSize::T4x4);
     }
@@ -204,7 +204,7 @@ fn read_transform_mode(bits: &mut BoolDecoder<'_>, is_lossless: bool) -> Transfo
     }
 }
 
-fn read_reference_mode(bits: &mut BoolDecoder<'_>, sign_bias: [bool; 4]) -> ReferenceMode {
+fn read_reference_mode(bits: &mut impl Decisions, sign_bias: [bool; 4]) -> ReferenceMode {
     let [_, last, golden, alternate] = sign_bias;
     let allows_compound = last != golden || last != alternate;
     if !allows_compound || !bits.flag() {
@@ -217,7 +217,7 @@ fn read_reference_mode(bits: &mut BoolDecoder<'_>, sign_bias: [bool; 4]) -> Refe
 }
 
 impl Probabilities {
-    pub(super) fn read_updates(&mut self, bits: &mut BoolDecoder<'_>, header: &FrameHeader) -> Modes {
+    pub(super) fn read_updates(&mut self, bits: &mut impl Decisions, header: &FrameHeader) -> Modes {
         let transform = read_transform_mode(bits, header.quantization.is_lossless());
         if transform == TransformMode::ByBlock {
             for largest in 1..self.transform.len() {
@@ -264,7 +264,7 @@ impl Probabilities {
         }
     }
 
-    fn read_vector_updates(&mut self, bits: &mut BoolDecoder<'_>, high_precision: bool) {
+    fn read_vector_updates(&mut self, bits: &mut impl Decisions, high_precision: bool) {
         update_vector(bits, &mut self.vector_joint);
         for axis in &mut self.vector {
             update_vector(bits, [&mut axis.sign]);

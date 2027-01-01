@@ -1,6 +1,8 @@
 //! Several frames in one packet, VP9 bitstream specification, annex B.
 
 const MARKER: u8 = 0b110;
+const MOST_FRAMES: usize = 8;
+const MOST_SIZE_BYTES: usize = 4;
 const FAULT: &str = "VP9 superframe index";
 
 /// The frames of a packet and what is wrong with their index.
@@ -42,6 +44,26 @@ pub(super) fn split(data: &[u8]) -> (Vec<&[u8]>, Option<&'static str>) {
     (frames, fault)
 }
 
+/// The packet of some frames.
+pub(super) fn join(frames: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let mut data = frames.concat();
+    if frames.len() > 1 {
+        let largest = frames.iter().map(Vec::len).max()?;
+        let size_bytes = largest.max(1).ilog2() as usize / 8 + 1;
+        let last = frames.len() - 1;
+        if last > MOST_FRAMES - 1 || size_bytes > MOST_SIZE_BYTES {
+            return None;
+        }
+        let marker = MARKER << 5 | ((size_bytes - 1) << 3 | last) as u8;
+        data.push(marker);
+        for frame in frames {
+            data.extend(&frame.len().to_le_bytes()[..size_bytes]);
+        }
+        data.push(marker);
+    }
+    Some(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +74,18 @@ mod tests {
         let packet = [1, 2, 3, marker, 1, 2, marker];
         assert_eq!(split(&packet), (vec![&[1][..], &[2, 3]], None));
         assert_eq!(split(&packet[..3]), (vec![&[1, 2, 3][..]], None));
+    }
+
+    #[test]
+    fn joined_frames_are_divided_again() {
+        let frames = [vec![1], vec![2; 300], vec![3, 4]];
+        for count in 1..=frames.len() {
+            let packet = join(&frames[..count]).unwrap();
+            assert_eq!(
+                split(&packet),
+                (frames[..count].iter().map(Vec::as_slice).collect(), None)
+            );
+        }
     }
 
     #[test]

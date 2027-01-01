@@ -100,12 +100,12 @@ pub trait VideoDecoder {
     }
 
     /// Share of the last picture that neither its data nor an earlier picture tells, where lost parts were left out of it by
-    /// [`stand_in`](Self::stand_in). Only decoders that [only check](Self::only_check) know it, and of those only that of VP8.
+    /// [`stand_in`](Self::stand_in). Only decoders that [only check](Self::only_check) know it, and of those only those of VP8 and VP9.
     fn unknown_share(&self) -> Option<f64> {
         None
     }
 
-    /// The same packet with a picture that is decoded, as others need it, but not shown.
+    /// The same packet with a picture that is decoded, as others need it, but not shown. `None` where that changes how the next ones are read.
     fn hidden(&self, _data: &[u8]) -> Option<Vec<u8>> {
         None
     }
