@@ -24,7 +24,6 @@ mod decoder;
 #[cfg(any(feature = "vp8", feature = "vp9"))]
 pub mod desync;
 pub mod dv;
-pub mod erased;
 pub mod error;
 pub mod float_transform;
 pub mod guessing;

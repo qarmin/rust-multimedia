@@ -151,7 +151,12 @@ fn decode_lossy(vp8: &[u8], alpha: Option<&[u8]>, options: &DecodeOptions, rgb_o
         .scale
         .integer_factor()
         .is_some_and(|f| f >= UNFILTERED_MIN_FACTOR);
-    let frame = Vp8Decoder::decode_frame_with(vp8, options.partial, !shrunk).map_err(corrupt)?;
+    let frame = if options.partial {
+        Vp8Decoder::decode_damaged_frame(vp8, !shrunk, MAX_PARTITION_FLUSH_BYTES)
+    } else {
+        Vp8Decoder::decode_frame_with(vp8, false, !shrunk)
+    };
+    let frame = frame.map_err(corrupt)?;
     check_left_over(frame.unused_bytes, MAX_PARTITION_FLUSH_BYTES, options)?;
     let (width, height) = (u32::from(frame.width), u32::from(frame.height));
     options.limits.check(width, height, 4, 1)?;
@@ -231,6 +236,14 @@ fn still_bitstream(chunks: &Chunks, options: &DecodeOptions, rgb_ok: bool) -> Re
     }
     let lossy = find(b"VP8 ").ok_or_else(|| corrupt("no image data"))?;
     decode_bitstream(*b"VP8 ", lossy, find(b"ALPH"), options, rgb_ok)
+}
+
+/// Whether a damaged file has one picture, and that a lossy one.
+pub(crate) fn is_lossy_still(bytes: &[u8]) -> bool {
+    riff_chunks(bytes, true).is_ok_and(|chunks| {
+        let has = |kind: &[u8; 4]| chunks.iter().any(|chunk| &chunk.0 == kind);
+        !animated(&chunks, true) && !has(b"VP8L") && has(b"VP8 ")
+    })
 }
 
 /// With `partial`, ANMF chunks make the file animated even when the VP8X header is missing or its animation flag is damaged.

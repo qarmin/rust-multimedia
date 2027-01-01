@@ -3,12 +3,12 @@
 use core::ops::Range;
 
 use super::{
-    Bitstream, Chunks, DecodeOptions, decode_bitstream, frame_bounds, plausible_fourcc, push_chunk, riff,
-    riff_sub_chunks, still_bitstream, u24,
+    Bitstream, Chunks, DecodeOptions, MAX_PARTITION_FLUSH_BYTES, decode_bitstream, frame_bounds, plausible_fourcc,
+    push_chunk, riff, riff_sub_chunks, still_bitstream, u24,
 };
 use crate::{
     FillMode, Limits,
-    codecs::vp8l_enc,
+    codecs::{vp8l_enc, webp_lossy},
     prelude::*,
     repair::{FrameCounts, RewrittenFrames},
     report::separately,
@@ -130,6 +130,46 @@ fn outer_chunks(bytes: &[u8]) -> (Vec<Chunk>, bool) {
         }
     }
     (chunks, is_gapless)
+}
+
+/// The file without wrong bits that were found in its lossy pictures, and whether no other bits could have been the wrong ones; `None` when
+/// there are none.
+pub(crate) fn corrected(bytes: &[u8], limits: &Limits) -> Option<(Vec<u8>, bool)> {
+    let options = DecodeOptions {
+        limits: *limits,
+        strict: true,
+        ..DecodeOptions::default()
+    };
+    let mut fixed = None::<Vec<u8>>;
+    let mut is_certain = true;
+    for chunk in outer_chunks(bytes).0 {
+        let frame = &bytes[chunk.body.clone()];
+        let picture = match chunk.tag {
+            LOSSY => chunk.body,
+            FRAME => {
+                let Some(found) = lossy_part(frame) else { continue };
+                chunk.body.start + found.start..chunk.body.start + found.end
+            }
+            _ => continue,
+        };
+        let data = &bytes[picture.clone()];
+        if stated_size(LOSSY, data).is_none() || decode_bitstream(LOSSY, data, None, &options, true).is_ok() {
+            continue;
+        }
+        if let Some(right) = webp_lossy::corrected::corrected(data, MAX_PARTITION_FLUSH_BYTES) {
+            fixed.get_or_insert_with(|| bytes.to_vec())[picture].copy_from_slice(&right.data);
+            is_certain &= right.is_certain;
+        }
+    }
+    Some((fixed?, is_certain))
+}
+
+/// Where the lossy bitstream of a frame is in it.
+fn lossy_part(frame: &[u8]) -> Option<Range<usize>> {
+    let inner = riff_sub_chunks(frame.get(FRAME_HEADER_LEN..)?);
+    let data = inner.iter().find(|chunk| chunk.0 == LOSSY)?.1;
+    let start = data.as_ptr().addr() - frame.as_ptr().addr();
+    Some(start..start + data.len())
 }
 
 /// The place, time and flags of a frame as they are in front of its bitstream.

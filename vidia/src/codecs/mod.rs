@@ -117,7 +117,6 @@ use crate::decoders::vp8;
 use crate::decoders::vp9;
 use crate::{
     decoders::common::{
-        erased::erased_part,
         interrupt,
         links::{Follower, Need},
     },
@@ -362,7 +361,7 @@ impl VideoDecoder for Guarded {
         let result = self.run(packet.offset, |inner| inner.send_needed(packet, needs));
         self.joined_from = matches!(packet.data, Cow::Owned(_)).then_some(packet.offset);
         result.map_err(|error| self.placed(error))?;
-        if may_hide_zeros(self.video.codec) && erased_part(&packet.data).is_some() {
+        if may_hide_zeros(self.video.codec) && imagia::desync::erased_part(&packet.data).is_some() {
             return Err(Error::Malformed {
                 what: "long run of zeros in compressed data",
                 offset: packet.offset,

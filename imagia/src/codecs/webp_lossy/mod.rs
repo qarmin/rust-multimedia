@@ -1,6 +1,6 @@
 //! VP8 key frame decoder and encoder, vendored from image-webp 0.2.5 (MIT OR Apache-2.0, Copyright the image-rs contributors;
 //! licences in `LICENSE_THIRD_PARTY` (image-webp)). Changes: `support.rs` replaces the crate-level error types and byteorder-lite, the
-//! benchmark modules are removed, import paths are adapted, and the encoder's RGB to YUV conversion (`yuv.rs`) pads odd and partial-macroblock edges by repeating the last pixel and converts grey values with the luma matrix, `idct4x4` fills a block with only a DC coefficient directly, the fancy upsampling of a row computes its chroma before converting, and `decode_frame_with` can skip the loop filter and tells how many bytes were left over, and the tokens of a block are read in one loop on one copy of the bit reader state like libwebp's `GetCoeffs`, and the normal loop filter and the inverse DCT have SSE2 versions (`loop_filter_sse2.rs`, `transform_sse2.rs`), the inverse DCT added straight to the prediction like libwebp's `TransformAdd`. See LICENSE_THIRD_PARTY.
+//! benchmark modules are removed, import paths are adapted, and the encoder's RGB to YUV conversion (`yuv.rs`) pads odd and partial-macroblock edges by repeating the last pixel and converts grey values with the luma matrix, `idct4x4` fills a block with only a DC coefficient directly, the fancy upsampling of a row computes its chroma before converting, and damage is found and single wrong bits are put right (`faults.rs`, `corrected.rs`, and the tracing of `arithmetic_decoder.rs`), and `decode_frame_with` can skip the loop filter and tells how many bytes were left over, and the tokens of a block are read in one loop on one copy of the bit reader state like libwebp's `GetCoeffs`, and the normal loop filter and the inverse DCT have SSE2 versions (`loop_filter_sse2.rs`, `transform_sse2.rs`), the inverse DCT added straight to the prediction like libwebp's `TransformAdd`. See LICENSE_THIRD_PARTY.
 #![allow(
     dead_code,
 
@@ -31,6 +31,8 @@ const PARTITION_LOOKAHEAD_BYTES: usize = 12;
 mod arithmetic_decoder;
 mod arithmetic_encoder;
 mod common;
+pub(crate) mod corrected;
+mod faults;
 pub(crate) mod encoder;
 mod loop_filter;
 #[cfg(target_arch = "x86_64")]
@@ -167,6 +169,9 @@ pub struct Frame {
 
     /// The most bytes left over in one of the partitions
     pub(crate) unused_bytes: usize,
+
+    /// Whether data was missing and a part of the picture had to be filled
+    has_gaps: bool,
 
     pub(crate) version: u8,
 
@@ -1180,7 +1185,26 @@ impl<R: Read> Vp8Decoder<R> {
     pub fn decode_frame_with(r: R, partial: bool, loop_filter: bool) -> Result<Frame, DecodingError> {
         let mut decoder = Self::new(r);
         decoder.partial = partial;
-        decoder.decode_frame_(partial, loop_filter)
+        decoder.decode_frame_(partial, loop_filter, None)
+    }
+
+    /// [`Self::decode_frame_with`] `partial` for a frame that is likely damaged: what follows a fault is not shown, when more than
+    /// `flush_bytes` are left over or some are missing.
+    pub fn decode_damaged_frame(r: R, loop_filter: bool, flush_bytes: usize) -> Result<Frame, DecodingError>
+    where
+        R: Clone,
+    {
+        let frame = Self::decode_frame_with(r.clone(), true, loop_filter)?;
+        if !frame.has_gaps && frame.unused_bytes <= flush_bytes {
+            return Ok(frame);
+        }
+        let loss = Self::find_loss(r.clone(), flush_bytes)?;
+        if loss.modes == 0 || loss.tokens[0] == 0 {
+            return Err(DecodingError::BitStreamError);
+        }
+        let mut decoder = Self::new(r);
+        decoder.partial = true;
+        decoder.decode_frame_(true, loop_filter, Some(loss))
     }
 
     fn clear_complexity(&mut self, mb: &MacroBlock, mbx: usize) {
@@ -1210,7 +1234,7 @@ impl<R: Read> Vp8Decoder<R> {
         }
     }
 
-    fn decode_frame_(mut self, partial: bool, loop_filter: bool) -> Result<Frame, DecodingError> {
+    fn decode_frame_(mut self, partial: bool, loop_filter: bool, loss: Option<faults::Loss>) -> Result<Frame, DecodingError> {
         self.read_frame_header()?;
 
         let mut dead = [false; 8];
@@ -1223,6 +1247,22 @@ impl<R: Read> Vp8Decoder<R> {
             self.left = PreviousMacroBlock::default();
 
             for mbx in 0..self.mbwidth as usize {
+                if let Some(loss) = loss {
+                    let index = mby * self.mbwidth as usize + mbx;
+                    if index >= loss.modes {
+                        note_bad(&mut first_bad_row, mby);
+                        break 'rows;
+                    }
+                    // with a single partition nothing behind the fault is known
+                    if index >= loss.tokens[p] && self.num_partitions == 1 {
+                        note_bad(&mut first_bad_row, mby);
+                        break 'rows;
+                    }
+                    if index >= loss.tokens[p] && !dead[p] {
+                        dead[p] = true;
+                        note_bad(&mut first_bad_row, mby);
+                    }
+                }
                 let mut mb = match self.read_macroblock_header(mbx) {
                     Ok(mb) => mb,
                     Err(_) if partial && !self.macroblocks.is_empty() => {
@@ -1275,6 +1315,7 @@ impl<R: Read> Vp8Decoder<R> {
         self.fill_gray_from(decoded);
         if partial {
             let first_bad_row = first_bad_row.or((decoded < self.mbwidth as usize * self.mbheight as usize).then(|| decoded / self.mbwidth as usize));
+            self.frame.has_gaps = first_bad_row.is_some();
             if let Some(row) = first_bad_row {
                 let height = usize::from(self.frame.height);
                 crate::report::record_rows((row * 16).saturating_sub(RECONSTRUCTION_REACH).min(height), height);

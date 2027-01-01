@@ -169,6 +169,21 @@ fn corrected_png(_: &Decode<'_>) -> Option<Vec<u8>> {
     None
 }
 
+/// A WebP file with the wrong bits put right that make noise of a lossy picture, and whether these were certainly the wrong ones.
+#[cfg(feature = "webp")]
+fn corrected_webp(decode: &Decode<'_>) -> Option<(Vec<u8>, bool)> {
+    let (bytes, forced) = decode.input();
+    let format = forced.or_else(|| Format::detect(bytes))?;
+    (format == Format::Webp)
+        .then(|| crate::codecs::webp::rewrite::corrected(bytes, &decode.current_limits()))
+        .flatten()
+}
+
+#[cfg(not(feature = "webp"))]
+fn corrected_webp(_: &Decode<'_>) -> Option<(Vec<u8>, bool)> {
+    None
+}
+
 /// The damaged PNG with the palette, the depth and the chunks that it had, when that gives a file that decodes strictly.
 #[cfg(feature = "png")]
 fn repaired_png_rows(bytes: &[u8], fill: FillMode, limits: &crate::Limits) -> Option<(Vec<u8>, Extent)> {
@@ -275,14 +290,17 @@ impl Decode<'_> {
         }
     }
 
-    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks, after wrong bits that its checksums tell were put right, and with the rows behind damage, whose brightness can be a guess; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. The strips of a TIFF file whose directory is lost, as it mostly is when the end of the file is cut off, are read with a size and a form that the samples lead to, see [`Repaired::description`]. Bytes without any header are taken for the rows of an uncompressed bitmap only when [`Decode::format`] says [`Format::Bmp`], see [`Repaired::description`]. A file with no recoverable picture gives the error of the partial decode.
+    /// Reads as much of a damaged file as [`Decode::partial`] gets and writes the picture back as a valid file of the same format (a JPEG from its coefficients with `FillMode::Gray`, at quality 95 otherwise; a PNG with its own palette, depth and chunks, after wrong bits that its checksums tell were put right, and with the rows behind damage, whose brightness can be a guess; a lossy WebP after single wrong bits were put right that make noise of everything behind them; the frames of GIF, animated PNG and WebP files one by one, whole ones as they are stored; ICO, ICNS, AVIF, SVG, camera raw and DICOM RLE as PNG; see [`Repaired::lossless`]), with the rows after the recovered extent filled by `fill` and the EXIF, XMP and ICC of the file kept where the new format can hold them and they describe the new picture (not the CMYK profile of a picture written as RGB). [`Decode::orient`], [`Decode::to_srgb`], [`Decode::keep_cmyk`] and [`Decode::scale`] are ignored. An intact file comes back unchanged, a tolerated one (bad checksums, trailing data) is rewritten. Parts of a baseline JPEG or a TIFF that are at the wrong place because bytes in front of them are lost, added or changed are put back where they fit; a file of an unknown format is searched for a picture. The strips of a TIFF file whose directory is lost, as it mostly is when the end of the file is cut off, are read with a size and a form that the samples lead to, see [`Repaired::description`]. Bytes without any header are taken for the rows of an uncompressed bitmap only when [`Decode::format`] says [`Format::Bmp`], see [`Repaired::description`]. A file with no recoverable picture gives the error of the partial decode.
     pub fn repair(self, fill: FillMode) -> Result<Repaired> {
-        if let Some(file) = corrected_png(&self)
+        let corrected = corrected_png(&self).map(|file| (file, true));
+        if let Some((file, is_certain)) = corrected.or_else(|| corrected_webp(&self))
             && let Ok(mut repaired) = self.with_input(&file).repair_as_it_is(fill)
         {
-            if repaired.verdict == Verdict::Intact {
-                repaired.verdict = Verdict::Tolerated;
-            }
+            repaired.verdict = match repaired.verdict {
+                Verdict::Intact | Verdict::Tolerated if !is_certain => Verdict::Partial,
+                Verdict::Intact => Verdict::Tolerated,
+                other => other,
+            };
             return Ok(repaired);
         }
         self.repair_as_it_is(fill)
@@ -427,6 +445,16 @@ fn rows_before_empty_end(image: &Image) -> usize {
     }
 }
 
+#[cfg(feature = "webp")]
+fn is_lossy_webp(bytes: &[u8], format: Format) -> bool {
+    format == Format::Webp && crate::codecs::webp::is_lossy_still(bytes)
+}
+
+#[cfg(not(feature = "webp"))]
+fn is_lossy_webp(_: &[u8], _: Format) -> bool {
+    false
+}
+
 /// The picture of `report` as a new file of `format`, with the metadata of `bytes`.
 fn written_back(
     bytes: &[u8],
@@ -441,7 +469,10 @@ fn written_back(
     {
         extent.valid_rows = extent.valid_rows.max(rows_before_empty_end(image));
     }
-    report.fill_unrecovered(fill);
+    // the row of blocks in which damage begins is right up to there, and the decoder leaves the rest gray
+    if fill != FillMode::Gray || !is_lossy_webp(bytes, format) {
+        report.fill_unrecovered(fill);
+    }
     let image = report
         .image
         .ok_or_else(|| report.partial_error.unwrap_or(Error::UnknownFormat))?;

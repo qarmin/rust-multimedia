@@ -3,6 +3,7 @@ use crate::prelude::*;
 use super::TreeNode;
 use super::common::{COEFF_BANDS, DCT_CAT_BASE, PROB_DCT_CAT, ZIGZAG};
 use super::support::DecodingError;
+use crate::desync::{Habits, erased_part};
 
 #[must_use]
 #[repr(transparent)]
@@ -55,6 +56,37 @@ pub(crate) struct ArithmeticDecoder {
     state: State,
     final_bytes: [u8; 3],
     final_bytes_remaining: i8,
+    trace: Option<Box<Trace>>,
+}
+
+/// The place of a traced decoder in its data.
+pub(crate) struct Mark {
+    state: State,
+    final_bytes: [u8; 3],
+    final_bytes_remaining: i8,
+    next_chunk: usize,
+    habits: Habits,
+}
+
+/// Keeps count of the decisions, for a decoder that [`ArithmeticDecoder::trace`] was called on.
+struct Trace {
+    /// Those of the decoder, which has none then, so that it reads every decision in the slow way.
+    chunks: Box<[[u8; 4]]>,
+    next_chunk: usize,
+    len: usize,
+    /// Where the data ends that can be right.
+    end: usize,
+    habits: Habits,
+    evidence: f32,
+    /// Only decisions count that come from bytes behind this one.
+    silent_bytes: usize,
+}
+
+#[cfg(test)]
+impl core::fmt::Debug for Trace {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Trace").field("next_chunk", &self.next_chunk).finish_non_exhaustive()
+    }
 }
 
 #[cfg_attr(test, derive(Debug))]
@@ -86,6 +118,7 @@ impl ArithmeticDecoder {
             state,
             final_bytes: [0; 3],
             final_bytes_remaining: Self::FINAL_BYTES_REMAINING_EOF,
+            trace: None,
         }
     }
 
@@ -120,8 +153,87 @@ impl ArithmeticDecoder {
             state,
             final_bytes,
             final_bytes_remaining,
+            trace: None,
         };
         Ok(())
+    }
+
+    /// From now on [`Self::take_evidence`] tells whether what is read can be a picture. See [`Habits::new`] for `strength`.
+    pub(crate) fn trace(&mut self, strength: f32) {
+        let chunks = core::mem::take(&mut self.chunks);
+        let bytes = chunks.as_flattened();
+        let len = bytes.len() + usize::try_from(self.final_bytes_remaining).unwrap_or(0);
+        self.trace = Some(Box::new(Trace {
+            next_chunk: self.state.chunk_index,
+            len,
+            end: erased_part(bytes).unwrap_or(len),
+            habits: Habits::new(strength),
+            evidence: 0.0,
+            silent_bytes: 0,
+            chunks,
+        }));
+        // behind the end, so that no fast read is valid
+        self.state.chunk_index = 1;
+    }
+
+    /// For a traced decoder whose evidence was taken.
+    pub(crate) fn mark(&self) -> Mark {
+        let (next_chunk, habits) = self.trace.as_ref().map_or((0, Habits::new(0.0)), |trace| (trace.next_chunk, trace.habits));
+        Mark {
+            state: self.state,
+            final_bytes: self.final_bytes,
+            final_bytes_remaining: self.final_bytes_remaining,
+            next_chunk,
+            habits,
+        }
+    }
+
+    pub(crate) fn return_to(&mut self, mark: &Mark) {
+        self.state = mark.state;
+        self.final_bytes = mark.final_bytes;
+        self.final_bytes_remaining = mark.final_bytes_remaining;
+        if let Some(trace) = &mut self.trace {
+            trace.next_chunk = mark.next_chunk;
+            trace.habits = mark.habits;
+            trace.evidence = 0.0;
+        }
+    }
+
+    /// From now on only decisions count as evidence that bytes behind so many take part in.
+    pub(crate) fn count_behind(&mut self, bytes: usize) {
+        if let Some(trace) = &mut self.trace {
+            trace.silent_bytes = bytes;
+        }
+    }
+
+    /// Changes bits of traced data that were not loaded yet; `false` when the byte is none of a whole chunk.
+    pub(crate) fn flip(&mut self, byte: usize, mask: u8) -> bool {
+        let bytes = self.trace.as_mut().and_then(|trace| trace.chunks.as_flattened_mut().get_mut(byte));
+        bytes.map(|byte| *byte ^= mask).is_some()
+    }
+
+    /// The bytes of traced data that changes no longer have an effect on.
+    pub(crate) fn loaded_bytes(&self) -> usize {
+        self.len() - self.unread_bytes().min(self.len())
+    }
+
+    pub(crate) fn consumed_bytes(&self) -> usize {
+        self.len() - self.unused_bytes().min(self.len())
+    }
+
+    /// The bytes that [`Self::trace`] found.
+    pub(crate) fn len(&self) -> usize {
+        self.trace.as_ref().map_or(0, |trace| trace.len)
+    }
+
+    /// How much speaks for a picture in what was read since the last call, against it below zero.
+    pub(crate) fn take_evidence(&mut self) -> f32 {
+        self.trace.as_mut().map_or(0.0, |trace| core::mem::take(&mut trace.evidence))
+    }
+
+    /// Whether everything that was read of traced data can be right.
+    pub(crate) fn is_within_data(&self) -> bool {
+        self.trace.as_ref().is_none_or(|trace| self.consumed_bytes() <= trace.end)
     }
 
     /// Start a span of reading operations from the buffer, without stopping
@@ -292,7 +404,11 @@ impl ArithmeticDecoder {
 
     /// Bytes of the buffer not loaded into the decoder yet.
     pub(crate) fn unread_bytes(&self) -> usize {
-        let whole = self.chunks.len().saturating_sub(self.state.chunk_index) * 4;
+        let (len, next) = match &self.trace {
+            Some(trace) => (trace.chunks.len(), trace.next_chunk),
+            None => (self.chunks.len(), self.state.chunk_index),
+        };
+        let whole = len.saturating_sub(next) * 4;
         whole + usize::try_from(self.final_bytes_remaining).unwrap_or(0)
     }
 
@@ -307,9 +423,13 @@ impl ArithmeticDecoder {
 
     fn cold_read_bit(&mut self, probability: u8) -> BitResult<bool> {
         if self.state.bit_count < 0 {
-            if let Some(chunk) = self.chunks.get(self.state.chunk_index).copied() {
+            let (chunks, next) = match &mut self.trace {
+                Some(trace) => (&trace.chunks, &mut trace.next_chunk),
+                None => (&self.chunks, &mut self.state.chunk_index),
+            };
+            if let Some(chunk) = chunks.get(*next).copied() {
                 let v = u32::from_be_bytes(chunk);
-                self.state.chunk_index += 1;
+                *next += 1;
                 self.state.value <<= 32;
                 self.state.value |= u64::from(v);
                 self.state.bit_count += 32;
@@ -322,6 +442,7 @@ impl ArithmeticDecoder {
         }
         debug_assert!(self.state.bit_count >= 0);
 
+        let range = self.state.range;
         let probability = u32::from(probability);
         let split = 1 + (((self.state.range - 1) * probability) >> 8);
         let bigsplit = u64::from(split) << self.state.bit_count;
@@ -346,6 +467,14 @@ impl ArithmeticDecoder {
         self.state.bit_count -= shift as i32;
         debug_assert!(self.state.range >= 128);
 
+        let consumed = if self.trace.is_some() { self.consumed_bytes() } else { 0 };
+        // an even decision tells nothing about a picture
+        if let Some(trace) = &mut self.trace
+            && probability != 128
+        {
+            let gain = trace.habits.gain(retval, probability as u8, split, range);
+            trace.evidence += if consumed > trace.silent_bytes { gain } else { 0.0 };
+        }
         BitResult::ok(retval)
     }
 

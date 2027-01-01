@@ -1,6 +1,6 @@
 use core::cell::Cell;
 
-use crate::{Decode, Error, ErrorKind, Image, Result, prelude::*};
+use crate::{Decode, Error, ErrorKind, Format, Image, Result, prelude::*};
 
 crate::sync::local_static! {
     static EXTENT: Cell<Option<Option<Extent>>> = Cell::new(None);
@@ -276,18 +276,32 @@ impl Decode<'_> {
         };
         let error = match self.clone().strict(false).partial(false).run() {
             Ok(image) => {
-                if strict_error.kind() == ErrorKind::Truncated
-                    && let (Ok(image), Some(extent)) = self.run_partial()
-                    && extent.valid_rows < extent.total_rows
-                {
-                    return DecodeReport {
-                        verdict: Verdict::Partial,
-                        image: Some(image),
-                        strict_error: Some(strict_error),
-                        error: None,
-                        partial_error: None,
-                        extent: Some(extent),
-                    };
+                // no decoder of lossy WebP notices damage, other than by what it leaves over
+                let is_webp = self.is_webp();
+                if is_webp || strict_error.kind() == ErrorKind::Truncated {
+                    match self.run_partial() {
+                        (Ok(image), Some(extent)) if extent.valid_rows < extent.total_rows => {
+                            return DecodeReport {
+                                verdict: Verdict::Partial,
+                                image: Some(image),
+                                strict_error: Some(strict_error),
+                                error: None,
+                                partial_error: None,
+                                extent: Some(extent),
+                            };
+                        }
+                        (Err(e), _) if is_webp => {
+                            return DecodeReport {
+                                verdict: Verdict::Lost,
+                                image: None,
+                                strict_error: Some(strict_error),
+                                error: None,
+                                partial_error: Some(e),
+                                extent: None,
+                            };
+                        }
+                        _ => {}
+                    }
                 }
                 return DecodeReport {
                     verdict: Verdict::Tolerated,
@@ -319,6 +333,11 @@ impl Decode<'_> {
                 extent: None,
             },
         }
+    }
+
+    fn is_webp(&self) -> bool {
+        let (bytes, forced) = self.input();
+        forced.or_else(|| Format::detect(bytes)) == Some(Format::Webp)
     }
 
     fn run_partial(self) -> (Result<Image>, Option<Extent>) {

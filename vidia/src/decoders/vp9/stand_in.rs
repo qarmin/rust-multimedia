@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use imagia::desync::intact_parts;
+
 use super::{
     State, Vp9Decoder,
     adaptation::Counts,
@@ -22,7 +24,7 @@ use crate::decoders::common::{
     StandIn,
     bool_decoder::{Decisions, EVEN},
     bool_encoder::BoolEncoder,
-    desync::{Copier, intact_parts},
+    desync::Copier,
     interrupt,
     links::Need,
     media::Packet,

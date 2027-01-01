@@ -54,6 +54,8 @@ mod collections;
 mod cpu;
 mod custom;
 mod decode;
+#[doc(hidden)]
+pub mod desync;
 pub mod dicom;
 #[cfg(feature = "dicom-rs")]
 pub mod dicom_rs;

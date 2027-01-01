@@ -2,6 +2,8 @@
 //!
 //! No decoder notices where a frame goes wrong, and each shows noise from there on, which stays in all frames up to the next key frame.
 
+use imagia::desync::intact_parts;
+
 use super::{
     PARTITION_SIZE_BYTES,
     bits::{TOLERATED_BYTES, is_plausible_end},
@@ -10,13 +12,7 @@ use super::{
     residual::{EdgeContext, Residual},
     split_partitions,
 };
-use crate::decoders::common::{
-    StandIn,
-    bool_decoder::Decisions,
-    bool_encoder::BoolEncoder,
-    desync::{Copier, intact_parts},
-    interrupt,
-};
+use crate::decoders::common::{StandIn, bool_decoder::Decisions, bool_encoder::BoolEncoder, desync::Copier, interrupt};
 
 /// Measured on frames with single wrong bits, whose probabilities are often those of the frames before.
 const HABIT_STRENGTH: f32 = 1.4;
