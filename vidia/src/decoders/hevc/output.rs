@@ -61,6 +61,11 @@ impl<F: Format> Shown for ShownPicture<F> {
             let samples = rows.read(top as usize..(top + height) as usize);
             let shift = bit_depth - sequence.depths[usize::from(index > 0)];
             let mut result = Vec::with_capacity(width * height as usize);
+            if shift == 0 && width == rows.stride() {
+                // one long copy does without the memory behind the target being read first
+                result.extend_from_slice(samples);
+                return F::Sample::plane(result, bit_depth);
+            }
             for row in samples.chunks(rows.stride()) {
                 let row = &row[left..left + width];
                 if shift == 0 {

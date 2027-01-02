@@ -16,7 +16,7 @@ const SURPLUS_BYTES: usize = 1;
 /// States of all contexts, each `pStateIdx << 1 | valMps`.
 #[derive(Clone)]
 pub struct Contexts {
-    states: [u8; CONTEXTS],
+    states: [u8; STATE_PLACES],
     /// `StatCoeff`, clause 9.3.4.2.
     pub rice: [u8; 4],
     /// Colors that the next palette may take over, `PredictorPaletteEntries`. They are kept and brought back together
@@ -38,8 +38,12 @@ impl Contexts {
                 ((63 - state) << 1) as u8
             }
         };
+        let mut states = [0; STATE_PLACES];
+        for (to, &value) in states.iter_mut().zip(&INITIAL_VALUES[kind]) {
+            *to = state(value);
+        }
         Self {
-            states: INITIAL_VALUES[kind].map(state),
+            states,
             rice: [0; 4],
             colors: Vec::new(),
         }
@@ -49,25 +53,41 @@ impl Contexts {
     pub fn code(&mut self, context: usize, bin: bool) -> ([u8; 4], bool) {
         let state = usize::from(self.states[context]);
         let is_least = bin != (state & 1 != 0);
-        self.states[context] = NEXT_STATES[state + usize::from(is_least) * STATES];
+        self.states[context] = next_state(STEPS[state], is_least);
         (LEAST_PROBABLE_RANGES[state >> 1], is_least)
     }
 }
 
+/// More than there are contexts, so that no place in this power of two has to be checked.
+const STATE_PLACES: usize = 256;
+const _: () = assert!(CONTEXTS <= STATE_PLACES);
 const STATES: usize = 128;
 
-/// By the state of a context, behind all of them once more for the least probable value.
-static NEXT_STATES: [u8; 2 * STATES] = {
-    let mut next = [0; 2 * STATES];
+/// Where the state behind a most probable value begins in a number of [`STEPS`], that behind a least probable one is in the
+/// byte above it.
+const NEXT_SHIFT: u32 = 32;
+
+/// All that a bin needs to know of its state, so that it is loaded only once: in the four lowest bytes the ranges of the
+/// least probable value, by the two bits of the range behind its highest one, and then the states that follow.
+static STEPS: [u64; STATES] = {
+    let mut steps = [0; STATES];
     let mut state = 0;
     while state < STATES {
-        let flips = state >> 1 == 0;
-        next[state] = AFTER_MOST_PROBABLE[state >> 1] << 1 | (state & 1) as u8;
-        next[STATES + state] = AFTER_LEAST_PROBABLE[state >> 1] << 1 | ((state & 1) as u8 ^ flips as u8);
+        let (probability, most) = (state >> 1, state as u8 & 1);
+        let flips = probability == 0;
+        let after_most = AFTER_MOST_PROBABLE[probability] << 1 | most;
+        let after_least = AFTER_LEAST_PROBABLE[probability] << 1 | (most ^ flips as u8);
+        let ranges = u32::from_le_bytes(LEAST_PROBABLE_RANGES[probability]);
+        steps[state] = (after_least as u64) << (NEXT_SHIFT + 8) | (after_most as u64) << NEXT_SHIFT | ranges as u64;
         state += 1;
     }
-    next
+    steps
 };
+
+#[inline(always)]
+const fn next_state(step: u64, is_least: bool) -> u8 {
+    (step >> (NEXT_SHIFT + 8 * is_least as u32)) as u8
+}
 
 /// Bits of `ivlOffset` and `ivlCurrRange`.
 const RANGE_BITS: u32 = 9;
@@ -197,21 +217,24 @@ impl<'a, C: BorrowMut<Contexts>> ArithmeticDecoder<'a, C> {
     pub fn bin(&mut self, context: usize) -> bool {
         const LONGEST_SHIFT: u32 = 8;
         self.reserve(LONGEST_SHIFT);
-        let state = &mut self.contexts.borrow_mut().states[context];
-        let probability = usize::from(*state) % STATES;
-        let least = u32::from(LEAST_PROBABLE_RANGES[probability >> 1][(self.range >> 6 & 3) as usize]);
+        let state = &mut self.contexts.borrow_mut().states[context % STATE_PLACES];
+        let most_probable = *state & 1 != 0;
+        let step = STEPS[usize::from(*state) % STATES];
+        // the two bits behind the highest one, times 8
+        let column = self.range >> 3 & 0b11000;
+        let least = u32::from((step >> column) as u8);
         let most = self.range - least;
         let bound = u64::from(most) << RANGE_SHIFT;
         let is_least = self.window >= bound;
         // nobody can foresee it, so that there is no branch
-        *state = NEXT_STATES[probability + usize::from(is_least) * STATES];
+        *state = next_state(step, is_least);
         self.window -= if is_least { bound } else { 0 };
         let range = if is_least { least } else { most };
         let shift = range.leading_zeros() - (u32::BITS - RANGE_BITS);
         self.range = range << (shift % u32::BITS);
         self.window <<= shift % u64::BITS;
         self.filled -= shift;
-        probability & 1 != usize::from(is_least)
+        most_probable != is_least
     }
 
     /// A bin of equal probabilities.

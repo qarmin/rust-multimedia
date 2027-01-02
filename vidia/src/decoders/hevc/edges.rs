@@ -21,11 +21,9 @@ pub struct FilteredBorders {
     pub above: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Left,
-    Above,
-}
+/// Sides of a block, as parameters of [`SliceDecoder::mark_edge`].
+const LEFT: bool = true;
+const ABOVE: bool = false;
 
 #[inline]
 const fn is_far(first: Vector, second: Vector) -> bool {
@@ -53,8 +51,8 @@ fn is_different(first: &Motion, second: &Motion) -> bool {
 impl<F: Format> SliceDecoder<'_, F> {
     /// The left and the upper edge of a transform block or of a unit without them.
     pub fn mark_transform_edges(&mut self, x: usize, y: usize, side: usize) {
-        self.mark_edge(Side::Left, (x, y), side, true);
-        self.mark_edge(Side::Above, (x, y), side, true);
+        self.mark_edge::<LEFT>((x, y), side, true);
+        self.mark_edge::<ABOVE>((x, y), side, true);
     }
 
     /// Edges between the parts of a unit. Its outer ones are those of its transform tree.
@@ -63,21 +61,21 @@ impl<F: Format> SliceDecoder<'_, F> {
         for part in unit.partition.parts() {
             let [x, y, width, height] = part.map(|place| place * quarter);
             if x > 0 {
-                self.mark_edge(Side::Left, (unit.x + x, unit.y + y), height, false);
+                self.mark_edge::<LEFT>((unit.x + x, unit.y + y), height, false);
             }
             if y > 0 {
-                self.mark_edge(Side::Above, (unit.x + x, unit.y + y), width, false);
+                self.mark_edge::<ABOVE>((unit.x + x, unit.y + y), width, false);
             }
         }
     }
 
-    fn mark_edge(&mut self, side: Side, (x, y): (usize, usize), length: usize, is_transform: bool) {
-        let place = if side == Side::Left { x } else { y };
+    fn mark_edge<const IS_LEFT: bool>(&mut self, (x, y): (usize, usize), length: usize, is_transform: bool) {
+        let place = if IS_LEFT { x } else { y };
         if place & CELL_MASK != 0 || !self.filtered.inside || !self.work.has_samples {
             return;
         }
         if place & ((1 << self.slice.sequence.log2_ctb) - 1) == 0 {
-            let is_filtered = if side == Side::Left {
+            let is_filtered = if IS_LEFT {
                 self.filtered.left
             } else {
                 self.filtered.above
@@ -87,42 +85,36 @@ impl<F: Format> SliceDecoder<'_, F> {
             }
         }
         let work = &mut *self.work;
-        let (back, step) = if side == Side::Left {
-            (1, work.units)
+        let unit = work.unit_at(x, y);
+        let (back, step, cell_step) = if IS_LEFT {
+            (1, work.units, work.cells)
         } else {
-            (work.units, 1)
+            (work.units, 1, 1)
         };
-        let mut unit = work.unit_at(x, y);
-        for index in 0..length >> LOG2_UNIT {
-            let (own, other) = (&work.motion[unit], &work.motion[unit - back]);
+        let cell = work.cell_at(x, y);
+        // the place of the first unit in its cell along the edge
+        let half = (if IS_LEFT { y } else { x }) >> LOG2_UNIT & 1;
+        let count = length >> LOG2_UNIT;
+        let last = unit + (count - 1) * step;
+        let (own_motion, other_motion) = (&work.motion[unit..=last], &work.motion[unit - back..=last - back]);
+        let (own_coded, other_coded) = (&work.is_coded[unit..=last], &work.is_coded[unit - back..=last - back]);
+        let edges = if IS_LEFT {
+            &mut work.vertical_edges
+        } else {
+            &mut work.horizontal_edges
+        };
+        for index in 0..count {
+            let at = index * step;
+            let (own, other) = (&own_motion[at], &other_motion[at]);
             let strength = if own.is_intra() || other.is_intra() {
                 INTRA_EDGE
-            } else if is_transform && (work.is_coded[unit] || work.is_coded[unit - back]) || is_different(own, other) {
+            } else if is_transform && (own_coded[at] | other_coded[at]) || own != other && is_different(own, other) {
                 WEAK_EDGE
             } else {
-                0
-            };
-            unit += step;
-            if strength == 0 {
                 continue;
-            }
-            let along = index << LOG2_UNIT;
-            let (edges, cell, half) = if side == Side::Left {
-                let y = y + along;
-                (
-                    &mut work.vertical_edges,
-                    (y >> LOG2_CELL) * work.cells + (x >> LOG2_CELL),
-                    y >> LOG2_UNIT & 1,
-                )
-            } else {
-                let x = x + along;
-                (
-                    &mut work.horizontal_edges,
-                    (y >> LOG2_CELL) * work.cells + (x >> LOG2_CELL),
-                    x >> LOG2_UNIT & 1,
-                )
             };
-            let marked = &mut edges[cell][half];
+            let along = half + index;
+            let marked = &mut edges[cell + along / 2 * cell_step][along % 2];
             *marked = strength.max(*marked);
         }
     }

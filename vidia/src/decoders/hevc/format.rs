@@ -13,6 +13,8 @@ pub trait Sample: Copy + Default + Debug + PartialEq + Send + Sync + 'static {
     /// The value itself or zero.
     fn when(self, condition: bool) -> Self;
     fn or(self, other: Self) -> Self;
+    /// How many bands a sample lies behind `first`, all of which have `1 << shift` values; they go round.
+    fn band(self, shift: u32, first: Self) -> Self;
     /// Adds and takes away without leaving the range from zero to `highest`.
     fn changed(self, up: Self, down: Self, highest: Self) -> Self;
     /// The samples themselves if they are bytes.
@@ -43,6 +45,12 @@ macro_rules! sample_operations {
         #[inline(always)]
         fn or(self, other: Self) -> Self {
             self | other
+        }
+
+        #[inline(always)]
+        fn band(self, shift: u32, first: Self) -> Self {
+            const LAST_BAND: u8 = 31;
+            (self >> shift).wrapping_sub(first) & Self::from(LAST_BAND)
         }
 
         #[inline(always)]

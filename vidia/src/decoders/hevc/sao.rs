@@ -1,11 +1,14 @@
 //! Sample adaptive offset, ITU-T H.265 clause 8.7.3.
 
-use crate::decoders::hevc::{
-    format::{Format, Sample},
-    layout::Layout,
-    picture::{EdgeClass, Exemption, LOG2_CELL, Offsets, Work, WorkPlane},
-    picture_set::PictureSet,
-    sequence::Sequence,
+use crate::decoders::{
+    common::with_avx2,
+    hevc::{
+        format::{Format, Sample},
+        layout::Layout,
+        picture::{EdgeClass, Exemption, LOG2_CELL, Offsets, Work, WorkPlane},
+        picture_set::PictureSet,
+        sequence::Sequence,
+    },
 };
 
 const BANDS: usize = 32;
@@ -52,9 +55,14 @@ pub fn filter_rows<F: Format>(
         }
         let stride = *stride;
         let (first, last) = (rows.start >> size.down, rows.end >> size.down);
-        for (row, target) in (first..last).zip(target.chunks_mut(stride)) {
-            let from = row * source.stride;
-            target[..size.width].copy_from_slice(&source.samples[from..from + size.width]);
+        if source.stride == stride {
+            let length = (last - first) * stride;
+            target[..length].copy_from_slice(&source.samples[first * stride..][..length]);
+        } else {
+            for (row, target) in (first..last).zip(target.chunks_mut(stride)) {
+                let from = row * source.stride;
+                target[..size.width].copy_from_slice(&source.samples[from..from + size.width]);
+            }
         }
         let highest: i32 = (1 << sequence.depths[usize::from(plane > 0)]) - 1;
         for block_row in rows.start >> log2_ctb..rows.end.div_ceil(1 << log2_ctb) {
@@ -116,20 +124,45 @@ fn filter_bands<S: Sample>(
     offsets: [i16; 4],
     highest: i32,
 ) {
-    let mut table = [Change::default(); BANDS];
-    for (index, offset) in offsets.into_iter().enumerate() {
-        table[(usize::from(band) + index) % BANDS] = Change::new(offset);
-    }
+    let changes = offsets.map(Change::new);
     let highest = S::new(highest);
     for row in area.top..area.bottom {
         let from = row * source.stride;
         let samples = &source.samples[from + area.left..from + area.right];
         let start = (row - first) * stride;
         let target = &mut target[start + area.left..start + area.right];
-        for (target, &sample) in target.iter_mut().zip(samples) {
-            let change = table[sample.get() as usize >> shift & (BANDS - 1)];
-            *target = sample.changed(change.up, change.down, highest);
+        filter_band_line(target, samples, (S::new(band.into()), shift), changes, highest);
+    }
+}
+
+fn filter_band_line<S: Sample>(target: &mut [S], samples: &[S], band: (S, u32), changes: [Change<S>; 4], highest: S) {
+    with_avx2!(change_band_line::<S: Sample>(
+        target: &mut [S],
+        samples: &[S],
+        band: (S, u32),
+        changes: [Change<S>; 4],
+        highest: S,
+    ));
+}
+
+#[inline(always)]
+fn change_band_line<S: Sample>(
+    target: &mut [S],
+    samples: &[S],
+    (band, shift): (S, u32),
+    changes: [Change<S>; 4],
+    highest: S,
+) {
+    for (target, &sample) in target.iter_mut().zip(samples) {
+        let index = sample.band(shift, band);
+        let (mut up, mut down) = (S::default(), S::default());
+        // no table, for which the compiler finds no vectors
+        for (offset, change) in changes.iter().enumerate() {
+            let is_hit = index == S::new(offset as i32);
+            up = up.or(change.up.when(is_hit));
+            down = down.or(change.down.when(is_hit));
         }
+        *target = sample.changed(up, down, highest);
     }
 }
 
@@ -181,7 +214,7 @@ fn filter_edges<S: Sample>(
 }
 
 fn filter_edge_line<S: Sample>(target: &mut [S], lines: [&[S]; 3], changes: [S; 4], highest: S) {
-    crate::decoders::common::with_avx2!(
+    with_avx2!(
         change_edge_line::<S: Sample>(target: &mut [S], lines: [&[S]; 3], changes: [S; 4], highest: S)
     );
 }

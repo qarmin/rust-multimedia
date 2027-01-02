@@ -75,6 +75,8 @@ impl Motion {
     }
 }
 
+static NO_MOTION: [Motion; 1024] = [Motion::NONE; 1024];
+
 impl Default for Motion {
     fn default() -> Self {
         Self::NONE
@@ -344,8 +346,10 @@ impl<F: Format> Work<F> {
     pub fn reach_row(&mut self, sequence: &Sequence, row: usize) {
         let below = ((row + 1) << sequence.log2_ctb).min(sequence.height as usize);
         let end = self.unit_at(0, below);
-        if self.motion.len() < end {
-            self.motion.resize(end, Motion::NONE);
+        // whole blocks are copied with long vectors
+        while self.motion.len() < end {
+            let count = NO_MOTION.len().min(end - self.motion.len());
+            self.motion.extend_from_slice(&NO_MOTION[..count]);
         }
     }
 
