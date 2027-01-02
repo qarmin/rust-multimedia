@@ -3,6 +3,8 @@ target/
 core.[0-9]*
 tmp/
 /binaries/
+# written by libFuzzer with -jobs into the current directory
+fuzz-[0-9]*.log
 **/fuzz/corpus/
 **/fuzz/artifacts/
 **/fuzz/svg_only/corpus/
