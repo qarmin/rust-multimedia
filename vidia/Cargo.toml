@@ -183,6 +183,10 @@ name = "check"
 required-features = ["check", "mmap"]
 
 [[example]]
+name = "decode_speed"
+required-features = ["mmap"]
+
+[[example]]
 name = "frames"
 required-features = ["mmap"]
 
