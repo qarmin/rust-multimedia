@@ -91,22 +91,32 @@ pub fn line(row: &Row) -> String {
 
 /// Markdown: milliseconds of the best run, and how many times as fast as the fastest other library imagia is.
 pub fn table(rows: &[Row]) -> String {
-    let mut out = String::new();
-    let mut kind = "";
-    let mut columns: Vec<&str> = Vec::new();
+    let mut groups: Vec<(&str, Vec<(&str, &Row)>)> = Vec::new();
     for row in rows {
-        let (group, rest) = row.name.split_once(" | ").unwrap_or(("", &row.name));
-        if group != kind {
-            kind = group;
-            columns = row.timings.iter().map(|t| t.library).collect();
-            let _ = write!(out, "\n## {group}\n\n| picture | size |");
-            let mut rule = "|---|---|".to_owned();
-            for library in &columns {
-                let _ = write!(out, " {library} |");
-                rule.push_str("---|");
-            }
-            let _ = write!(out, " imagia is faster by |\n{rule}---|\n");
+        let (name, rest) = row.name.split_once(" | ").unwrap_or(("", &row.name));
+        match groups.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, members)) => members.push((rest, row)),
+            None => groups.push((name, vec![(rest, row)])),
         }
+    }
+    groups.iter().map(|(name, members)| table_of(name, members)).collect()
+}
+
+fn table_of(name: &str, rows: &[(&str, &Row)]) -> String {
+    let mut columns: Vec<&str> = Vec::new();
+    for timing in rows.iter().flat_map(|(_, row)| &row.timings) {
+        if !columns.contains(&timing.library) {
+            columns.push(timing.library);
+        }
+    }
+    let mut out = format!("\n## {name}\n\n| picture | size |");
+    let mut rule = "|---|---|".to_owned();
+    for library in &columns {
+        let _ = write!(out, " {library} |");
+        rule.push_str("---|");
+    }
+    let _ = write!(out, " imagia is faster by |\n{rule}---|\n");
+    for (rest, row) in rows {
         let _ = write!(out, "| {rest} |");
         for &library in &columns {
             let Some(t) = row.of(library) else {

@@ -173,6 +173,11 @@ popular *args:
     cargo build --release --manifest-path bench/popular/Cargo.toml
     taskset -c 2 bench/popular/target/release/imagia-popular "$@"
 
+# the table of `just popular`, with the versions of all libraries, as docs/results/POPULAR.md
+[group('bench')]
+popular-report milliseconds="300":
+    bash scripts/popular_report.sh {{ milliseconds }}
+
 # in-process runner of the benchmark system
 [group('bench')]
 bench-build:
