@@ -11,15 +11,15 @@ use core::arch::x86_64::{
 
 /// The largest magnitude of a coefficient for which every intermediate fits `i16`: the first pass grows a value at
 /// most 3.85 times, the second again, 2047 * 3.85 * 3.85 + 4 < 32768.
-const MAX_COEFFICIENT: i16 = 2047;
+pub(super) const MAX_COEFFICIENT: i16 = 2047;
 /// `_mm_movemask_epi8` of a vector whose 16 bytes are all set.
 const ALL_LANES: i32 = 0xFFFF;
 /// A flat residual of this size or more sets every pixel to 0 or 255.
 const FLAT_LIMIT: i64 = 256;
 /// 20091 / 65536 = cos(pi/8) * sqrt(2) - 1.
-const K1: i16 = 20091;
+pub(super) const K1: i16 = 20091;
 /// 35468 - 65536: sin(pi/8) * sqrt(2) = 35468 / 65536 does not fit `i16`, so `x * 35468 >> 16 = (x * K2 >> 16) + x`.
-const K2: i16 = 35468_i32.wrapping_sub(65536) as i16;
+pub(super) const K2: i16 = 35468_i32.wrapping_sub(65536) as i16;
 
 /// Transforms `block` in place and returns true, or leaves it alone and returns false when a coefficient is too big.
 pub(crate) fn idct4x4(block: &mut [i32; 16]) -> bool {

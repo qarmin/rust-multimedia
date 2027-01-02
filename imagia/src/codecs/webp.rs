@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 
 use super::{
     DecodeOptions,
-    webp_lossy::{ColorType as EncoderColor, UpsamplingMethod, Vp8Decoder, encoder::encode_frame_lossy},
+    webp_lossy::{ColorType as EncoderColor, Output, Vp8Decoder, encoder::encode_frame_lossy},
 };
 use crate::{ColorType, Error, Image, Result, prelude::*};
 
@@ -151,34 +151,24 @@ fn decode_lossy(vp8: &[u8], alpha: Option<&[u8]>, options: &DecodeOptions, rgb_o
         .scale
         .integer_factor()
         .is_some_and(|f| f >= UNFILTERED_MIN_FACTOR);
-    let frame = if options.partial {
-        Vp8Decoder::decode_damaged_frame(vp8, !shrunk, MAX_PARTITION_FLUSH_BYTES)
+    let (width, height) = (w, h);
+    let has_rgb = alpha.is_none() && rgb_ok;
+    let mut pixels = vec![0; width as usize * height as usize * if has_rgb { 3 } else { 4 }];
+    let output = if has_rgb {
+        Output::Rgb(&mut pixels)
     } else {
-        Vp8Decoder::decode_frame_with(vp8, false, !shrunk)
+        Output::Rgba(&mut pixels)
+    };
+    let frame = if options.partial {
+        Vp8Decoder::decode_damaged_frame(vp8, output, !shrunk, MAX_PARTITION_FLUSH_BYTES)
+    } else {
+        Vp8Decoder::decode_frame(vp8, output, false, !shrunk)
     };
     let frame = frame.map_err(corrupt)?;
     check_left_over(frame.unused_bytes, MAX_PARTITION_FLUSH_BYTES, options)?;
-    let (width, height) = (u32::from(frame.width), u32::from(frame.height));
-    options.limits.check(width, height, 4, 1)?;
-    if alpha.is_none() && rgb_ok {
-        let mut rgb = vec![0; width as usize * height as usize * 3];
-        frame.fill_rgb(&mut rgb, UpsamplingMethod::Bilinear);
-        return Ok(Bitstream {
-            width,
-            height,
-            rgba: rgb,
-            has_alpha: false,
-            packed_rgb: true,
-        });
-    }
-    let mut rgba = vec![0; width as usize * height as usize * 4];
-    frame.fill_rgba(&mut rgba, UpsamplingMethod::Bilinear);
-    for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
-        px[3] = 255;
-    }
     if let Some(chunk) = alpha {
         match alpha_plane(chunk, width as usize, height as usize, options) {
-            Ok((plane, filter)) => unfilter_alpha(&mut rgba, &plane, width as usize, filter),
+            Ok((plane, filter)) => unfilter_alpha(&mut pixels, &plane, width as usize, filter),
             Err(_) if options.partial => {}
             Err(e) => return Err(e),
         }
@@ -186,9 +176,9 @@ fn decode_lossy(vp8: &[u8], alpha: Option<&[u8]>, options: &DecodeOptions, rgb_o
     Ok(Bitstream {
         width,
         height,
-        rgba,
+        rgba: pixels,
         has_alpha: alpha.is_some(),
-        packed_rgb: false,
+        packed_rgb: has_rgb,
     })
 }
 

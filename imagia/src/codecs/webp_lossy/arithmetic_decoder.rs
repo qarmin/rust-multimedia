@@ -1,7 +1,6 @@
 use crate::prelude::*;
 
 use super::TreeNode;
-use super::common::{COEFF_BANDS, DCT_CAT_BASE, PROB_DCT_CAT, ZIGZAG};
 use super::support::DecodingError;
 use crate::desync::{Habits, overwritten_part};
 
@@ -91,11 +90,11 @@ impl core::fmt::Debug for Trace {
 
 #[cfg_attr(test, derive(Debug))]
 #[derive(Clone, Copy)]
-struct State {
-    chunk_index: usize,
-    value: u64,
-    range: u32,
-    bit_count: i32,
+pub(super) struct State {
+    pub(super) chunk_index: usize,
+    pub(super) value: u64,
+    pub(super) range: u32,
+    pub(super) bit_count: i32,
 }
 
 #[cfg_attr(test, derive(Debug))]
@@ -345,21 +344,15 @@ impl ArithmeticDecoder {
         self.cold_read_with_tree(tree, usize::from(first_node.index))
     }
 
-    /// The tokens of one 4x4 block like libwebp's `GetCoeffs`, the whole block on one copy of the state; `None`
-    /// near the end of the buffer, where the caller reads the block the careful way instead (`block` may then hold
-    /// part of it). Gives whether any token other than an end of block was read.
-    #[inline(never)]
-    pub(crate) fn read_block(
-        &mut self,
-        probs: &[[[TreeNode; 11]; 3]; 8],
-        first: usize,
-        context: usize,
-        quant: [i32; 2],
-        block: &mut [i32; 16],
-    ) -> Option<bool> {
-        let mut fast = self.fast();
-        let coded = fast.read_block(probs, first, context, quant, block);
-        fast.commit_if_valid(coded)
+    /// For [`super::reader`], which goes on from the state and gives it back with [`Self::go_on_from`]; `None` for a traced decoder.
+    #[inline(always)]
+    pub(super) fn fast_parts(&self) -> Option<(&[u8], &State)> {
+        (self.state.chunk_index <= self.chunks.len()).then_some((self.chunks.as_flattened(), &self.state))
+    }
+
+    #[inline(always)]
+    pub(super) fn go_on_from(&mut self, state: State) {
+        self.state = state;
     }
 
     // As a similar (but different) speedup to BitResult, the FastDecoder reads
@@ -602,68 +595,6 @@ impl FastDecoder<'_> {
     fn read_with_tree(mut self, tree: &[TreeNode], first_node: TreeNode) -> Option<i8> {
         let value = self.fast_read_with_tree(tree, first_node);
         self.commit_if_valid(value)
-    }
-
-    #[inline(always)]
-    fn read_block(
-        &mut self,
-        probs: &[[[TreeNode; 11]; 3]; 8],
-        first: usize,
-        context: usize,
-        quant: [i32; 2],
-        block: &mut [i32; 16],
-    ) -> bool {
-        let band = |n: usize| usize::from(COEFF_BANDS[n]);
-        let mut n = first;
-        let mut p = &probs[band(n)][context];
-        while n < 16 {
-            if !self.fast_read_bit(p[0].prob) {
-                return n > first;
-            }
-            while !self.fast_read_bit(p[1].prob) {
-                n += 1;
-                if n == 16 {
-                    return true;
-                }
-                p = &probs[band(n)][0];
-            }
-            let (value, next_context) = if self.fast_read_bit(p[2].prob) {
-                (self.large_value(p), 2)
-            } else {
-                (1, 1)
-            };
-            let value = if self.fast_read_sign() { -value } else { value };
-            block[usize::from(ZIGZAG[n])] = value * quant[usize::from(n > 0)];
-            n += 1;
-            if n < 16 {
-                p = &probs[band(n)][next_context];
-            }
-        }
-        true
-    }
-
-    /// A coefficient of 2 or more: the token tree below its third node, then the extra bits of its category.
-    #[inline(always)]
-    fn large_value(&mut self, p: &[TreeNode; 11]) -> i32 {
-        if !self.fast_read_bit(p[3].prob) {
-            return if self.fast_read_bit(p[4].prob) {
-                3 + i32::from(self.fast_read_bit(p[5].prob))
-            } else {
-                2
-            };
-        }
-        let category = if self.fast_read_bit(p[6].prob) {
-            let high = self.fast_read_bit(p[8].prob);
-            let low = self.fast_read_bit(p[9 + usize::from(high)].prob);
-            2 + 2 * usize::from(high) + usize::from(low)
-        } else {
-            usize::from(self.fast_read_bit(p[7].prob))
-        };
-        let mut extra = 0;
-        for &prob in PROB_DCT_CAT[category].iter().take_while(|&&prob| prob != 0) {
-            extra = 2 * extra + i32::from(self.fast_read_bit(prob));
-        }
-        i32::from(DCT_CAT_BASE[category]) + extra
     }
 
     #[inline(always)]

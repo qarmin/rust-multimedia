@@ -114,13 +114,6 @@ impl From<io::Error> for EncodingError {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) enum UpsamplingMethod {
-    #[default]
-    Bilinear,
-    Simple,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColorType {
     L8,
