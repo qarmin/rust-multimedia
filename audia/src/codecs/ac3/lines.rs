@@ -27,38 +27,60 @@ pub(super) const SCALES: [f32; MOST_SHIFT as usize + 1] = {
 };
 
 /// Values that were read together with the last one, the next one at the end.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Shared {
     values: [f32; 2],
     left: usize,
 }
 
 impl Shared {
-    /// `levels` steps from -1 to 1, `count` of them in a code of `bits`.
-    fn next(&mut self, reader: &mut BitReader<'_>, levels: u32, count: usize, bits: u32) -> Result<f32, Fault> {
+    /// Values that share a code of `BITS`, in `codes` with the first one at the end.
+    #[inline(always)]
+    fn next<const COUNT: usize, const CODES: usize>(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        bits: u32,
+        codes: &[[f32; COUNT]; CODES],
+    ) -> Result<f32, Fault> {
         if self.left > 0 {
             self.left -= 1;
             return Ok(self.values[self.left]);
         }
-        let mut code = reader.bits(bits) as u32;
-        for value in &mut self.values[..count - 1] {
-            *value = symmetric(code % levels, levels);
-            code /= levels;
-        }
-        if code >= levels {
-            return Err(WRONG_CODE);
-        }
-        self.left = count - 1;
-        Ok(symmetric(code, levels))
+        let values = codes.get(reader.bits(bits) as usize).ok_or(WRONG_CODE)?;
+        self.left = COUNT - 1;
+        self.values[..COUNT - 1].copy_from_slice(&values[..COUNT - 1]);
+        Ok(values[COUNT - 1])
     }
 }
 
-fn symmetric(code: u32, levels: u32) -> f32 {
+const fn symmetric(code: u32, levels: u32) -> f32 {
     (2 * code as i32 - (levels as i32 - 1)) as f32 / levels as f32
 }
 
+/// For each code `COUNT` values of `levels` steps from -1 to 1, the first one at the end.
+const fn values_of_codes<const COUNT: usize, const CODES: usize>(levels: u32) -> [[f32; COUNT]; CODES] {
+    let mut codes = [[0.0; COUNT]; CODES];
+    let mut code = 0;
+    while code < CODES {
+        let (mut rest, mut place) = (code as u32, 0);
+        while place < COUNT {
+            codes[code][place] = symmetric(rest % levels, levels);
+            rest /= levels;
+            place += 1;
+        }
+        code += 1;
+    }
+    codes
+}
+
+static OF_THREE: [[f32; 3]; 3 * 3 * 3] = values_of_codes(3);
+static OF_FIVE: [[f32; 3]; 5 * 5 * 5] = values_of_codes(5);
+static OF_SEVEN: [[f32; 1]; 7] = values_of_codes(7);
+static OF_ELEVEN: [[f32; 2]; 11 * 11] = values_of_codes(11);
+static OF_FIFTEEN: [[f32; 1]; 15] = values_of_codes(15);
+
 /// Coarse values, of which several share a code, even those of different channels of a block.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Codes {
     three: Shared,
     five: Shared,
@@ -66,31 +88,29 @@ pub(super) struct Codes {
 }
 
 impl Codes {
+    #[inline(always)]
     pub(super) fn value(&mut self, reader: &mut BitReader<'_>, quantizer: u8) -> Result<f32, Fault> {
         const FIRST_PLAIN: u8 = 6;
         const PLAIN_BITS: [u32; 10] = [5, 6, 7, 8, 9, 10, 11, 12, 14, 16];
-        let mut single = |bits: u32, levels: u32| {
-            let code = reader.bits(bits) as u32;
-            (code < levels).then(|| symmetric(code, levels)).ok_or(WRONG_CODE)
-        };
         match quantizer {
             0 => Ok(0.0),
-            1 => self.three.next(reader, 3, 3, 5),
-            2 => self.five.next(reader, 5, 3, 7),
-            3 => single(3, 7),
-            4 => self.eleven.next(reader, 11, 2, 7),
-            5 => single(4, 15),
-            _ => {
-                let bits = PLAIN_BITS[usize::from(quantizer - FIRST_PLAIN)];
-                Ok(fraction(reader, bits))
-            }
+            1 => self.three.next(reader, 5, &OF_THREE),
+            2 => self.five.next(reader, 7, &OF_FIVE),
+            3 => Shared::default().next(reader, 3, &OF_SEVEN),
+            4 => self.eleven.next(reader, 7, &OF_ELEVEN),
+            5 => Shared::default().next(reader, 4, &OF_FIFTEEN),
+            _ => Ok(fraction(reader, PLAIN_BITS[usize::from(quantizer - FIRST_PLAIN)])),
         }
     }
 }
 
 /// A number from -1 to 1 in two's complement.
+#[inline(always)]
 fn fraction(reader: &mut BitReader<'_>, bits: u32) -> f32 {
-    reader.signed_bits(bits) as f32 / (1_u32 << (bits - 1)) as f32
+    /// Turns 32 bits into a fraction.
+    const SCALE: f32 = 1.0 / (1_u32 << 31) as f32;
+    // The bits stand at the top, so that one factor does for all lengths.
+    ((reader.bits(bits) as u32) << (u32::BITS - bits)).cast_signed() as f32 * SCALE
 }
 
 /// Values of each line in all blocks of a frame.

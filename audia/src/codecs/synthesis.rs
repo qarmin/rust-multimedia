@@ -5,14 +5,17 @@
 use core::f64::consts::PI;
 
 use crate::{
-    lanes::{LANES, Lanes},
+    lanes::LANES,
     math::cos,
+    simd::{self, Vectors},
 };
 
 pub(super) const BANDS: usize = 32;
 /// Most samples of a band that are filtered at once: a granule of layer III.
 pub(super) const MAX_SLOTS: usize = 18;
-const ROOM: usize = MAX_SLOTS.next_multiple_of(LANES);
+/// Numbers in the longest vectors.
+const MOST_LANES: usize = 8;
+const ROOM: usize = MAX_SLOTS.next_multiple_of(MOST_LANES);
 const HISTORY: usize = 16;
 
 /// Samples of all bands, one band after the other. Those behind `MAX_SLOTS` are never used.
@@ -39,54 +42,78 @@ impl Default for Synthesis {
 
 impl Synthesis {
     /// Turns the first samples of all bands into `out`, whose length is 32 times their number.
+    #[expect(
+        clippy::use_self,
+        reason = "the macro makes a function of its own, which knows no `Self`"
+    )]
     pub(super) fn run(&mut self, bands: &BandSamples, out: &mut [f32]) {
-        for (index, out) in out.chunks_mut(BANDS * LANES).enumerate() {
-            let first = index * LANES;
-            let input = core::array::from_fn(|band| {
-                let samples = &bands[band];
-                Lanes([
-                    samples[first],
-                    samples[first + 1],
-                    samples[first + 2],
-                    samples[first + 3],
-                ])
-            });
-            let spectrum = dct_32(input);
+        let this = self;
+        simd::dispatch!(
+            Synthesis::run_with,
+            vectors,
+            (this: &mut Synthesis, bands: &BandSamples, out: &mut [f32])
+        );
+    }
+
+    #[inline(always)]
+    fn run_with<V: Vectors>(vectors: V, this: &mut Self, bands: &BandSamples, out: &mut [f32]) {
+        for (index, out) in out.chunks_mut(BANDS * V::COUNT).enumerate() {
+            let mut input = [vectors.splat(0.0); BANDS];
+            for (input, band) in input.iter_mut().zip(bands) {
+                *input = vectors.load_at(band, index * V::COUNT);
+            }
+            let spectrum = dct_32(vectors, input);
+            let mut slots = [[[0.0; 8]; MOST_LANES]; BANDS / 8];
+            for (columns, rows) in spectrum.as_chunks().0.iter().zip(&mut slots) {
+                vectors.store_columns(*columns, rows);
+            }
             for (lane, out) in out.as_chunks_mut::<BANDS>().0.iter_mut().enumerate() {
-                self.push(&spectrum, lane);
-                self.window(out);
+                let mut slot = [0.0; BANDS];
+                for (to, rows) in slot.as_chunks_mut().0.iter_mut().zip(&slots) {
+                    *to = rows[lane];
+                }
+                this.push(&slot);
+                this.window(vectors, out);
             }
         }
     }
 
     /// Unfolds a cosine transform to the 64 values of V.
     #[inline(always)]
-    fn push(&mut self, spectrum: &[Lanes; BANDS], lane: usize) {
+    fn push(&mut self, spectrum: &[f32; BANDS]) {
         const HALF: usize = BANDS / 2;
         self.newest = (self.newest + HISTORY - 1) % HISTORY;
-        let values = &mut self.history[self.newest];
-        for index in 0..HALF {
-            values[index] = spectrum[HALF + index].0[lane];
-            values[BANDS + index] = -spectrum[HALF - index].0[lane];
-            values[BANDS + HALF + index] = -spectrum[index].0[lane];
-        }
-        values[HALF] = 0.0;
-        for index in 1..HALF {
-            values[HALF + index] = -spectrum[BANDS - index].0[lane];
-        }
+        let (low, high) = spectrum.split_at(HALF);
+        let (first, second) = self.history[self.newest].split_at_mut(BANDS);
+        let negated = |to: &mut [f32], from: &[f32]| to.iter_mut().zip(from).for_each(|(to, from)| *to = -from);
+        let backwards = |to: &mut [f32], from: &[f32]| {
+            to.iter_mut().zip(from.iter().rev()).for_each(|(to, from)| *to = -from);
+        };
+        first[..HALF].copy_from_slice(high);
+        first[HALF] = 0.0;
+        backwards(&mut first[HALF + 1..], &high[1..]);
+        second[0] = -high[0];
+        backwards(&mut second[1..HALF], &low[1..]);
+        negated(&mut second[HALF..], low);
     }
 
     #[inline(always)]
-    fn window(&self, out: &mut [f32; BANDS]) {
-        let mut sums = [0.0; BANDS];
+    fn window<V: Vectors>(&self, vectors: V, out: &mut [f32; BANDS]) {
+        /// All shortest vectors of a slot, which are summed up side by side, because a sum has to wait for the one before.
+        const MOST_VECTORS: usize = BANDS / LANES;
+        let count = BANDS / V::COUNT;
+        let mut sums = [vectors.splat(0.0); MOST_VECTORS];
         for (age, weights) in WINDOW.iter().enumerate() {
             let halves = self.history[(self.newest + age) % HISTORY].as_chunks::<BANDS>().0;
             let values = &halves[age % 2];
-            for index in 0..BANDS {
-                sums[index] += values[index] * weights[index];
+            for (index, sum) in sums[..count].iter_mut().enumerate() {
+                let place = index * V::COUNT;
+                *sum = *sum + vectors.load_at(values, place) * vectors.load_at(weights, place);
             }
         }
-        *out = sums;
+        for (index, sum) in sums[..count].iter().enumerate() {
+            vectors.store_at(*sum, out, index * V::COUNT);
+        }
     }
 }
 
@@ -105,19 +132,19 @@ const fn half_secants<const HALF: usize>() -> [f32; HALF] {
 macro_rules! dct {
     ($name:ident, $half_name:ident, $len:literal) => {
         #[inline(always)]
-        fn $name(input: [Lanes; $len]) -> [Lanes; $len] {
+        fn $name<V: Vectors>(vectors: V, input: [V::Vector; $len]) -> [V::Vector; $len] {
             const HALF: usize = $len / 2;
             const FACTORS: [f32; HALF] = half_secants();
-            let mut sums = [Lanes::ZERO; HALF];
-            let mut differences = [Lanes::ZERO; HALF];
+            let mut sums = [input[0]; HALF];
+            let mut differences = sums;
             for index in 0..HALF {
                 let (first, last) = (input[index], input[$len - 1 - index]);
                 sums[index] = first + last;
-                differences[index] = (first - last) * FACTORS[index];
+                differences[index] = (first - last) * vectors.splat(FACTORS[index]);
             }
-            let even = $half_name(sums);
-            let odd = $half_name(differences);
-            let mut output = [Lanes::ZERO; $len];
+            let even = $half_name(vectors, sums);
+            let odd = $half_name(vectors, differences);
+            let mut output = input;
             for index in 0..HALF - 1 {
                 output[2 * index] = even[index];
                 output[2 * index + 1] = odd[index] + odd[index + 1];
@@ -130,8 +157,9 @@ macro_rules! dct {
 }
 
 #[inline(always)]
-fn dct_2([first, second]: [Lanes; 2]) -> [Lanes; 2] {
-    [first + second, (first - second) * core::f32::consts::FRAC_1_SQRT_2]
+fn dct_2<V: Vectors>(vectors: V, [first, second]: [V::Vector; 2]) -> [V::Vector; 2] {
+    let factor = vectors.splat(core::f32::consts::FRAC_1_SQRT_2);
+    [first + second, (first - second) * factor]
 }
 dct!(dct_4, dct_2, 4);
 dct!(dct_8, dct_4, 8);

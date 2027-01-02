@@ -61,18 +61,48 @@ impl<const VALUE_BITS: u32> Codebook<VALUE_BITS> {
         Self { entries }
     }
 
+    /// The same for codes that are followed by other bits, as many as `more` tells for a value. They are read together with the code.
+    #[cfg(feature = "aac")]
+    pub(crate) fn with_more(codes: &[u16], more: impl Fn(u16) -> u32) -> Self {
+        let mut book = Self::new(codes);
+        let mut place = 0;
+        while place < book.entries.len() {
+            // Behind the first part every table starts with its width.
+            let (start, width) = if place == 0 {
+                (0, ROOT_BITS)
+            } else {
+                (place + 1, u32::from(book.entries[place]))
+            };
+            let end = start + (1 << width);
+            for entry in book.entries[start..end].iter_mut().filter(|entry| **entry & LINK == 0) {
+                *entry += (more(*entry & ((1 << VALUE_BITS) - 1)) as u16) << VALUE_BITS;
+            }
+            place = end;
+        }
+        book
+    }
+
     /// Reads a code; the reader has to hold enough bits.
     #[inline(always)]
     pub(crate) fn read(&self, reader: &mut BitReader<'_>) -> u16 {
+        self.read_with_len(reader).0
+    }
+
+    /// Reads a code and returns also how many bits it has.
+    #[inline(always)]
+    pub(crate) fn read_with_len(&self, reader: &mut BitReader<'_>) -> (u16, u32) {
+        let mut before = 0;
         let mut entry = self.entries[reader.peek(ROOT_BITS) as usize];
         if entry & LINK != 0 {
             reader.skip(ROOT_BITS);
+            before = ROOT_BITS;
             let place = usize::from(entry & !LINK);
             let width = u32::from(self.entries[place]);
             entry = self.entries[place + 1 + reader.peek(width) as usize];
         }
-        reader.skip(u32::from(entry >> VALUE_BITS));
-        entry & ((1 << VALUE_BITS) - 1)
+        let len = u32::from(entry >> VALUE_BITS);
+        reader.skip(len);
+        (entry & ((1 << VALUE_BITS) - 1), before + len)
     }
 
     /// Writes every code of a list and reads it again.

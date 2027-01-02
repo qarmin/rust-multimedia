@@ -10,7 +10,7 @@ use alloc::{vec, vec::Vec};
 use crate::fft::fifteen::FifteenFft;
 use crate::{
     fft::{Fft, load, turn, turned},
-    simd::{self, Single, Vectors},
+    simd::{self, Plain, Single, Vectors},
 };
 
 /// Half of a transform has to fill the longest vectors.
@@ -82,9 +82,17 @@ impl Dct4 {
         if (self.size / 2).is_multiple_of(SMALLEST_FOR_VECTORS) {
             let this = self;
             simd::dispatch!(Dct4::run_with, vectors, (this: &mut Dct4, x: &mut [f32]));
+        } else if (self.size / 2).is_multiple_of(Plain::COUNT) {
+            let this = self;
+            simd::dispatch!(Dct4::run_in_fours, (this: &mut Dct4, x: &mut [f32]));
         } else {
             Self::run_with(Single, self, x);
         }
+    }
+
+    #[inline(always)]
+    fn run_in_fours(this: &mut Self, x: &mut [f32]) {
+        Self::run_with(Plain, this, x);
     }
 
     #[inline(always)]
@@ -97,8 +105,8 @@ impl Dct4 {
             let [first, _] = vectors.load_pairs(&x[start..]);
             let [_, last] = vectors.load_pairs(&x[half - V::COUNT - start..]);
             let [turned_r, turned_i] = turned([first, vectors.reversed(last)], load(vectors, (cos, sin), start));
-            vectors.store(turned_r, &mut re[start..]);
-            vectors.store(turned_i, &mut im[start..]);
+            vectors.store_at(turned_r, re, start);
+            vectors.store_at(turned_i, im, start);
         }
         this.fft.run_with(vectors, re, im);
         for start in (0..half).step_by(V::COUNT) {

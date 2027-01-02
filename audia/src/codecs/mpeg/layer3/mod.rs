@@ -189,7 +189,7 @@ fn read_part(
         return Err("the scalefactors are longer than their granule");
     }
     let gains = state.scalefactors.gains(part);
-    spectrum::read(&mut reader, end, part, &gains, spectrum)
+    spectrum::read(reader, end, part, &gains, spectrum)
 }
 
 fn join_stereo(

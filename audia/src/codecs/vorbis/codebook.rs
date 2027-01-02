@@ -15,6 +15,9 @@ const SYNC: u32 = 0x56_4342;
 const MAX_CODE_BITS: usize = 32;
 /// Codes up to this length are found with one look into a table.
 const FAST_BITS: u32 = 10;
+/// Vectors whose short codes fit into one word.
+pub(super) const AT_ONCE: usize = 4;
+const _: () = assert!(AT_ONCE as u32 * FAST_BITS <= LowBitReader::FAR_BITS);
 /// No codebook that an encoder would write has more.
 const MAX_ENTRIES: u32 = 1 << 17;
 
@@ -24,11 +27,36 @@ struct Code {
     bits: u8,
 }
 
+/// The entry of a code above its length. Setups have many books, whose tables then need half of the cache. 0 means that the code is longer or does not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PackedCode(u32);
+
+impl PackedCode {
+    const MISSING: Self = Self(0);
+    const LENGTH_BITS: u32 = 8;
+
+    const fn new(code: Code) -> Self {
+        Self(code.entry << Self::LENGTH_BITS | code.bits as u32)
+    }
+
+    #[inline(always)]
+    const fn bits(self) -> u32 {
+        self.0 & ((1 << Self::LENGTH_BITS) - 1)
+    }
+
+    #[inline(always)]
+    const fn entry(self) -> u32 {
+        self.0 >> Self::LENGTH_BITS
+    }
+}
+
+const _: () = assert!(MAX_ENTRIES <= 1 << (u32::BITS - PackedCode::LENGTH_BITS));
+
 #[derive(Debug)]
 pub(super) struct Codebook {
     pub(super) dimensions: usize,
-    /// For the next `FAST_BITS` bits; a length of 0 means that the code is longer or does not exist.
-    fast: Vec<Code>,
+    /// For the next `FAST_BITS` bits.
+    fast: Vec<PackedCode>,
     /// All codes in ascending order, their first bit on top.
     codes: Vec<u32>,
     /// The entries of `codes`.
@@ -57,17 +85,17 @@ impl Codebook {
     }
 
     fn new(dimensions: usize, mut codes: Vec<(u32, Code)>, vectors: Vec<f32>) -> Self {
-        let mut fast = vec![Code { entry: 0, bits: 0 }; 1 << FAST_BITS];
+        let mut fast = vec![PackedCode::MISSING; 1 << FAST_BITS];
         // A book with a single entry has a code of one bit whose value does not matter.
         if let [(_, code)] = codes[..] {
-            fast.fill(code);
+            fast.fill(PackedCode::new(code));
         }
         for &(word, code) in codes.iter().filter(|(_, code)| u32::from(code.bits) <= FAST_BITS) {
             let first = word.reverse_bits() as usize;
             fast.iter_mut()
                 .skip(first)
                 .step_by(1 << code.bits)
-                .for_each(|slot| *slot = code);
+                .for_each(|slot| *slot = PackedCode::new(code));
         }
         codes.sort_unstable_by_key(|&(word, _)| word);
         Self {
@@ -88,11 +116,11 @@ impl Codebook {
     pub(super) fn read(&self, reader: &mut LowBitReader<'_>) -> Result<u32, Fault> {
         let next = reader.peek();
         let mut code = self.fast[(next & ((1 << FAST_BITS) - 1)) as usize];
-        if code.bits == 0 {
-            code = self.find_long(next).ok_or("a code does not exist in its codebook")?;
+        if code == PackedCode::MISSING {
+            code = PackedCode::new(self.find_long(next).ok_or("a code does not exist in its codebook")?);
         }
-        reader.skip(u32::from(code.bits));
-        Ok(code.entry)
+        reader.skip(code.bits());
+        Ok(code.entry())
     }
 
     #[inline(never)]
@@ -109,6 +137,35 @@ impl Codebook {
     pub(super) fn read_vector(&self, reader: &mut LowBitReader<'_>) -> Result<&[f32], Fault> {
         let entry = self.read(reader)? as usize;
         Ok(&self.vectors[entry * self.dimensions..][..self.dimensions])
+    }
+
+    /// Gives [`AT_ONCE`] vectors with a known number of dimensions to `add`, or fewer when the packet ends, which returns false.
+    #[inline(always)]
+    pub(super) fn read_vectors<const N: usize>(
+        &self,
+        reader: &mut LowBitReader<'_>,
+        mut add: impl FnMut(usize, &[f32; N]),
+    ) -> Result<bool, Fault> {
+        let vectors = self.vectors.as_chunks::<N>().0;
+        // Going on inside of one word is faster than to load one for every code.
+        let mut next = reader.peek_far();
+        for index in 0..AT_ONCE {
+            let code = self.fast[(next & ((1 << FAST_BITS) - 1)) as usize];
+            let entry = if code == PackedCode::MISSING {
+                let entry = self.read(reader)?;
+                next = reader.peek_far();
+                entry
+            } else {
+                reader.skip(code.bits());
+                next >>= code.bits();
+                code.entry()
+            };
+            if reader.is_overrun() {
+                return Ok(false);
+            }
+            add(index, &vectors[entry as usize]);
+        }
+        Ok(true)
     }
 }
 

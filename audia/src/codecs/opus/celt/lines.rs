@@ -7,6 +7,8 @@ use crate::float::Float as _;
 
 /// Lines of the widest band.
 pub(super) const WIDEST: usize = 176;
+/// Lines that are turned at once.
+const LANES: usize = 4;
 const SMALLEST_ENERGY: f32 = 1e-15;
 
 /// Sums and differences of neighbouring lines of each of the blocks.
@@ -112,16 +114,65 @@ pub(super) fn smear(lines: &mut [f32], blocks: usize, pulses: usize, spread: Spr
 }
 
 fn turn(lines: &mut [f32], stride: usize, cos: f32, sin: f32) {
+    if stride == 1 {
+        turn_neighbours(lines, cos, sin);
+    } else if stride >= LANES {
+        turn_far::<LANES>(lines, stride, cos, sin);
+    } else {
+        turn_far::<1>(lines, stride, cos, sin);
+    }
+}
+
+/// Turns as many pairs at once, which is not more than `stride`, so that none of them has a line of another one.
+#[inline(always)]
+fn turn_far<const AT_ONCE: usize>(lines: &mut [f32], stride: usize, cos: f32, sin: f32) {
     let Some(pairs) = lines.len().checked_sub(stride) else {
         return;
     };
-    let mut pair = |at: usize| {
-        let (a, b) = (lines[at], lines[at + stride]);
-        lines[at + stride] = cos * b + sin * a;
-        lines[at] = cos * a - sin * b;
+    let turn = |lines: &mut [f32], count: usize| {
+        let (first, second) = lines.split_at_mut(stride);
+        for (first, second) in first[..count].iter_mut().zip(&mut second[..count]) {
+            let (a, b) = (*first, *second);
+            *second = cos * b + sin * a;
+            *first = cos * a - sin * b;
+        }
     };
-    (0..pairs).for_each(&mut pair);
-    (0..pairs.saturating_sub(stride)).rev().for_each(pair);
+    let mut at = 0;
+    while at + AT_ONCE <= pairs {
+        turn(&mut lines[at..], AT_ONCE);
+        at += AT_ONCE;
+    }
+    turn(&mut lines[at..], pairs - at);
+    let mut end = pairs.saturating_sub(stride);
+    while end >= AT_ONCE {
+        end -= AT_ONCE;
+        turn(&mut lines[end..], AT_ONCE);
+    }
+    turn(lines, end);
+}
+
+/// Every pair has a line of the one before, which stays in a register.
+fn turn_neighbours(lines: &mut [f32], cos: f32, sin: f32) {
+    let Some(pairs) = lines.len().checked_sub(1) else {
+        return;
+    };
+    let mut a = lines[0];
+    for at in 0..pairs {
+        let b = lines[at + 1];
+        lines[at] = cos * a - sin * b;
+        a = cos * b + sin * a;
+    }
+    lines[pairs] = a;
+    let Some(last) = pairs.checked_sub(1) else {
+        return;
+    };
+    let mut b = lines[last];
+    for at in (0..last).rev() {
+        let a = lines[at];
+        lines[at + 1] = cos * b + sin * a;
+        b = cos * a - sin * b;
+    }
+    lines[0] = b;
 }
 
 /// Turns the middle and the side channel into left and right, both with the length 1.

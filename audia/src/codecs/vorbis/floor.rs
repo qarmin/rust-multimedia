@@ -18,6 +18,8 @@ use crate::{low_bits::LowBitReader, simd};
 const MAX_POINTS: usize = 65;
 /// Heights of a curve, 140 dB in all.
 const STEPS: usize = 256;
+/// Values that get their gains at once.
+const LANES: usize = 8;
 
 #[derive(Debug)]
 pub(super) enum Floor {
@@ -304,12 +306,42 @@ fn draw_line((x0, y0): (usize, i32), (x1, y1): (usize, i32), spectrum: &mut [f32
         }
         return;
     }
-    for value in part {
-        *value *= gain(y);
+    let mut next = || {
+        let now = (y, error);
         error += slope;
         let is_step = error >= width;
         error -= if is_step { width } else { 0 };
         y += if is_step { step } else { base };
+        now
+    };
+    let (wide, rest) = part.as_chunks_mut::<LANES>();
+    if wide.is_empty() {
+        for value in rest {
+            *value *= gain(next().0);
+        }
+        return;
+    }
+    // Every lane goes on by as many places as there are lanes.
+    let (mut heights, mut errors) = ([0; LANES], [0; LANES]);
+    for (height, error) in heights.iter_mut().zip(&mut errors) {
+        (*height, *error) = next();
+    }
+    let step_of_error = step - base;
+    let (whole, slope) = (slope * LANES as i32 / width, slope * LANES as i32 % width);
+    let base = base * LANES as i32 + whole * step_of_error;
+    for values in wide {
+        for (value, &height) in values.iter_mut().zip(&heights) {
+            *value *= gain(height);
+        }
+        for (height, error) in heights.iter_mut().zip(&mut errors) {
+            *error += slope;
+            let is_step = *error >= width;
+            *error -= if is_step { width } else { 0 };
+            *height += base + if is_step { step_of_error } else { 0 };
+        }
+    }
+    for (value, &height) in rest.iter_mut().zip(&heights) {
+        *value *= gain(height);
     }
 }
 

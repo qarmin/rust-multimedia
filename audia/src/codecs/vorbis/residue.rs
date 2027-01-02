@@ -6,7 +6,10 @@
 
 use alloc::vec::Vec;
 
-use super::{Fault, MAX_TABLE_VALUES, codebook::Codebook};
+use super::{
+    Fault, MAX_TABLE_VALUES,
+    codebook::{AT_ONCE, Codebook},
+};
 use crate::{low_bits::LowBitReader, simd};
 
 const PASSES: usize = 8;
@@ -123,7 +126,7 @@ impl Residue {
     ) -> Result<(), Fault> {
         let this = self;
         simd::dispatch!(
-            Residue::read_passes,
+            Residue::read_with_copy,
             (
                 this: &Residue,
                 reader: &mut LowBitReader<'_>,
@@ -132,6 +135,21 @@ impl Residue {
                 classes: &mut Vec<u8>
             ) -> Result<(), Fault>
         )
+    }
+
+    #[inline(always)]
+    fn read_with_copy(
+        &self,
+        reader: &mut LowBitReader<'_>,
+        books: &[Codebook],
+        spectra: &mut [Option<&mut [f32]>],
+        classes: &mut Vec<u8>,
+    ) -> Result<(), Fault> {
+        // A copy stays in registers.
+        let mut local = *reader;
+        let result = self.read_passes(&mut local, books, spectra, classes);
+        *reader = local;
+        result
     }
 
     #[inline(always)]
@@ -232,13 +250,24 @@ fn add_vectors<const N: usize>(
     book: &Codebook,
     part: &mut [f32],
 ) -> Result<bool, Fault> {
-    for part in part.as_chunks_mut::<N>().0 {
+    let (groups, rest) = part.as_chunks_mut::<N>().0.as_chunks_mut::<AT_ONCE>();
+    for group in groups {
+        let add = |index: usize, vector: &[f32; N]| {
+            for (to, value) in group[index].iter_mut().zip(vector) {
+                *to += value;
+            }
+        };
+        if !book.read_vectors(reader, add)? {
+            return Ok(false);
+        }
+    }
+    for part in rest {
         let vector = book.read_vector(reader)?;
         if reader.is_overrun() {
             return Ok(false);
         }
-        for index in 0..N {
-            part[index] += vector[index];
+        for (to, value) in part.iter_mut().zip(vector) {
+            *to += value;
         }
     }
     Ok(true)

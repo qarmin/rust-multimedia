@@ -322,13 +322,26 @@ impl Stereo {
         let steps_of = [step(old[0], new[0]), step(old[1], new[1])];
         let mut current = old;
         let [left, right] = out;
+        if (old, new, self.side, side) == ([0; 2], [0; 2], 0, None)
+            && let Some((&last, rest)) = middle.split_last()
+        {
+            // Both channels are the middle one.
+            for channel in [left, right] {
+                channel.push(self.middle[1]);
+                channel.extend_from_slice(rest);
+            }
+            self.middle = [rest.last().copied().unwrap_or(self.middle[1]), last];
+            return;
+        }
+        left.reserve(middle.len());
+        right.reserve(middle.len());
         let sides = side.unwrap_or_default().iter().copied().chain(core::iter::repeat(0));
         for (index, (&next, next_side)) in middle.iter().zip(sides).enumerate() {
-            if index < steps {
-                current = [current[0] + steps_of[0], current[1] + steps_of[1]];
+            current = if index < steps {
+                [current[0] + steps_of[0], current[1] + steps_of[1]]
             } else {
-                current = new;
-            }
+                new
+            };
             let [before, now] = self.middle.map(i32::from);
             let smooth = (before + 2 * now + i32::from(next)) << 9;
             let difference = (i32::from(self.side) << 8) + times(smooth, current[0]) + times(now << 11, current[1]);

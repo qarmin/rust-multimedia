@@ -145,6 +145,8 @@ pub mod samples;
     feature = "alac",
     feature = "ape",
     feature = "flac",
+    feature = "mp3",
+    feature = "musepack",
     feature = "nellymoser",
     feature = "vorbis",
     feature = "opus",

@@ -14,6 +14,9 @@ pub(crate) struct LowBitReader<'a> {
 impl<'a> LowBitReader<'a> {
     /// Most bits that can be read at once.
     pub(crate) const MAX_BITS: u32 = 32;
+    /// Bits that [`Self::peek_far`] always has.
+    #[cfg(any(feature = "vorbis", feature = "ogg"))]
+    pub(crate) const FAR_BITS: u32 = 57;
 
     pub(crate) const fn new(data: &'a [u8]) -> Self {
         Self { data, position: 0 }
@@ -22,12 +25,18 @@ impl<'a> LowBitReader<'a> {
     /// The next 32 bits without reading them, the first one lowest.
     #[inline(always)]
     pub(crate) fn peek(&self) -> u32 {
+        self.peek_far() as u32
+    }
+
+    /// The next [`Self::FAR_BITS`] bits without reading them, the first one lowest.
+    #[inline(always)]
+    pub(crate) fn peek_far(&self) -> u64 {
         let rest = self.data.get(self.position / 8..).unwrap_or_default();
         let word = match rest.first_chunk::<WORD_BYTES>() {
             Some(bytes) => u64::from_le_bytes(*bytes),
             None => last_word(rest),
         };
-        (word >> (self.position % 8)) as u32
+        word >> (self.position % 8)
     }
 
     #[inline(always)]
