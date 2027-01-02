@@ -118,7 +118,7 @@ Goal: a file checker and recovery path for czkawka (PR qarmin/czkawka#2130) that
 
 ### WebP
 - Lossy encoder (`webp_lossy/encoder.rs`): against `cwebp -m 4` the files have 92 to 105 percent of the size at equal PSNR and 95 to 115 percent at equal SSIMULACRA2 (camera frames; the upper end is the high qualities), but it takes about five times as long. Missing: segments with their own quantisers, the per macroblock and per mode filter strength, SIMD (forward DCT, block errors, the level search), threads; a third pass or probabilities fitted to the second one.
-- Lossless encoder: a better VP8L entropy image (tiles are clustered by residual size only), the colour cache is not priced, copies do not cross bands of 256 rows; 1 to 5 percent behind `cwebp -m 6` on photos.
+- Lossless encoder: a better VP8L entropy image (tiles are clustered by residual size only), the colour cache is not priced, copies do not cross bands of 256 rows; 1 to 5 percent behind `cwebp -m 6` on photos. Photos take 0.6 of the time of libwebp (`-m 4`), screens with few colours 2.3 times as long, mostly for the search and the pricing of copies (`vp8l_parse.rs`).
 - Corpus: odd `ANMF` combinations of lossy animation with alpha.
 
 ### OpenEXR

@@ -119,6 +119,10 @@ mod vp8l;
 #[cfg(feature = "webp")]
 mod vp8l_enc;
 #[cfg(feature = "webp")]
+mod vp8l_match;
+#[cfg(feature = "webp")]
+mod vp8l_palette;
+#[cfg(feature = "webp")]
 mod vp8l_parse;
 #[cfg(feature = "webp")]
 pub(crate) mod webp;

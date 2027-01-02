@@ -1,142 +1,22 @@
 //! WebP lossless (VP8L) encoder: palette with pixel bundling, or subtract-green plus a per-tile predictor transform and an optional cross-colour transform (kept when smaller),
 //! LZ77 with a hash chain, an optional colour cache, an entropy image (8 tile clusters by residual size, kept when smaller) and length-limited prefix codes. Produces the VP8L chunk payload.
 
-use crate::{collections::HashMap, prelude::*};
+use super::{
+    vp8l_match::{DistanceCodes, hash_chains, lz77},
+    vp8l_palette::Palette,
+};
+use crate::prelude::*;
 
 const MAX_CODE_LENGTH: u8 = 15;
-pub(super) const MAX_LENGTH: usize = 4096;
-pub(super) const MIN_MATCH: usize = 3;
-pub(super) const MAX_DISTANCE: usize = (1 << 20) - 120;
-pub(super) const HASH_BITS: u32 = 20;
 const MAX_CHAIN: usize = 4;
 const ALL_MODES: [u32; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 /// Modes tried by the fast encoder: left, top, select and gradient.
 const FAST_MODES: [u32; 4] = [1, 2, 11, 12];
 
-const CODE_LENGTH_ORDER: [usize; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/// Two streams are both written only when neither is estimated to be larger by this factor.
+const CLEAR_ADVANTAGE: f32 = 1.25;
 
-const DISTANCE_MAP: [(i8, i8); 120] = [
-    (0, 1),
-    (1, 0),
-    (1, 1),
-    (-1, 1),
-    (0, 2),
-    (2, 0),
-    (1, 2),
-    (-1, 2),
-    (2, 1),
-    (-2, 1),
-    (2, 2),
-    (-2, 2),
-    (0, 3),
-    (3, 0),
-    (1, 3),
-    (-1, 3),
-    (3, 1),
-    (-3, 1),
-    (2, 3),
-    (-2, 3),
-    (3, 2),
-    (-3, 2),
-    (0, 4),
-    (4, 0),
-    (1, 4),
-    (-1, 4),
-    (4, 1),
-    (-4, 1),
-    (3, 3),
-    (-3, 3),
-    (2, 4),
-    (-2, 4),
-    (4, 2),
-    (-4, 2),
-    (0, 5),
-    (3, 4),
-    (-3, 4),
-    (4, 3),
-    (-4, 3),
-    (5, 0),
-    (1, 5),
-    (-1, 5),
-    (5, 1),
-    (-5, 1),
-    (2, 5),
-    (-2, 5),
-    (5, 2),
-    (-5, 2),
-    (4, 4),
-    (-4, 4),
-    (3, 5),
-    (-3, 5),
-    (5, 3),
-    (-5, 3),
-    (0, 6),
-    (6, 0),
-    (1, 6),
-    (-1, 6),
-    (6, 1),
-    (-6, 1),
-    (2, 6),
-    (-2, 6),
-    (6, 2),
-    (-6, 2),
-    (4, 5),
-    (-4, 5),
-    (5, 4),
-    (-5, 4),
-    (3, 6),
-    (-3, 6),
-    (6, 3),
-    (-6, 3),
-    (0, 7),
-    (7, 0),
-    (1, 7),
-    (-1, 7),
-    (5, 5),
-    (-5, 5),
-    (7, 1),
-    (-7, 1),
-    (4, 6),
-    (-4, 6),
-    (6, 4),
-    (-6, 4),
-    (2, 7),
-    (-2, 7),
-    (7, 2),
-    (-7, 2),
-    (3, 7),
-    (-3, 7),
-    (7, 3),
-    (-7, 3),
-    (5, 6),
-    (-5, 6),
-    (6, 5),
-    (-6, 5),
-    (8, 0),
-    (4, 7),
-    (-4, 7),
-    (7, 4),
-    (-7, 4),
-    (8, 1),
-    (8, 2),
-    (6, 6),
-    (-6, 6),
-    (8, 3),
-    (5, 7),
-    (-5, 7),
-    (7, 5),
-    (-7, 5),
-    (8, 4),
-    (6, 7),
-    (-6, 7),
-    (7, 6),
-    (-7, 6),
-    (8, 5),
-    (7, 7),
-    (-7, 7),
-    (8, 6),
-    (8, 7),
-];
+const CODE_LENGTH_ORDER: [usize; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 #[derive(Default)]
 struct BitWriter {
@@ -189,121 +69,6 @@ pub(super) fn prefix_encode(value: u32) -> (u32, u32, u32) {
 
 fn cache_key(argb: u32, cache_bits: u32) -> usize {
     (argb.wrapping_mul(0x1e35_a7bd) >> (32 - cache_bits)) as usize
-}
-
-pub(super) fn hash3(p: &[u32]) -> usize {
-    let h = p[0]
-        .wrapping_mul(0x9E37_79B1)
-        .wrapping_add(p[1].wrapping_mul(0x85EB_CA6B))
-        .wrapping_add(p[2].wrapping_mul(0xC2B2_AE35));
-    (h >> (32 - HASH_BITS)) as usize
-}
-
-/// The distances of the first `count` entries of the distance map, which have the shortest codes.
-pub(super) fn near_distances(width: usize, count: usize) -> Vec<usize> {
-    let mut near: Vec<usize> = DISTANCE_MAP[..count]
-        .iter()
-        .filter_map(|&(dx, dy)| usize::try_from(i64::from(dx) + i64::from(dy) * width as i64).ok())
-        .filter(|&d| d > 0)
-        .collect();
-    near.sort_unstable();
-    near.dedup();
-    near
-}
-
-pub(super) struct DistanceCodes {
-    /// (plane distance, code) sorted by distance.
-    plane: Vec<(usize, u32)>,
-}
-
-impl DistanceCodes {
-    pub(super) fn new(width: usize) -> Self {
-        let mut plane: Vec<(usize, u32)> = Vec::new();
-        for (i, &(dx, dy)) in DISTANCE_MAP.iter().enumerate() {
-            let d = i64::from(dx) + i64::from(dy) * width as i64;
-            if d >= 1 && !plane.iter().any(|&(known, _)| known == d as usize) {
-                plane.push((d as usize, i as u32 + 1));
-            }
-        }
-        plane.sort_unstable();
-        Self { plane }
-    }
-
-    pub(super) fn code(&self, distance: usize) -> u32 {
-        match self.plane.binary_search_by_key(&distance, |&(d, _)| d) {
-            Ok(i) => self.plane[i].1,
-            Err(_) => distance as u32 + 120,
-        }
-    }
-}
-
-/// Short far copies cost more bits than the literals they replace.
-fn min_length(distance: usize) -> usize {
-    match distance {
-        0..=64 => MIN_MATCH,
-        _ => MIN_MATCH + 1 + (usize::BITS - distance.leading_zeros()) as usize / 5,
-    }
-}
-
-fn lz77(pixels: &[u32], width: usize, max_chain: usize) -> Vec<(u32, u32)> {
-    // (length, distance) for each position where a copy is taken, 0 length otherwise
-    let n = pixels.len();
-    let mut found = vec![(0u32, 0u32); n];
-    if n < MIN_MATCH + 1 {
-        return found;
-    }
-    let mut head = vec![u32::MAX; 1 << HASH_BITS];
-    let mut prev = vec![u32::MAX; n];
-    let insert = |head: &mut Vec<u32>, prev: &mut Vec<u32>, i: usize| {
-        if i + 3 <= n {
-            let h = hash3(&pixels[i..]);
-            prev[i] = head[h];
-            head[h] = i as u32;
-        }
-    };
-    let mut i = 0;
-    while i < n {
-        let mut best = (0usize, 0usize);
-        if i + MIN_MATCH <= n {
-            let limit = MAX_LENGTH.min(n - i);
-            let try_distance = |d: usize, best: &mut (usize, usize)| {
-                if d == 0 || d > i || d > MAX_DISTANCE {
-                    return;
-                }
-                let mut len = 0;
-                while len < limit && pixels[i + len] == pixels[i + len - d] {
-                    len += 1;
-                }
-                if len > best.0 {
-                    *best = (len, d);
-                }
-            };
-            try_distance(1, &mut best);
-            try_distance(width, &mut best);
-            let mut candidate = head[hash3(&pixels[i..])];
-            let mut chain = 0;
-            while candidate != u32::MAX && chain < max_chain && best.0 < limit {
-                let d = i - candidate as usize;
-                // a candidate that differs at the current best length cannot be longer
-                if d <= MAX_DISTANCE && pixels[i + best.0] == pixels[i + best.0 - d] {
-                    try_distance(d, &mut best);
-                }
-                candidate = prev[candidate as usize];
-                chain += 1;
-            }
-        }
-        if best.0 >= min_length(best.1) {
-            found[i] = (best.0 as u32, best.1 as u32);
-            for k in i..i + best.0 {
-                insert(&mut head, &mut prev, k);
-            }
-            i += best.0;
-        } else {
-            insert(&mut head, &mut prev, i);
-            i += 1;
-        }
-    }
-    found
 }
 
 pub(super) fn tokenize(pixels: &[u32], width: usize, cache_bits: u32, matches: &[(u32, u32)]) -> Vec<Token> {
@@ -671,7 +436,7 @@ fn write_image(
     let matches = match shared_matches {
         Some(m) => m,
         None if chain > 0 => {
-            own_matches = lz77(pixels, width, chain);
+            own_matches = lz77(pixels, width, chain, &hash_chains(pixels));
             &own_matches
         }
         None => &[],
@@ -1224,20 +989,56 @@ fn cross_colour_transform(pixels: &mut [u32], width: usize, height: usize, bits:
     params
 }
 
-fn encode_transformed(
+/// The header fields of a stream; without `header` they are left out, as in an `ALPH` chunk.
+#[derive(Clone, Copy)]
+struct Shape {
     width: usize,
     height: usize,
-    argb: &[u32],
     has_alpha: bool,
     header: bool,
-    threads: usize,
-) -> Vec<u8> {
-    let threads = if width * height >= crate::threading::MIN_PARALLEL_BYTES / 4 {
-        threads
-    } else {
-        1
-    };
-    let mut green_sub: Vec<u32> = argb
+}
+
+/// An image and its copies, to be priced and written.
+struct Matched {
+    pixels: Vec<u32>,
+    width: usize,
+    chains: Vec<u32>,
+    greedy: Vec<(u32, u32)>,
+}
+
+impl Matched {
+    fn new(pixels: Vec<u32>, width: usize) -> Self {
+        let chains = hash_chains(&pixels);
+        let greedy = lz77(&pixels, width, MAX_CHAIN, &chains);
+        Self {
+            pixels,
+            width,
+            chains,
+            greedy,
+        }
+    }
+
+    fn estimated_bits(&self) -> f32 {
+        super::vp8l_parse::estimated_bits(&self.pixels, self.width, &self.greedy)
+    }
+
+    fn optimal(&self, threads: usize) -> Vec<(u32, u32)> {
+        super::vp8l_parse::optimal_matches(&self.pixels, self.width, &self.greedy, &self.chains, threads)
+    }
+}
+
+/// The residuals of the predictor and the colour transform, with the parameters of both.
+struct Transformed {
+    bits: u32,
+    modes: Vec<u32>,
+    cross: Option<Vec<u32>>,
+    residuals: Matched,
+}
+
+const CROSS_BITS: u32 = 5;
+
+fn transformed(width: usize, height: usize, argb: &[u32], threads: usize) -> Transformed {
+    let green_sub: Vec<u32> = argb
         .iter()
         .map(|&p| {
             let g = (p >> 8) & 255;
@@ -1246,18 +1047,37 @@ fn encode_transformed(
         .collect();
     let bits = if width * height > 1 << 20 { 5 } else { 4 };
     let (modes, residuals) = predictor_transform(&green_sub, width, height, bits, threads, &ALL_MODES);
-    green_sub.clear();
-    let tile = 1usize << bits;
-    let cross_bits = 5u32;
+    drop(green_sub);
     let mut crossed = residuals.clone();
-    let cross_params = cross_colour_transform(&mut crossed, width, height, cross_bits);
+    let cross_params = cross_colour_transform(&mut crossed, width, height, CROSS_BITS);
     let use_cross = !cross_params.is_empty() && order0_bits(&crossed) < order0_bits(&residuals);
-    let (pixels, cross): (&[u32], Option<&[u32]>) = if use_cross {
-        (&crossed, Some(&cross_params[..]))
+    let (residuals, cross) = if use_cross {
+        (crossed, Some(cross_params))
     } else {
-        (&residuals, None)
+        (residuals, None)
     };
-    let matches = super::vp8l_parse::optimal_matches(pixels, width, &lz77(pixels, width, MAX_CHAIN), threads);
+    Transformed {
+        bits,
+        modes,
+        cross,
+        residuals: Matched::new(residuals, width),
+    }
+}
+
+fn encode_transformed(shape: Shape, transformed: &Transformed, threads: usize) -> Vec<u8> {
+    let Shape {
+        width,
+        height,
+        has_alpha,
+        header,
+    } = shape;
+    let &Transformed {
+        bits,
+        ref modes,
+        ref cross,
+        ref residuals,
+    } = transformed;
+    let matches = residuals.optimal(threads);
     let build = |cache_bits: u32, groups: usize| {
         let mut w = BitWriter::default();
         write_header(&mut w, width, height, has_alpha, header);
@@ -1266,17 +1086,17 @@ fn encode_transformed(
         w.write(1, 1);
         w.write(0, 2);
         w.write(bits - 2, 3);
-        write_image(&mut w, &modes, width.div_ceil(tile), false, 0, 8, 1, None);
+        write_image(&mut w, modes, width.div_ceil(1 << bits), false, 0, 8, 1, None);
         if let Some(params) = cross {
             w.write(1, 1);
             w.write(1, 2);
-            w.write(cross_bits - 2, 3);
-            write_image(&mut w, params, width.div_ceil(1 << cross_bits), false, 0, 8, 1, None);
+            w.write(CROSS_BITS - 2, 3);
+            write_image(&mut w, params, width.div_ceil(1 << CROSS_BITS), false, 0, 8, 1, None);
         }
         w.write(0, 1);
         write_image(
             &mut w,
-            pixels,
+            &residuals.pixels,
             width,
             true,
             cache_bits,
@@ -1332,16 +1152,9 @@ fn encode_fast(
     finish(w, header)
 }
 
-fn encode_palette(
-    width: usize,
-    height: usize,
-    argb: &[u32],
-    has_alpha: bool,
-    palette: &[u32],
-    header: bool,
-) -> Vec<u8> {
-    let index: HashMap<u32, u32> = palette.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
-    let pack_bits = match palette.len() {
+/// Indices into `palette` in the green channel, several per pixel when they are small.
+fn bundled(width: usize, height: usize, argb: &[u32], palette: &Palette) -> Matched {
+    let pack_bits = match palette.colours.len() {
         0..=2 => 3,
         3..=4 => 2,
         5..=16 => 1,
@@ -1351,12 +1164,27 @@ fn encode_palette(
     let index_bits = 8 >> pack_bits;
     let packed_width = width.div_ceil(per);
     let mut packed = vec![0xFF00_0000u32; packed_width * height];
-    for y in 0..height {
-        for x in 0..width {
-            let i = index[&argb[y * width + x]];
-            packed[y * packed_width + x / per] |= (i << (index_bits * (x % per))) << 8;
+    let mut last = (argb[0], palette.index(argb[0]));
+    for (row, packed) in argb.chunks_exact(width).zip(packed.chunks_exact_mut(packed_width)) {
+        for (pixels, packed) in row.chunks(per).zip(packed) {
+            for (n, &pixel) in pixels.iter().enumerate() {
+                if pixel != last.0 {
+                    last = (pixel, palette.index(pixel));
+                }
+                *packed |= last.1 << (index_bits * n + 8);
+            }
         }
     }
+    Matched::new(packed, packed_width)
+}
+
+fn encode_palette(shape: Shape, palette: &[u32], packed: &Matched) -> Vec<u8> {
+    let Shape {
+        width,
+        height,
+        has_alpha,
+        header,
+    } = shape;
     let deltas: Vec<u32> = (0..palette.len())
         .map(|i| {
             if i == 0 {
@@ -1366,8 +1194,7 @@ fn encode_palette(
             }
         })
         .collect();
-    let packed_matches =
-        super::vp8l_parse::optimal_matches(&packed, packed_width, &lz77(&packed, packed_width, MAX_CHAIN), 1);
+    let packed_matches = packed.optimal(1);
     estimate_best(&[0, 10], |cache_bits| {
         let mut w = BitWriter::default();
         write_header(&mut w, width, height, has_alpha, header);
@@ -1378,8 +1205,8 @@ fn encode_palette(
         w.write(0, 1);
         write_image(
             &mut w,
-            &packed,
-            packed_width,
+            &packed.pixels,
+            packed.width,
             true,
             cache_bits,
             MAX_CHAIN,
@@ -1441,37 +1268,30 @@ fn encode_stream(
         subtract_green(&mut green_sub);
         return encode_fast(width, height, green_sub, has_alpha, header, threads);
     }
-    let direct = encode_transformed(width, height, argb, has_alpha, header, threads);
-    let Some(palette) = small_palette(argb) else {
-        return direct;
+    let threads = if width * height >= crate::threading::MIN_PARALLEL_BYTES / 4 {
+        threads
+    } else {
+        1
     };
-    let indexed = encode_palette(width, height, argb, has_alpha, &palette, header);
-    if indexed.len() <= direct.len() { indexed } else { direct }
-}
-
-/// The sorted distinct colours when there are at most 256 of them.
-fn small_palette(argb: &[u32]) -> Option<Vec<u32>> {
-    const SLOTS: usize = 1024;
-    let mut table = [0u64; SLOTS];
-    let mut colours = Vec::new();
-    for &p in argb {
-        let key = u64::from(p) | 1 << 32;
-        let mut slot = (p.wrapping_mul(0x9E37_79B1) >> 22) as usize;
-        loop {
-            if table[slot] == key {
-                break;
-            }
-            if table[slot] == 0 {
-                if colours.len() == 256 {
-                    return None;
-                }
-                table[slot] = key;
-                colours.push(p);
-                break;
-            }
-            slot = (slot + 1) & (SLOTS - 1);
-        }
+    let shape = Shape {
+        width,
+        height,
+        has_alpha,
+        header,
+    };
+    let direct = transformed(width, height, argb, threads);
+    let Some(palette) = Palette::of(argb) else {
+        return encode_transformed(shape, &direct, threads);
+    };
+    let indexed = bundled(width, height, argb, &palette);
+    let share = indexed.estimated_bits() / direct.residuals.estimated_bits();
+    if share < 1.0 / CLEAR_ADVANTAGE {
+        return encode_palette(shape, &palette.colours, &indexed);
     }
-    colours.sort_unstable();
-    Some(colours)
+    let direct = encode_transformed(shape, &direct, threads);
+    if share > CLEAR_ADVANTAGE {
+        return direct;
+    }
+    let indexed = encode_palette(shape, &palette.colours, &indexed);
+    if indexed.len() <= direct.len() { indexed } else { direct }
 }

@@ -312,6 +312,15 @@ fn webp_cases(build: &mut Builder<'_>) -> Result<()> {
             );
         }
     }
+    if let Some(name) = build.name("WebP encode", "lossless fast") {
+        let image = Image::from_u8(w, h, ColorType::Rgb, rgb.to_vec())?;
+        let how = Encode::WebpFast;
+        build.add(
+            name,
+            Work::Encode { image, how },
+            vec![("image-webp", run(move || rivals::image_webp_encode(&rgb, w, h, None)))],
+        );
+    }
     Ok(())
 }
 

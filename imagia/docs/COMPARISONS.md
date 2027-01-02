@@ -39,7 +39,7 @@ The `image` column describes `image` 0.25.9 as published (its `Cargo.toml` featu
 |---|---|---|
 | Format detection | by content first (a text file named `.jpg` is `UnknownFormat`, a JPEG named `.nef` decodes), the extension only as a hint | by extension or `ImageReader::with_guessed_format` |
 | Open and save by extension | `decode_file`, `Image::save` (default encoder per format, `Encode::for_format`), `Image::save_with` | `image::open`, `DynamicImage::save` |
-| RGBA8 for GUI textures | `Image::into_rgba8` / `write_rgba8`, `Decode::run_rgba_into` (JPEG decodes straight into a reused buffer) | `into_rgba8`; zune-jpeg can output RGBA |
+| RGBA8 for GUI textures | `Image::into_rgba8` / `write_rgba8`, `Decode::run_rgba_into` (JPEG and GIF decode straight into a reused buffer) | `into_rgba8`; zune-jpeg can output RGBA |
 | Pixel buffer typed by pixel (`ImageBuffer<Rgb<u8>>`, `put_pixel`) | partial: one `Image` for every layout, `pixel8`, `Canvas::put` for drawing | yes |
 | Filled image, paste, alpha compositing | `Image::filled`, `Image::paste` (in place), `composite_over` (new image) | `ImageBuffer::from_pixel`, `imageops::replace`, `imageops::overlay` (in place) |
 | Blur and sharpen | `gaussian_blur`, `sharpen`, `sharpen_threshold` cut the kernel at three sigmas and clamp edges, so samples differ slightly from `image::blur` / `unsharpen` (not bit-exact); `fast_blur` is a 3-box approximation | `imageops::blur`, `unsharpen` |
@@ -51,7 +51,8 @@ Ratio = time of imagia divided by the time of the other implementation, single t
 
 | operation | other | ratio |
 |---|---|---|
-| decode ICO, PNM, HDR, GIF | `image` | 0.49, 0.56, 0.62, 0.81, 0.93 |
+| decode ICO, PNM, HDR | `image` | 0.49, 0.56, 0.62 |
+| decode GIF | `gif` | 0.33 |
 | decode DDS | `image` | 1.03 |
 | decode BMP, QOI | `image` | 1.14, 1.42 |
 | decode JPEG | `zune-jpeg` | 0.90 |
@@ -62,7 +63,8 @@ Ratio = time of imagia divided by the time of the other implementation, single t
 | decode lossless WebP | `image-webp`, libwebp | 0.57, 0.70 |
 | encode PNG (default) | `png` | 0.90 |
 | encode TIFF Deflate | `tiff` | 5.20 |
-| encode lossless WebP | `image-webp` | 68.4 |
+| encode lossless WebP | libwebp | 0.59 for photos, 2.3 for screens with few colours |
+| encode lossless WebP (`WebpFast`) | `image-webp` | 1.00 for photos, 1.7 for screens (2.8 times the size, no runs) |
 | decode JPEG XL | `djxl` (libjxl) | 3.18 |
 
 What this means: our decoder of TIFF is currently slower than the specialised crate, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.
