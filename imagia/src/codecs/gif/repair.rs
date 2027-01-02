@@ -1,6 +1,10 @@
 //! Recovery of damaged GIF files for `Decode::partial`: where the next image starts, where its data starts, and which size and code size fit the data.
 
-use super::{EXTENSION, IMAGE, ImageHeader, Indices, LzwEnd, Reader, TRAILER, corrupt, lzw_fill, stored_rows};
+use super::{
+    EXTENSION, IMAGE, ImageHeader, Indices, Reader, TRAILER, corrupt,
+    lzw::{LzwEnd, lzw_fill},
+    stored_rows,
+};
 use crate::{Result, codecs::realign::realigned, prelude::*};
 
 /// How many bytes the searches of one file may look at for each byte of it.

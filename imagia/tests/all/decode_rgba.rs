@@ -1,6 +1,6 @@
 //! `Decode::run_rgba_into`: the same pixels as `run` widened to RGBA8, for every kind of JPEG the own decoder writes
-//! straight into the buffer and for the formats that go through `run`.
-#![cfg(all(feature = "jpeg", feature = "png", feature = "tiff"))]
+//! straight into the buffer, for GIF, which is written there as well, and for the formats that go through `run`.
+#![cfg(all(feature = "jpeg", feature = "png", feature = "tiff", feature = "gif"))]
 #![allow(clippy::unwrap_used)]
 
 use std::path::Path;
@@ -35,12 +35,12 @@ fn same_as_run(name: &str, decode: &Decode<'_>, buffer: &mut Vec<u8>) {
 fn every_corpus_file_matches_run() {
     let mut buffer = Vec::new();
     let mut checked = 0;
-    for dir in ["jpeg", "png", "tiff"] {
+    for dir in ["jpeg", "png", "tiff", "gif"] {
         for (name, bytes) in corpus(dir) {
             for threads in [1, 8] {
                 same_as_run(&name, &Decode::new(&bytes).threads(threads), &mut buffer);
             }
-            if dir == "jpeg" {
+            if dir == "jpeg" || dir == "gif" {
                 for scale in [Scale::Half, Scale::Eighth] {
                     same_as_run(&name, &Decode::new(&bytes).scale(scale), &mut buffer);
                 }

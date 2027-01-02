@@ -452,16 +452,16 @@ fn disabled<T>(format: Format, what: &'static str) -> Result<T> {
     })
 }
 
-/// The pixels of the own JPEG decoder (opaque RGBA with `rgba`) written straight into `buffer`; `None` for other
-/// formats and streams it does not handle (the caller decodes them the usual way).
+/// The pixels of a JPEG, or with `rgba` of a JPEG or GIF as RGBA, written straight into `buffer`; `None` for other
+/// formats and streams this does not handle (the caller decodes them the usual way).
 #[cfg_attr(
-    not(feature = "jpeg"),
+    not(any(feature = "jpeg", feature = "gif")),
     allow(
         unused_variables,
         clippy::unnecessary_wraps,
         clippy::ptr_arg,
         clippy::needless_pass_by_ref_mut,
-        reason = "without JPEG there is nothing to decode into the buffer"
+        reason = "without JPEG and GIF there is nothing to decode into the buffer"
     )
 )]
 pub(crate) fn decode_into(
@@ -482,6 +482,13 @@ pub(crate) fn decode_into(
             } else {
                 jpeg::decode_into(bytes, options, buffer)
             }
+        }),
+        #[cfg(feature = "gif")]
+        Format::Gif if rgba && options.scale == crate::Scale::Full => guard(format.feature(), || {
+            if options.strict {
+                strict::check(format, bytes)?;
+            }
+            gif::decode_rgba_into(bytes, options, buffer).map(Some)
         }),
         _ => Ok(None),
     }
