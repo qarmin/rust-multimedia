@@ -58,13 +58,14 @@ Ratio = time of imagia divided by the time of the other implementation, single t
 | encode JPEG | libjpeg-turbo | 0.83 |
 | decode PNG | `png`, `zune-png` | 0.64, 0.87 |
 | decode TIFF | `tiff` | 1.98 |
-| decode lossy WebP | `image-webp` | 1.49 |
+| decode lossy WebP | `image-webp`, libwebp | 0.40, 0.97 |
+| decode lossless WebP | `image-webp`, libwebp | 0.57, 0.70 |
 | encode PNG (default) | `png` | 0.90 |
 | encode TIFF Deflate | `tiff` | 5.20 |
 | encode lossless WebP | `image-webp` | 68.4 |
 | decode JPEG XL | `djxl` (libjxl) | 3.18 |
 
-What this means: our decoders of TIFF and WebP are currently slower than the specialised crates, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.
+What this means: our decoder of TIFF is currently slower than the specialised crate, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.
 
 Regenerate the numbers with `just bench-fast` and `just bench-report`.
 
@@ -131,7 +132,7 @@ How to read the verdicts used in the survey: SAME is bit-exact, CLOSE is at most
 - `scripts/verify_webp_libwebp.py` encodes with `cwebp` under 19 option sets (lossless at several effort levels, near-lossless, lossy quality 30 to 90, sharp YUV, segments, filter strength, alpha quality, `-exact`) and decodes with ours and `dwebp`; it also decodes our three encoders' output with `dwebp`. Everything is bit-identical for small and 2048x1536 RGB and RGBA images and a 1200 px photo, so the lossy path (including fancy upsampling and alpha) equals libwebp.
 
 #### libwebp / image-webp
-- image-webp (vendored, see `LICENSE_THIRD_PARTY`) is the base of our VP8 code and was the reference for our VP8L code. Our VP8L decoder is faster after the bit-reader refill, fast Huffman table and cached prefix-group lookups.
+- image-webp (vendored, see `LICENSE_THIRD_PARTY`) is the base of our VP8 code and was the reference for our VP8L code. Our VP8L decoder is faster than both: a table gives a whole pixel for the next 10 bits, and the transforms are undone row by row with AVX2.
 - Animated WebP: ImageMagick returns all frames, our still decode returns the first; no difference found.
 
 ### JPEG 2000
