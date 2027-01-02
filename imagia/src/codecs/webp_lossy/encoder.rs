@@ -11,7 +11,10 @@ use super::{Frame, transform};
 
 mod modes;
 mod rate;
+mod subblocks;
+mod tokens;
 use rate::Steps;
+use tokens::Tape;
 
 /// Loop filter level for a quantiser step of 1, measured as bytes at equal PSNR and SSIMULACRA2.
 const FILTER_PER_STEP: f64 = 0.3;
@@ -19,10 +22,10 @@ const FILTER_MAX: f64 = 63.0;
 /// Index offsets of the quantisers, measured as bytes at equal PSNR: the chroma errors are amplified by the YUV to RGB matrix.
 const UV_QUANT_DELTA: i8 = -7;
 const Y2_QUANT_DELTA: i8 = 6;
+/// The probability of bits without one.
+const EVEN_ODDS: u8 = 128;
 /// Bits the empty blocks of a skipped macroblock cost without the skip flag, measured on photos and flat pictures.
 const SKIPPED_BLOCK_BITS: f64 = 3.0;
-mod tokens;
-use tokens::{TokenStats, put_token};
 
 // currently in decoder it actually stores this information on the macroblock but that's confusing
 // because it doesn't update the macroblock, just the complexity values as we decode
@@ -135,10 +138,13 @@ struct Vp8Encoder<W> {
 
     token_probs: TokenProbTables,
     rate_model: rate::RateModel,
-    /// Set during the counting pass, which writes nothing.
-    token_stats: Option<TokenStats>,
-    /// Macroblocks without any level in the counting pass.
-    skipped: usize,
+    mode_bits: modes::ModeBits,
+    /// The tokens of the last pass.
+    tape: Tape,
+    /// The modes of its macroblocks.
+    modes: Vec<MacroblockInfo>,
+    /// Set during the pass whose tokens only give first probabilities: it compares fewer modes.
+    drafting: bool,
 
     top_complexity: Vec<Complexity>,
     left_complexity: Complexity,
@@ -177,9 +183,11 @@ impl<W: Write> Vp8Encoder<W> {
             quantization_indices: QuantizationIndices::default(),
 
             token_probs: Default::default(),
-            token_stats: None,
+            tape: Tape::new(),
+            modes: Vec::new(),
+            drafting: false,
             rate_model: rate::RateModel::new(&COEFF_PROBS),
-            skipped: 0,
+            mode_bits: modes::ModeBits::new(),
 
             top_complexity: Vec::new(),
             left_complexity: Complexity::default(),
@@ -324,32 +332,20 @@ impl<W: Write> Vp8Encoder<W> {
                 // 11.3 code each of the subblocks
                 if let Some(bpred) = macroblock_info.luma_bpred {
                     for y in 0usize..4 {
-                        let mut left = self.left_b_pred[y];
                         for x in 0usize..4 {
-                            let top = self.top_b_pred[mbx * 4 + x];
+                            let top = if y == 0 { self.top_b_pred[mbx * 4 + x] } else { bpred[y * 4 + x - 4] };
+                            let left = if x == 0 { self.left_b_pred[y] } else { bpred[y * 4 + x - 1] };
                             let probs = &KEYFRAME_BPRED_MODE_PROBS[top as usize][left as usize];
                             let intra_mode = bpred[y * 4 + x];
                             self.encoder
                                 .write_with_tree(&KEYFRAME_BPRED_MODE_TREE, probs, intra_mode as i8);
-                            left = intra_mode;
-                            self.top_b_pred[mbx * 4 + x] = intra_mode;
                         }
-                        self.left_b_pred[y] = left;
                     }
                 } else {
                     panic!("Invalid, can't set luma mode to B without setting preds");
                 }
             }
-            Some(intra_mode) => {
-                for (left, top) in self
-                    .left_b_pred
-                    .iter_mut()
-                    .zip(self.top_b_pred[4 * mbx..][..4].iter_mut())
-                {
-                    *left = intra_mode;
-                    *top = intra_mode;
-                }
-            }
+            Some(_) => {}
         }
 
         // encode macroblock info chroma mode
@@ -380,163 +376,86 @@ impl<W: Write> Vp8Encoder<W> {
     }
 
     // 13 in specification, matches read_residual_data in the decoder
-    fn encode_residual_data(&mut self, luma_mode: LumaMode, partition_index: usize, mbx: usize, levels: &MacroblockLevels) {
+    // 13 in specification, matches read_residual_data in the decoder
+    #[inline(always)]
+    fn record_residual_data(&mut self, luma_mode: LumaMode, mbx: usize, levels: &MacroblockLevels) {
         let luma_plane = if luma_mode == LumaMode::B {
             Plane::YCoeff0
         } else {
             let context = self.y2_context(mbx);
-            let coded = u8::from(self.encode_coefficients(&levels.luma.y2, partition_index, Plane::Y2, context));
+            let coded = u8::from(self.record_block(&levels.luma.y2, Plane::Y2, context));
             self.left_complexity.y2 = coded;
             self.top_complexity[mbx].y2 = coded;
             Plane::YCoeff1
         };
 
-        let contexts = self.encode_blocks(&levels.luma.y, partition_index, luma_plane, self.luma_contexts(mbx));
+        let contexts = self.record_blocks(&levels.luma.y, luma_plane, self.luma_contexts(mbx));
         (self.top_complexity[mbx].y, self.left_complexity.y) = (contexts.top, contexts.left);
-        let contexts = self.encode_blocks(&levels.u, partition_index, Plane::Chroma, self.chroma_contexts(ChromaPlane::U, mbx));
+        let contexts = self.record_blocks(&levels.u, Plane::Chroma, self.chroma_contexts(ChromaPlane::U, mbx));
         (self.top_complexity[mbx].u, self.left_complexity.u) = (contexts.top, contexts.left);
-        let contexts = self.encode_blocks(&levels.v, partition_index, Plane::Chroma, self.chroma_contexts(ChromaPlane::V, mbx));
+        let contexts = self.record_blocks(&levels.v, Plane::Chroma, self.chroma_contexts(ChromaPlane::V, mbx));
         (self.top_complexity[mbx].v, self.left_complexity.v) = (contexts.top, contexts.left);
     }
 
-    fn encode_blocks<const N: usize>(
+    #[inline(always)]
+    fn record_blocks<const N: usize>(
         &mut self,
         levels: &[i32],
-        partition_index: usize,
         plane: Plane,
         mut contexts: BlockContexts<N>,
     ) -> BlockContexts<N> {
         for (index, block) in levels.as_chunks::<16>().0.iter().enumerate() {
-            self.encode_coefficients(block, partition_index, plane, contexts.of(index));
+            self.record_block(block, plane, contexts.of(index));
             contexts.set(index, block);
         }
         contexts
     }
 
-    // encodes the coefficients which is the reverse procedure of read_coefficients in the decoder
-    // returns whether there was any non-zero data in the block for the complexity
-    fn encode_coefficients(&mut self, levels: &[i32; 16], partition_index: usize, plane: Plane, complexity: usize) -> bool {
-        let encoder = &mut self.partitions[partition_index];
-
-        let first_coeff = if plane == Plane::YCoeff1 { 1 } else { 0 };
-        let probs = &self.token_probs[plane as usize];
-
-        assert!(complexity <= 2);
-        let mut complexity = complexity;
-
-        let mut zigzag_block = [0i32; 16];
-        for i in first_coeff..16 {
-            zigzag_block[i] = levels[usize::from(ZIGZAG[i])];
-        }
-
-        // get index of last coefficient that isn't 0
-        let end_of_block_index = if let Some(last_non_zero_index) = zigzag_block.iter().rev().position(|x| *x != 0) {
-            (15 - last_non_zero_index) + 1
-        } else {
-            // if it's all 0s then the first block is end of block
-            0
+    /// The reverse of `read_coefficients` of the decoder; gives whether the block has any level.
+    #[inline(always)]
+    fn record_block(&mut self, levels: &[i32; 16], plane: Plane, context: usize) -> bool {
+        let first = if plane == Plane::YCoeff1 { 1 } else { 0 };
+        let level = |position: usize| levels[usize::from(ZIGZAG[position])];
+        let tree = |position: usize, context: usize| {
+            tokens::tree_of(plane as usize, usize::from(COEFF_BANDS[position]), context)
         };
-
-        let mut skip_eob = false;
-
-        for index in first_coeff..end_of_block_index {
-            let coeff = zigzag_block[index];
-
-            let band = usize::from(COEFF_BANDS[index]);
-            let probabilities = &probs[band][complexity];
-            let start_index_token_tree = if skip_eob { 2 } else { 0 };
-            let token_tree = &DCT_TOKEN_TREE;
-            let token_probs = probabilities;
-
-            let token = match coeff.abs() {
-                0 => {
-                    put_token(encoder, &mut self.token_stats, (plane as usize, band, complexity), token_probs, DCT_0, start_index_token_tree);
-
-                    // never going to have an end of block after a 0, so skip checking next coeff
-                    skip_eob = true;
-                    DCT_0
-                }
-
-                // just encode as literal
-                literal @ 1..=4 => {
-                    put_token(encoder, &mut self.token_stats, (plane as usize, band, complexity), token_probs, literal as i8, start_index_token_tree);
-
-                    skip_eob = false;
-                    literal as i8
-                }
-
-                // encode the category
-                value => {
-                    let category = match value {
-                        5..=6 => DCT_CAT1,
-                        7..=10 => DCT_CAT2,
-                        11..=18 => DCT_CAT3,
-                        19..=34 => DCT_CAT4,
-                        35..=66 => DCT_CAT5,
-                        67..=2048 => DCT_CAT6,
-                        _ => unreachable!(),
-                    };
-
-                    put_token(encoder, &mut self.token_stats, (plane as usize, band, complexity), token_probs, category, start_index_token_tree);
-
-                    let category_probs = PROB_DCT_CAT[(category - DCT_CAT1) as usize];
-
-                    let extra = value - i32::from(DCT_CAT_BASE[(category - DCT_CAT1) as usize]);
-
-                    let mut mask = if category == DCT_CAT6 {
-                        1 << (11 - 1)
-                    } else {
-                        1 << (category - DCT_CAT1)
-                    };
-
-                    for &prob in category_probs.iter() {
-                        if prob == 0 {
-                            break;
-                        }
-                        let extra_bool = extra & mask > 0;
-                        if self.token_stats.is_none() {
-                            encoder.write_bool(extra_bool, prob);
-                        }
-                        mask >>= 1;
-                    }
-
-                    skip_eob = false;
-
-                    category
-                }
+        let end = (first..16).rev().find(|&position| level(position) != 0).map_or(first, |last| last + 1);
+        let (mut context, mut after_zero) = (context, false);
+        for position in first..end {
+            let level = level(position);
+            let size = level.unsigned_abs();
+            let token = match size {
+                0..=4 => size as i8,
+                5..=6 => DCT_CAT1,
+                7..=10 => DCT_CAT2,
+                11..=18 => DCT_CAT3,
+                19..=34 => DCT_CAT4,
+                35..=66 => DCT_CAT5,
+                _ => DCT_CAT6,
             };
-
-            // encode sign if token is not zero
-            if token != DCT_0 {
-                // note flag means coeff is negative
-                if self.token_stats.is_none() {
-                    encoder.write_flag(!coeff.is_positive());
+            self.tape.token(tree(position, context), token, after_zero);
+            if token >= DCT_CAT1 {
+                let category = (token - DCT_CAT1) as usize;
+                let extra = size - u32::from(DCT_CAT_BASE[category]);
+                let probs = &PROB_DCT_CAT[category];
+                let count = probs.iter().take_while(|&&prob| prob != 0).count();
+                for (&prob, bit) in probs.iter().zip((0..count).rev()) {
+                    self.tape.fixed(extra >> bit & 1 != 0, prob);
                 }
             }
-
-            complexity = match token {
-                DCT_0 => 0,
-                DCT_1 => 1,
-                _ => 2,
-            };
+            if size > 0 {
+                self.tape.fixed(level < 0, EVEN_ODDS);
+            }
+            context = size.min(2) as usize;
+            after_zero = size == 0;
         }
-
-        // encode end of block
-        if end_of_block_index < 16 {
-            let band_index = usize::max(first_coeff, end_of_block_index);
-            let band = usize::from(COEFF_BANDS[band_index]);
-            let probabilities = &probs[band][complexity];
-            put_token(encoder, &mut self.token_stats, (plane as usize, band, complexity), probabilities, DCT_EOB, 0);
+        if end < 16 {
+            self.tape.token(tree(end, context), DCT_EOB, false);
         }
-
-        // whether the block has a non zero coefficient
-        end_of_block_index > 0
+        end > first
     }
 
     fn reset_pass(&mut self) {
-        let partitions = self.partitions.len();
-        self.encoder = ArithmeticEncoder::new();
-        self.partitions = (0..partitions).map(|_| ArithmeticEncoder::new()).collect();
         self.top_complexity = vec![Complexity::default(); usize::from(self.macroblock_width)];
         self.top_b_pred = vec![IntraMode::default(); 4 * usize::from(self.macroblock_width)];
         self.top_border_y = vec![127u8; usize::from(self.macroblock_width) * 16 + 4];
@@ -545,9 +464,27 @@ impl<W: Write> Vp8Encoder<W> {
     }
 
     fn encode_macroblocks(&mut self) {
-        // encode residual partitions first
-        for mby in 0..self.macroblock_height {
-            let partition_index = usize::from(mby) % self.partitions.len();
+        #[cfg(target_arch = "x86_64")]
+        if crate::cpu::cpu_has!("avx2") && crate::cpu::cpu_has!("bmi1") && crate::cpu::cpu_has!("bmi2") && crate::cpu::cpu_has!("lzcnt") {
+            // SAFETY: the features were just checked.
+            unsafe { self.encode_macroblocks_avx2() };
+            return;
+        }
+        self.encode_macroblocks_here();
+    }
+
+    /// The same code, for which the compiler may use wider registers; without FMA, so the prices of modes are the same.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
+    fn encode_macroblocks_avx2(&mut self) {
+        self.encode_macroblocks_here();
+    }
+
+    #[inline(always)]
+    fn encode_macroblocks_here(&mut self) {
+        self.tape = Tape::new();
+        self.modes.clear();
+        for mby in 0..usize::from(self.macroblock_height) {
             // reset left complexity / bpreds for left of image
             self.left_complexity = Complexity::default();
             self.left_b_pred = [IntraMode::default(); 4];
@@ -556,24 +493,48 @@ impl<W: Write> Vp8Encoder<W> {
             self.left_border_u = [129u8; 8 + 1];
             self.left_border_v = [129u8; 8 + 1];
 
-            for mbx in 0..self.macroblock_width {
-                let mut macroblock_info = self.choose_macroblock_info(mbx.into(), mby.into());
-                let luma = self.transform_luma_block(mbx.into(), mby.into(), &macroblock_info);
-                let (u, v) = self.transform_chroma_blocks(mbx.into(), mby.into(), macroblock_info.chroma_mode);
+            for mbx in 0..usize::from(self.macroblock_width) {
+                let info = self.choose_macroblock_info(mbx, mby);
+                let luma = self.transform_luma_block(mbx, mby, &info);
+                let (u, v) = self.transform_chroma_blocks(mbx, mby, info.chroma_mode);
                 let levels = MacroblockLevels { luma, u, v };
-                let empty = levels.all_zero();
-                let counting = self.token_stats.is_some();
-                self.skipped += usize::from(counting && empty);
-                macroblock_info.coeffs_skipped = empty && (counting || self.macroblock_no_skip_coeff.is_some());
+                self.record_residual_data(info.luma_mode, mbx, &levels);
+                self.tape.end_macroblock(levels.all_zero());
+                self.keep_subblock_modes(&info, mbx);
+                self.modes.push(info);
+            }
+        }
+    }
 
-                self.write_macroblock_header(&macroblock_info, mbx.into());
+    /// The modes next to the following macroblocks, the contexts of theirs.
+    fn keep_subblock_modes(&mut self, info: &MacroblockInfo, mbx: usize) {
+        let top = &mut self.top_b_pred[mbx * 4..][..4];
+        if let Some(mode) = info.luma_mode.into_intra() {
+            self.left_b_pred = [mode; 4];
+            top.fill(mode);
+        } else if let Some(modes) = info.luma_bpred {
+            self.left_b_pred = [modes[3], modes[7], modes[11], modes[15]];
+            top.copy_from_slice(&modes[12..]);
+        }
+    }
 
-                if macroblock_info.coeffs_skipped {
-                    self.left_complexity.clear(macroblock_info.luma_mode != LumaMode::B);
-                    self.top_complexity[usize::from(mbx)].clear(macroblock_info.luma_mode != LumaMode::B);
-                } else {
-                    self.encode_residual_data(macroblock_info.luma_mode, partition_index, mbx.into(), &levels);
-                }
+    /// Writes the headers and the tokens of the last pass.
+    fn write_macroblocks(&mut self) {
+        let probabilities = tokens::numbered(&self.token_probs);
+        self.top_b_pred.fill(IntraMode::default());
+        let width = usize::from(self.macroblock_width);
+        for index in 0..self.modes.len() {
+            let (mbx, mby) = (index % width, index / width);
+            if mbx == 0 {
+                self.left_b_pred = [IntraMode::default(); 4];
+            }
+            let mut info = self.modes[index];
+            info.coeffs_skipped = self.macroblock_no_skip_coeff.is_some() && self.tape.is_empty_macroblock(index);
+            self.write_macroblock_header(&info, mbx);
+            self.keep_subblock_modes(&info, mbx);
+            if !info.coeffs_skipped {
+                let partition = mby % self.partitions.len();
+                self.tape.write(index, &probabilities, &mut self.partitions[partition]);
             }
         }
     }
@@ -609,13 +570,15 @@ impl<W: Write> Vp8Encoder<W> {
 
         self.setup_encoding(lossy_quality, width, height, y_bytes, u_bytes, v_bytes);
 
-        self.token_stats = Some(TokenStats::new());
+        self.drafting = true;
         self.encode_macroblocks();
-        self.token_probs = self.token_stats.take().map_or(COEFF_PROBS, |stats| stats.fitted());
-        self.rate_model = rate::RateModel::new(&self.token_probs);
+        self.rate_model = rate::RateModel::new(&self.tape.fitted());
         self.reset_pass();
+        self.drafting = false;
+        self.encode_macroblocks();
+        self.token_probs = self.tape.fitted();
         let total = usize::from(self.macroblock_width) * usize::from(self.macroblock_height);
-        let skipped = self.skipped;
+        let skipped = self.tape.empty_macroblocks();
         let share = skipped as f64 / total.max(1) as f64;
         let flag_bits = if skipped == 0 || skipped == total {
             0.0
@@ -626,7 +589,7 @@ impl<W: Write> Vp8Encoder<W> {
             .then(|| ((total - skipped) * 256 / total).clamp(1, 255) as u8);
 
         self.encode_compressed_frame_header();
-        self.encode_macroblocks();
+        self.write_macroblocks();
 
         let compressed_header_encoder = core::mem::take(&mut self.encoder);
         let compressed_header_bytes = compressed_header_encoder.flush_and_get_buffer();
@@ -723,6 +686,7 @@ impl<W: Write> Vp8Encoder<W> {
     }
 
     // this is for all the luma modes except B
+    #[inline(always)]
     fn get_predicted_luma_block_16x16(&self, luma_mode: LumaMode, mbx: usize, mby: usize) -> [u8; LUMA_BLOCK_SIZE] {
         let stride = LUMA_STRIDE;
 
@@ -743,6 +707,7 @@ impl<W: Write> Vp8Encoder<W> {
     }
 
     // gets the luma blocks with the DCT applied to them
+    #[inline(always)]
     fn get_luma_blocks_from_predicted_16x16(
         &self,
         predicted_y_block: &[u8; LUMA_BLOCK_SIZE],
@@ -771,17 +736,16 @@ impl<W: Write> Vp8Encoder<W> {
                     }
                 }
 
-                // transform block before copying it into main block
-                transform::dct4x4(&mut block);
-
                 luma_blocks[block_index..][..16].copy_from_slice(&block);
             }
         }
 
+        transform::dct4x4_blocks(luma_blocks.as_chunks_mut().0);
         luma_blocks
     }
 
     /// The levels of a 16x16 predicted macroblock and their bits.
+    #[inline(always)]
     fn quantise_luma_16x16(&self, luma_blocks: &[i32; 16 * 16], segment: &Segment, mbx: usize) -> (LumaLevels, f64) {
         let mut coeffs0 = get_coeffs0_from_block(luma_blocks);
         transform::wht4x4(&mut coeffs0);
@@ -810,6 +774,7 @@ impl<W: Write> Vp8Encoder<W> {
         (LumaLevels { y2, y }, bits)
     }
 
+    #[inline(always)]
     fn get_dequantized_blocks_from_coeffs_luma_16x16(&self, levels: &LumaLevels) -> [i32; 16 * 16] {
         let segment = self.segments[0];
 
@@ -839,6 +804,7 @@ impl<W: Write> Vp8Encoder<W> {
     // 4. Quantizes the block and dequantizes each subblock
     // 5. Calculates the quantized block - this can be used to calculate how accurate the
     // result is and is used to populate the borders for the next macroblock
+    #[inline(always)]
     fn transform_luma_block(&mut self, mbx: usize, mby: usize, macroblock_info: &MacroblockInfo) -> LumaLevels {
         if macroblock_info.luma_mode == LumaMode::B {
             if let Some(bpred_modes) = macroblock_info.luma_bpred {
@@ -888,6 +854,7 @@ impl<W: Write> Vp8Encoder<W> {
 
     // this is for transforming the luma blocks for each subblock independently
     // meaning the luma mode is B
+    #[inline(always)]
     fn transform_luma_blocks_4x4(&mut self, bpred_modes: [IntraMode; 16], mbx: usize, mby: usize) -> LumaLevels {
         let mut luma_levels = [0i32; 16 * 16];
         let mut contexts = self.luma_contexts(mbx);
@@ -949,6 +916,7 @@ impl<W: Write> Vp8Encoder<W> {
         LumaLevels { y2: [0; 16], y: luma_levels }
     }
 
+    #[inline(always)]
     fn get_predicted_chroma_block(
         &self,
         chroma_mode: ChromaMode,
@@ -977,6 +945,7 @@ impl<W: Write> Vp8Encoder<W> {
         chroma_with_border
     }
 
+    #[inline(always)]
     fn get_chroma_blocks_from_predicted(
         &self,
         predicted_chroma: &[u8; CHROMA_BLOCK_SIZE],
@@ -1007,16 +976,16 @@ impl<W: Write> Vp8Encoder<W> {
                     }
                 }
 
-                transform::dct4x4(&mut chroma_block);
-
                 chroma_blocks[block_index..][..16].copy_from_slice(&chroma_block);
             }
         }
 
+        transform::dct4x4_blocks(chroma_blocks.as_chunks_mut().0);
         chroma_blocks
     }
 
     /// The levels of the four blocks of a chroma plane and their bits.
+    #[inline(always)]
     fn quantise_chroma(&self, chroma_blocks: &[i32; 16 * 4], plane: ChromaPlane, mbx: usize) -> (ChromaCoeffs, f64) {
         let mut chroma_coeffs: ChromaCoeffs = [0i32; 16 * 4];
         let segment = self.segments[0];
@@ -1040,6 +1009,7 @@ impl<W: Write> Vp8Encoder<W> {
         (chroma_coeffs, bits)
     }
 
+    #[inline(always)]
     fn get_dequantized_blocks_from_coeffs_chroma(&self, chroma_coeffs: &ChromaCoeffs) -> [i32; 16 * 4] {
         let mut dequantized_blocks = [0i32; 16 * 4];
         let segment = self.segments[0];
@@ -1059,6 +1029,7 @@ impl<W: Write> Vp8Encoder<W> {
         dequantized_blocks
     }
 
+    #[inline(always)]
     fn transform_chroma_blocks(
         &mut self,
         mbx: usize,
@@ -1121,6 +1092,7 @@ impl<W: Write> Vp8Encoder<W> {
 }
 
 /// Predicts one 4x4 block of a luma macroblock with its border.
+#[inline(always)]
 fn predict_subblock(ws: &mut [u8; LUMA_BLOCK_SIZE], mode: IntraMode, x0: usize, y0: usize) {
     let stride = LUMA_STRIDE;
     match mode {
@@ -1137,6 +1109,7 @@ fn predict_subblock(ws: &mut [u8; LUMA_BLOCK_SIZE], mode: IntraMode, x0: usize, 
     }
 }
 
+#[inline(always)]
 fn get_coeffs0_from_block(blocks: &[i32; 16 * 16]) -> [i32; 16] {
     let mut coeffs0 = [0i32; 16];
     for (coeff, first_coeff_value) in coeffs0.iter_mut().zip(blocks.iter().step_by(16)) {

@@ -4,6 +4,7 @@ use crate::prelude::*;
 
 use super::{ChromaPlane, MacroblockInfo, Vp8Encoder, predict_subblock};
 use super::rate::Steps;
+use super::subblocks::{Samples, predictions};
 use crate::codecs::webp_lossy::arithmetic_encoder::tree_decisions;
 use crate::codecs::webp_lossy::common::*;
 use crate::codecs::webp_lossy::prediction::*;
@@ -17,9 +18,11 @@ const LAMBDA_SCALE: f64 = 0.028;
 const CHROMA_LAMBDA_SHARE: f64 = 0.3;
 /// Subblock modes that are coded to compare them, the ones with the smallest error of the prediction.
 const SUBBLOCK_TRIALS: usize = 4;
+/// The same for the pass that only counts tokens.
+const DRAFT_SUBBLOCK_TRIALS: usize = 1;
 const LUMA_MODES: [LumaMode; 4] = [LumaMode::DC, LumaMode::V, LumaMode::H, LumaMode::TM];
 const CHROMA_MODES: [ChromaMode; 4] = [ChromaMode::DC, ChromaMode::V, ChromaMode::H, ChromaMode::TM];
-const SUBBLOCK_MODES: [IntraMode; 10] = [
+pub(super) const SUBBLOCK_MODES: [IntraMode; 10] = [
     IntraMode::DC,
     IntraMode::TM,
     IntraMode::VE,
@@ -41,6 +44,21 @@ fn tree_bits(tree: &[i8], probs: &[u8], value: i8) -> f64 {
         .sum()
 }
 
+/// Bits of the modes of whole macroblocks, by their values.
+pub(super) struct ModeBits {
+    luma: [f64; LUMA_MODES.len() + 1],
+    chroma: [f64; CHROMA_MODES.len()],
+}
+
+impl ModeBits {
+    pub(super) fn new() -> Self {
+        Self {
+            luma: core::array::from_fn(|mode| tree_bits(&KEYFRAME_YMODE_TREE, &KEYFRAME_YMODE_PROBS, mode as i8)),
+            chroma: core::array::from_fn(|mode| tree_bits(&KEYFRAME_UV_MODE_TREE, &KEYFRAME_UV_MODE_PROBS, mode as i8)),
+        }
+    }
+}
+
 /// Bits of every subblock mode given the modes above and to the left, indexed by the `IntraMode` values.
 fn subblock_mode_bits() -> &'static [[[f64; SUBBLOCK_MODES.len()]; SUBBLOCK_MODES.len()]; SUBBLOCK_MODES.len()] {
     static TABLE: OnceLock<[[[f64; SUBBLOCK_MODES.len()]; SUBBLOCK_MODES.len()]; SUBBLOCK_MODES.len()]> = OnceLock::new();
@@ -55,7 +73,18 @@ fn subblock_mode_bits() -> &'static [[[f64; SUBBLOCK_MODES.len()]; SUBBLOCK_MODE
     })
 }
 
+/// Squared error of a prediction with `residue` added.
+#[inline(always)]
+fn samples_error(predicted: &Samples, residue: &[i32; 16], source: &Samples) -> u32 {
+    let mut error = 0;
+    for ((&p, &r), &s) in predicted.iter().zip(residue).zip(source) {
+        error += ((i32::from(p) + r).clamp(0, 255) - i32::from(s)).pow(2) as u32;
+    }
+    error
+}
+
 /// Squared error of a 4x4 block at `at` of `predicted` with `residue` added, against the block at `from` of `source`.
+#[inline(always)]
 fn block_error(
     (predicted, at, stride): (&[u8], usize, usize),
     residue: &[i32; 16],
@@ -72,29 +101,68 @@ fn block_error(
     error
 }
 
+/// Squared error of a predicted block of `N` by `N` samples with its border, whose rows are `stride` apart.
+#[inline(always)]
+fn plane_error<const N: usize>(predicted: &[u8], stride: usize, source: &[u8], width: usize) -> u32 {
+    let mut error = 0;
+    for y in 0..N {
+        let predicted = &predicted[(y + 1) * stride + 1..][..N];
+        for (&p, &s) in predicted.iter().zip(&source[y * width..][..N]) {
+            error += (i32::from(p) - i32::from(s)).pow(2) as u32;
+        }
+    }
+    error
+}
+
+/// The mode with the lowest error, the first one of equal errors.
+#[inline(always)]
+fn closest<M: Copy, const N: usize>(modes: [M; N], error: impl Fn(M) -> f64) -> M {
+    let mut best = (f64::INFINITY, modes[0]);
+    for mode in modes {
+        let error = error(mode);
+        if error < best.0 {
+            best = (error, mode);
+        }
+    }
+    best.1
+}
+
 impl<W: Write> Vp8Encoder<W> {
     fn lambda(&self) -> f64 {
         LAMBDA_SCALE * f64::from(self.segments[0].yac).powi(2)
     }
 
+    #[inline(always)]
     pub(super) fn choose_macroblock_info(&self, mbx: usize, mby: usize) -> MacroblockInfo {
         let lambda = self.lambda();
-        let (mut luma_mode, mut best) = (LumaMode::DC, f64::MAX);
-        for mode in LUMA_MODES {
-            let cost = self.luma16_cost(mode, mbx, mby, lambda);
-            if cost < best {
-                (luma_mode, best) = (mode, cost);
+        let (mut luma_mode, mut best);
+        if self.drafting {
+            luma_mode = closest(LUMA_MODES, |mode| self.luma16_error(mode, mbx, mby, lambda));
+            best = self.luma16_cost(luma_mode, mbx, mby, lambda);
+        } else {
+            (luma_mode, best) = (LumaMode::DC, f64::MAX);
+            for mode in LUMA_MODES {
+                let cost = self.luma16_cost(mode, mbx, mby, lambda);
+                if cost < best {
+                    (luma_mode, best) = (mode, cost);
+                }
             }
         }
         let luma_bpred = self.choose_subblock_modes(mbx, mby, lambda, best);
         if luma_bpred.is_some() {
             luma_mode = LumaMode::B;
         }
-        let (mut chroma_mode, mut best) = (ChromaMode::DC, f64::MAX);
-        for mode in CHROMA_MODES {
-            let cost = self.chroma_cost(mode, mbx, mby, lambda * CHROMA_LAMBDA_SHARE);
-            if cost < best {
-                (chroma_mode, best) = (mode, cost);
+        let lambda = lambda * CHROMA_LAMBDA_SHARE;
+        let mut chroma_mode = ChromaMode::DC;
+        if self.drafting {
+            chroma_mode = closest(CHROMA_MODES, |mode| self.chroma_error(mode, mbx, mby, lambda));
+        } else {
+            let mut best = f64::MAX;
+            for mode in CHROMA_MODES {
+                let cost = self.chroma_cost(mode, mbx, mby, lambda);
+                if cost < best {
+                    (chroma_mode, best) = (mode, cost);
+                }
             }
         }
         MacroblockInfo {
@@ -106,6 +174,31 @@ impl<W: Write> Vp8Encoder<W> {
         }
     }
 
+    /// Error of the prediction alone with the price of the mode.
+    #[inline(always)]
+    fn luma16_error(&self, mode: LumaMode, mbx: usize, mby: usize, lambda: f64) -> f64 {
+        let predicted = self.get_predicted_luma_block_16x16(mode, mbx, mby);
+        let width = usize::from(self.macroblock_width) * 16;
+        let error = plane_error::<16>(&predicted, LUMA_STRIDE, &self.frame.ybuf[mby * 16 * width + mbx * 16..], width);
+        f64::from(error) + lambda * self.mode_bits.luma[mode as usize]
+    }
+
+    /// The same for both planes of chroma.
+    #[inline(always)]
+    fn chroma_error(&self, mode: ChromaMode, mbx: usize, mby: usize, lambda: f64) -> f64 {
+        let width = usize::from(self.macroblock_width) * 8;
+        let mut error = 0;
+        for (top, left, source) in [
+            (&self.top_border_u, &self.left_border_u, &self.frame.ubuf),
+            (&self.top_border_v, &self.left_border_v, &self.frame.vbuf),
+        ] {
+            let predicted = self.get_predicted_chroma_block(mode, mbx, mby, top, left);
+            error += plane_error::<8>(&predicted, CHROMA_STRIDE, &source[mby * 8 * width + mbx * 8..], width);
+        }
+        f64::from(error) + lambda * self.mode_bits.chroma[mode as usize]
+    }
+
+    #[inline(always)]
     fn luma16_cost(&self, mode: LumaMode, mbx: usize, mby: usize, lambda: f64) -> f64 {
         let predicted = self.get_predicted_luma_block_16x16(mode, mbx, mby);
         let blocks = self.get_luma_blocks_from_predicted_16x16(&predicted, mbx, mby);
@@ -121,13 +214,14 @@ impl<W: Write> Vp8Encoder<W> {
                 (&self.frame.ybuf, (mby * 16 + y) * width + mbx * 16 + x, width),
             );
         }
-        let mode_bits = tree_bits(&KEYFRAME_YMODE_TREE, &KEYFRAME_YMODE_PROBS, mode as i8);
+        let mode_bits = self.mode_bits.luma[mode as usize];
         f64::from(distortion) + lambda * (bits + mode_bits)
     }
 
+    #[inline(always)]
     fn chroma_cost(&self, mode: ChromaMode, mbx: usize, mby: usize, lambda: f64) -> f64 {
         let width = usize::from(self.macroblock_width) * 8;
-        let mut bits = tree_bits(&KEYFRAME_UV_MODE_TREE, &KEYFRAME_UV_MODE_PROBS, mode as i8);
+        let mut bits = self.mode_bits.chroma[mode as usize];
         let mut distortion = 0;
         for (plane, top, left, source) in [
             (ChromaPlane::U, &self.top_border_u, &self.left_border_u, &self.frame.ubuf),
@@ -150,6 +244,7 @@ impl<W: Write> Vp8Encoder<W> {
         f64::from(distortion) + lambda * bits
     }
 
+    #[inline(always)]
     fn choose_subblock_modes(&self, mbx: usize, mby: usize, lambda: f64, limit: f64) -> Option<[IntraMode; 16]> {
         const STRIDE: usize = LUMA_STRIDE;
         let width = usize::from(self.macroblock_width) * 16;
@@ -162,9 +257,10 @@ impl<W: Write> Vp8Encoder<W> {
             &self.top_border_y,
             &self.left_border_y,
         );
+        let trials = if self.drafting { DRAFT_SUBBLOCK_TRIALS } else { SUBBLOCK_TRIALS };
         let mut modes = [IntraMode::DC; 16];
         let mut contexts = self.luma_contexts(mbx);
-        let mut total = lambda * tree_bits(&KEYFRAME_YMODE_TREE, &KEYFRAME_YMODE_PROBS, LumaMode::B as i8);
+        let mut total = lambda * self.mode_bits.luma[LumaMode::B as usize];
         for index in 0..16 {
             let (sx, sy) = (index % 4, index / 4);
             let (x0, y0) = (sx * 4 + 1, sy * 4 + 1);
@@ -175,31 +271,40 @@ impl<W: Write> Vp8Encoder<W> {
             let left = if sx == 0 { self.left_b_pred[sy] } else { modes[index - 1] };
             let mode_bits = &subblock_mode_bits()[top as usize][left as usize];
             let mut best = (f64::INFINITY, IntraMode::DC, [0; 16], [0; 16]);
-            let mut candidates = SUBBLOCK_MODES.map(|mode| {
-                // the prediction reads only the samples around the block, so a trial may overwrite the one before
-                predict_subblock(&mut buffer, mode, x0, y0);
-                let mut block = [0i32; 16];
-                for (y, row) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let samples = &self.frame.ybuf[source + y * width..][..4];
-                    let predicted = &buffer[at + y * STRIDE..][..4];
-                    for ((value, &s), &p) in row.iter_mut().zip(samples).zip(predicted) {
-                        *value = i32::from(s) - i32::from(p);
+            let mut samples = [0u8; 16];
+            for (y, row) in samples.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                row.copy_from_slice(&self.frame.ybuf[source + y * width..][..4]);
+            }
+            let predictions = predictions(&buffer, at);
+            let mut candidates = [(0.0, IntraMode::DC); SUBBLOCK_MODES.len()];
+            for (candidate, mode) in candidates.iter_mut().zip(SUBBLOCK_MODES) {
+                let error = samples_error(&predictions[mode as usize], &[0; 16], &samples);
+                *candidate = (f64::from(error) + lambda * mode_bits[mode as usize], mode);
+            }
+            for trial in 0..trials {
+                // the first of the lowest, as a stable sort would give
+                let mut lowest = trial;
+                for other in trial + 1..candidates.len() {
+                    if candidates[other].0 < candidates[lowest].0 {
+                        lowest = other;
                     }
                 }
-                let error: i32 = block.iter().map(|v| v * v).sum();
-                (f64::from(error) + lambda * mode_bits[mode as usize], mode, block)
-            });
-            candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, mode, mut block) in candidates.into_iter().take(SUBBLOCK_TRIALS) {
-                predict_subblock(&mut buffer, mode, x0, y0);
+                candidates[trial..=lowest].rotate_right(1);
+                let mode = candidates[trial].1;
+                let predicted = &predictions[mode as usize];
+                let mut block: [i32; 16] = core::array::from_fn(|i| i32::from(samples[i]) - i32::from(predicted[i]));
                 transform::dct4x4(&mut block);
                 let levels = self.rate_model.quantise(Plane::YCoeff0, &block, steps, 0, context);
-                let bits = self.rate_model.block_bits(Plane::YCoeff0, &levels, 0, context) + mode_bits[mode as usize];
                 for (i, (c, &l)) in block.iter_mut().zip(&levels).enumerate() {
                     *c = l * i32::from(if i > 0 { segment.yac } else { segment.ydc });
                 }
                 transform::idct4x4(&mut block);
-                let distortion = block_error((&buffer, at, STRIDE), &block, (&self.frame.ybuf, source, width));
+                let distortion = samples_error(predicted, &block, &samples);
+                let mode_cost = f64::from(distortion) + lambda * mode_bits[mode as usize];
+                if mode_cost >= best.0 {
+                    continue;
+                }
+                let bits = self.rate_model.block_bits(Plane::YCoeff0, &levels, 0, context) + mode_bits[mode as usize];
                 let cost = f64::from(distortion) + lambda * bits;
                 if cost < best.0 {
                     best = (cost, mode, levels, block);

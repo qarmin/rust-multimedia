@@ -52,6 +52,8 @@ mod reconstruct_avx2;
 mod support;
 mod transform;
 #[cfg(target_arch = "x86_64")]
+mod transform_avx2;
+#[cfg(target_arch = "x86_64")]
 mod transform_sse2;
 mod yuv;
 #[cfg(target_arch = "x86_64")]

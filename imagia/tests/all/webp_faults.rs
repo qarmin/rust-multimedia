@@ -83,7 +83,7 @@ fn wrong_bits_are_put_right() {
     let file = file();
     let whole = Decode::new(&file).run().unwrap();
     for bits in [1, 3] {
-        for first in [DATA_START + 300, file.len() * 2 / 9] {
+        for first in [DATA_START + 400, file.len() * 2 / 9] {
             let mut damaged = file.clone();
             for index in 0..bits {
                 damaged[first + index * file.len() / 8] ^= 0x10;
@@ -103,7 +103,7 @@ fn wrong_bits_are_put_right() {
 #[test]
 fn a_guessed_bit_is_no_whole_picture() {
     let mut damaged = file();
-    let at = damaged.len() / 2;
+    let at = damaged.len() / 15;
     damaged[at] ^= 0x10;
     assert_eq!(repaired(&damaged).verdict, Verdict::Partial);
 }

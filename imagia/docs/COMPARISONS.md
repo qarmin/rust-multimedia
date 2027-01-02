@@ -65,6 +65,7 @@ Ratio = time of imagia divided by the time of the other implementation, single t
 | encode TIFF Deflate | `tiff` | 5.20 |
 | encode lossless WebP | libwebp | 0.59 for photos, 2.3 for screens with few colours |
 | encode lossless WebP (`WebpFast`) | `image-webp` | 1.00 for photos, 1.7 for screens (2.8 times the size, no runs) |
+| encode lossy WebP | libwebp (default method) | 1.5 for photos, 2.8 for screens (at the same quality number 0.6 and 0.97 times the size) |
 | decode JPEG XL | `djxl` (libjxl) | 3.18 |
 
 What this means: our decoder of TIFF is currently slower than the specialised crate, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.

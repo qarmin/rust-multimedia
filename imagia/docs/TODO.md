@@ -117,7 +117,7 @@ Goal: a file checker and recovery path for czkawka (PR qarmin/czkawka#2130) that
 - Sparse files of GDAL (`SPARSE_OK`): a tile or strip with offset 0 and size 0 stands for zeros; it is an error now, because zeroed offsets are also what damage looks like. TODO decision: fill such tiles silently, or only when the file has a `GDAL_METADATA` or `GDAL_NODATA` tag.
 
 ### WebP
-- Lossy encoder (`webp_lossy/encoder.rs`): against `cwebp -m 4` the files have 92 to 105 percent of the size at equal PSNR and 95 to 115 percent at equal SSIMULACRA2 (camera frames; the upper end is the high qualities), but it takes about five times as long. Missing: segments with their own quantisers, the per macroblock and per mode filter strength, SIMD (forward DCT, block errors, the level search), threads; a third pass or probabilities fitted to the second one.
+- Lossy encoder (`webp_lossy/encoder.rs`): against `cwebp -m 4` the files have 92 to 105 percent of the size at equal PSNR and 95 to 115 percent at equal SSIMULACRA2 (camera frames; the upper end is the high qualities), but it takes 1.5 times (photos) to 2.8 times (screens) as long as libwebp. Missing: segments with their own quantisers, the per macroblock and per mode filter strength, vector code for the level search, threads.
 - Lossless encoder: a better VP8L entropy image (tiles are clustered by residual size only), the colour cache is not priced, copies do not cross bands of 256 rows; 1 to 5 percent behind `cwebp -m 6` on photos. Photos take 0.6 of the time of libwebp (`-m 4`), screens with few colours 2.3 times as long, mostly for the search and the pricing of copies (`vp8l_parse.rs`).
 - Corpus: odd `ANMF` combinations of lossy animation with alpha.
 
