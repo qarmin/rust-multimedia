@@ -240,6 +240,11 @@ impl ArithmeticDecoder {
         self.trace.as_ref().is_none_or(|trace| self.consumed_bytes() <= trace.end)
     }
 
+    /// Whether the zeros that are read behind the end were needed, which only a whole file may do.
+    pub(crate) fn is_behind_data(&self) -> bool {
+        self.final_bytes_remaining < 0
+    }
+
     /// Start a span of reading operations from the buffer, without stopping
     /// when the buffer runs out. For all valid webp images, the buffer will not
     /// run out prematurely. Conversely if the buffer ends early, the webp image

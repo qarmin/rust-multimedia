@@ -91,6 +91,7 @@ impl<R: Read> Vp8Decoder<R> {
             all_tokens: Vec::new(),
         };
         let mut has_tokens = [true; MAX_PARTITIONS];
+        let mut certain = [None; MAX_PARTITIONS];
         for index in 0..self.count() {
             let p = self.partition_of(index);
             let Some(step) = self.step(index, has_tokens[p]) else {
@@ -99,7 +100,15 @@ impl<R: Read> Vp8Decoder<R> {
             evidence.modes.push(step.modes);
             evidence.all_tokens.push(step.tokens.unwrap_or(0.0));
             has_tokens[p] = step.tokens.is_some();
+            if certain[p].is_none() && self.partitions[p].is_behind_data() {
+                certain[p] = Some(evidence.tokens[p].len());
+            }
             evidence.tokens[p].extend(step.tokens);
+        }
+        for (p, tokens) in evidence.tokens.iter_mut().enumerate() {
+            if !has_tokens[p] {
+                tokens.truncate(certain[p].unwrap_or(tokens.len()));
+            }
         }
         evidence
     }
