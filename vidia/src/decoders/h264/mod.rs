@@ -50,6 +50,7 @@ use crate::decoders::{
         Shade, StandIn, VideoDecoder,
         bit_reader::BitReader,
         error::{Error, Result},
+        guessing::Counted,
         limits::{Cancel, Limits},
         links::Need,
         media::{Chroma, Frame, Packet},
@@ -89,6 +90,11 @@ pub fn picture_size(unit: &[u8]) -> Option<(u32, u32)> {
 pub fn frame_rate(unit: &[u8]) -> Option<(u32, u32)> {
     let payload = payload_of(unit, UnitType::SequenceSet)?;
     Sequence::parse(&unescape(payload)).ok()?.frame_rate()
+}
+
+/// The pictures that the data seems to have.
+pub fn count_pictures(data: &[u8], cancel: &Cancel) -> Result<Counted> {
+    guess::count_pictures(data, cancel)
 }
 
 /// Finds parameter sets with which the pictures of the first stream in the data can be decoded.
@@ -433,6 +439,10 @@ impl VideoDecoder for H264Decoder {
 
     fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
         self.shaded = Some((shade, slices.to_vec()));
+    }
+
+    fn shade_unknown(&mut self, shade: Shade) {
+        self.decoder.shade_unknown(shade);
     }
 }
 

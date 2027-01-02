@@ -8,7 +8,7 @@
 use wide::{i16x8, u8x16};
 
 use super::{
-    bits::BoolDecoder,
+    bits::{BoolDecoder, Decisions},
     header::Quantizers,
     tables::{COEFF_BANDS, DCT_CAT_BASE, PROB_DCT_CAT, TokenProbs, ZIGZAG},
 };
@@ -88,9 +88,9 @@ impl Residual {
     }
 
     #[inline(always)]
-    fn read_portable(
+    pub(super) fn read_portable(
         &mut self,
-        shared_bits: &mut BoolDecoder<'_>,
+        bits: &mut impl Decisions,
         probabilities: &TokenProbs,
         quantizers: &Quantizers,
         has_second_luma: bool,
@@ -98,8 +98,6 @@ impl Residual {
         left: &mut EdgeContext,
     ) -> bool {
         self.clear();
-        // a copy can stay in registers
-        let mut bits = shared_bits.clone();
         let mut any = false;
         let mut kind = Kind::Luma;
         if has_second_luma {
@@ -107,7 +105,7 @@ impl Residual {
             let mut block = [0; 16];
             let context = usize::from(above.0[SECOND_LUMA]) + usize::from(left.0[SECOND_LUMA]);
             let coded = read_block(
-                &mut bits,
+                bits,
                 probabilities,
                 Kind::SecondLuma,
                 context,
@@ -137,19 +135,11 @@ impl Residual {
                 )
             };
             let context = usize::from(above.0[column]) + usize::from(left.0[row]);
-            let coded = read_block(
-                &mut bits,
-                probabilities,
-                kind,
-                context,
-                factors,
-                &mut self.blocks[index],
-            );
+            let coded = read_block(bits, probabilities, kind, context, factors, &mut self.blocks[index]);
             (above.0[column], left.0[row]) = (coded, coded);
             self.is_coded[index] |= coded;
             any |= coded;
         }
-        *shared_bits = bits;
         any
     }
 }
@@ -164,13 +154,17 @@ fn read(
     above: &mut EdgeContext,
     left: &mut EdgeContext,
 ) -> bool {
-    residual.read_portable(bits, probabilities, quantizers, has_second_luma, above, left)
+    // a copy can stay in registers
+    let mut copy = bits.clone();
+    let any = residual.read_portable(&mut copy, probabilities, quantizers, has_second_luma, above, left);
+    *bits = copy;
+    any
 }
 
 /// Returns whether the block has any token besides the end.
 #[inline(always)]
 fn read_block(
-    bits: &mut BoolDecoder<'_>,
+    bits: &mut impl Decisions,
     probabilities: &TokenProbs,
     kind: Kind,
     mut context: usize,
@@ -203,7 +197,7 @@ fn read_block(
 }
 
 #[inline(always)]
-fn read_magnitude(bits: &mut BoolDecoder<'_>, tree: &[u8; 11]) -> i32 {
+fn read_magnitude(bits: &mut impl Decisions, tree: &[u8; 11]) -> i32 {
     if !bits.bool(tree[2]) {
         return 1;
     }

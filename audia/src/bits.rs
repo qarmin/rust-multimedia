@@ -36,12 +36,14 @@ impl<'a> BitReader<'a> {
             self.next += ((WORD_BITS - 1 - self.count) / 8) as usize;
             self.count |= Self::MAX_BITS;
         } else {
-            self.refill_at_end();
+            // By value, so that the reader can stay in registers.
+            *self = self.refilled_at_end();
         }
     }
 
     #[cold]
-    fn refill_at_end(&mut self) {
+    #[inline(never)]
+    fn refilled_at_end(mut self) -> Self {
         // Bits below `count` may be there already, loading them again changes nothing.
         while self.count <= WORD_BITS - 8 {
             let byte = self.data.get(self.next).copied().unwrap_or(0);
@@ -49,6 +51,7 @@ impl<'a> BitReader<'a> {
             self.next += 1;
             self.count += 8;
         }
+        self
     }
 
     #[inline(always)]

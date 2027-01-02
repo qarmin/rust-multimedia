@@ -269,18 +269,36 @@ fn filter_edges<F: Format>(work: &mut Work<F>, sequence: &Sequence, set: &Pictur
     let rows = row << log2_cells..((row + 1) << log2_cells).min(work.vertical_edges.len() / work.cells);
     for is_vertical in [true, false] {
         for y in rows.clone() {
-            for x in 0..work.cells {
+            let line = y * work.cells..(y + 1) * work.cells;
+            let mut x = 0;
+            loop {
                 let edges = if is_vertical {
                     &work.vertical_edges
                 } else {
                     &work.horizontal_edges
                 };
-                if edges[y * work.cells + x] != [0; 2] {
-                    filter_cell(work, sequence, set, (x, y), is_vertical);
-                }
+                let Some(distance) = next_edge(&edges[line.clone()][x..]) else {
+                    break;
+                };
+                x += distance;
+                filter_cell(work, sequence, set, (x, y), is_vertical);
+                x += 1;
             }
         }
     }
+}
+
+/// How many cells without an edge come first.
+#[inline(always)]
+fn next_edge(edges: &[[u8; 2]]) -> Option<usize> {
+    const TOGETHER: usize = 4;
+    const NONE: [u8; 2] = [0; 2];
+    let (groups, _) = edges.as_chunks::<TOGETHER>();
+    let empty = groups.iter().take_while(|group| **group == [NONE; TOGETHER]).count() * TOGETHER;
+    edges[empty..]
+        .iter()
+        .position(|edge| *edge != NONE)
+        .map(|found| empty + found)
 }
 
 #[cfg(test)]
@@ -305,6 +323,16 @@ mod tests {
         filter_luma(&mut samples, edge, STRENGTH);
         for line in samples.chunks(8) {
             assert_eq!(line, [100, 101, 103, 104, 106, 108, 109, 110]);
+        }
+    }
+
+    #[test]
+    fn finds_every_edge() {
+        let mut edges = [[0; 2]; 11];
+        assert_eq!(next_edge(&edges), None);
+        for place in (0..11).rev() {
+            edges[place][place % 2] = 1;
+            assert_eq!(next_edge(&edges), Some(place));
         }
     }
 

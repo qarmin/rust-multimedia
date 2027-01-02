@@ -10,7 +10,7 @@ use std::fs;
 
 use crate::{
     Limits, codecs, containers,
-    media::{Frame, VideoCodec},
+    media::{Frame, Plane, VideoCodec},
 };
 
 fn decode(file: &[u8]) -> Vec<Frame> {
@@ -92,5 +92,46 @@ fn only_zeros_may_follow_the_last_macroblock() {
             packet.data.to_mut().push(0x55);
             assert!(decoder.send(&packet).is_err(), "{name}");
         }
+    }
+}
+
+#[test]
+fn video_packets_behind_a_damaged_one_are_read() {
+    const MARK_BITS_AT_LEAST: [u8; 2] = [0, 0];
+    for name in ["mpeg4/video_packets.mp4", "mpeg4/partitioned.mp4"] {
+        let file = fs::read(crate::decoders::testing::corpus().join(name)).unwrap();
+        let mut demuxer = containers::open(&file, Limits::default(), &crate::Cancel::default()).unwrap();
+        let track = demuxer.info().tracks[0].clone();
+        let first = |data: &[u8]| {
+            let mut packet = containers::open(&file, Limits::default(), &crate::Cancel::default())
+                .unwrap()
+                .next_packet()
+                .unwrap()
+                .unwrap();
+            packet.data = data.to_vec().into();
+            let mut decoder = codecs::open(&track, Limits::default(), &crate::Cancel::default()).unwrap();
+            let result = decoder.send(&packet);
+            decoder.flush().unwrap();
+            (result.is_ok(), decoder.receive().unwrap())
+        };
+        let mut data = demuxer.next_packet().unwrap().unwrap().data.to_vec();
+        let (is_whole, whole) = first(&data);
+        assert!(is_whole);
+        // behind the start code of the picture only the markers of video packets have that many zeros
+        let second = data
+            .windows(2)
+            .enumerate()
+            .skip(8)
+            .find(|(_, window)| *window == MARK_BITS_AT_LEAST);
+        let second = second.unwrap().0;
+        data[second / 2..second / 2 + 8].fill(0xFF);
+        let (is_whole, damaged) = first(&data);
+        assert!(!is_whole && damaged.damaged, "{name}");
+        let (Plane::U8(whole), Plane::U8(damaged)) = (&whole.planes[0], &damaged.planes[0]) else {
+            panic!("depth of {name}");
+        };
+        let half = whole.len() / 2;
+        assert!(whole[..half] != damaged[..half], "{name}");
+        assert!(whole[half..] == damaged[half..], "{name}");
     }
 }

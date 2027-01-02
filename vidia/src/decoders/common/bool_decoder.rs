@@ -1,9 +1,31 @@
 //! The boolean entropy decoder that VP8 (RFC 6386, section 7) and VP9 (bitstream specification, section 9.2) share.
 
-const EVEN: u8 = 128;
+pub const EVEN: u8 = 128;
 /// Bits that take part in a decision, the others are read ahead.
 const WINDOW: u32 = 8;
 const VALUE_BYTES: usize = size_of::<u64>();
+
+/// Where a reader takes the decisions of an encoder from.
+pub trait Decisions {
+    fn bool(&mut self, probability: u8) -> bool;
+
+    #[inline]
+    fn flag(&mut self) -> bool {
+        self.bool(EVEN)
+    }
+
+    #[inline]
+    fn literal(&mut self, bits: u32) -> u32 {
+        (0..bits).fold(0, |value, _| value << 1 | u32::from(self.flag()))
+    }
+}
+
+impl Decisions for BoolDecoder<'_> {
+    #[inline]
+    fn bool(&mut self, probability: u8) -> bool {
+        self.bool(probability)
+    }
+}
 
 #[derive(Clone)]
 pub struct BoolDecoder<'a> {
@@ -71,11 +93,6 @@ impl<'a> BoolDecoder<'a> {
     #[inline]
     pub fn flag(&mut self) -> bool {
         self.bool(EVEN)
-    }
-
-    #[inline]
-    pub fn literal(&mut self, bits: u32) -> u32 {
-        (0..bits).fold(0, |value, _| value << 1 | u32::from(self.flag()))
     }
 
     #[inline]

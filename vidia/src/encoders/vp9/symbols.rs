@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use crate::encoders::{
-    common::bool_coder::BoolEncoder,
+    common::BoolEncoder,
     vp9::{
         coef::TAILS,
         probabilities::{COEFFICIENT_CONTEXTS, COUNT, NODES, Probabilities},

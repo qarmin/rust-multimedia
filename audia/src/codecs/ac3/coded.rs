@@ -126,13 +126,20 @@ impl Coded {
             let values = self.hybrid.get_or_insert_with(|| Box::new([[0.0; MOST_BLOCKS]; LINES]));
             read_hybrid(reader, &self.quantizers, lines.clone(), values)?;
         }
-        for line in lines {
-            let value = match &self.hybrid {
-                Some(hybrid) if is_hybrid => hybrid[line][block],
-                _ => codes.value(reader, self.quantizers[line])?,
-            };
-            self.values[line] = value * SCALES[usize::from(self.exponents[line])];
+        let exponents = &self.exponents[lines.clone()];
+        let values = &mut self.values[lines.clone()];
+        if is_hybrid && let Some(hybrid) = &self.hybrid {
+            for ((value, exponent), blocks) in values.iter_mut().zip(exponents).zip(&hybrid[lines]) {
+                *value = blocks[block] * SCALES[usize::from(*exponent)];
+            }
+            return Ok(());
         }
+        // Copies stay in registers.
+        let (mut own_reader, mut own_codes) = (*reader, *codes);
+        for ((value, exponent), quantizer) in values.iter_mut().zip(exponents).zip(&self.quantizers[lines]) {
+            *value = own_codes.value(&mut own_reader, *quantizer)? * SCALES[usize::from(*exponent)];
+        }
+        (*reader, *codes) = (own_reader, own_codes);
         Ok(())
     }
 

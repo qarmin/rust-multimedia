@@ -34,6 +34,7 @@ pub(super) struct Gap {
 pub(super) struct ReferenceSound {
     pub(super) config: Vec<u8>,
     pub(super) rate: u32,
+    pub(super) channels: u16,
 }
 
 /// Puts the sound of the file into the demuxer when it is found. Its length tells the rate of the pictures where nothing
@@ -42,6 +43,7 @@ pub(super) fn add(
     data: &[u8],
     demuxer: &mut BareDemuxer<'_>,
     is_rate_known: bool,
+    likeliest: Option<usize>,
     options: &RepairOptions,
 ) -> Result<()> {
     let pictures = demuxer.pictures().count();
@@ -53,15 +55,50 @@ pub(super) fn add(
         pictures,
         options,
     };
-    let given = options.reference.as_ref().and_then(Reference::sound);
-    if let Some((frames, _, timing)) = coded_frames(&search, given, known)? {
-        if let Some(sound) = coded(data, &frames, timing.rate, given) {
+    let given = given(options, likeliest);
+    if let Some((frames, _, timing)) = coded_frames(&search, &given, known)? {
+        if let Some(sound) = coded(data, &frames, timing.rate, &given) {
             demuxer.add_sound(sound, timing.frame_time, timing.times);
         }
     } else if let Some((sound, timing)) = plain::find(data, &gaps, pictures, known) {
         demuxer.add_sound(sound, timing.frame_time, timing.times);
     }
     Ok(())
+}
+
+/// Of the pictures, by the length of the sound between them.
+pub(super) fn picture_time(
+    data: &[u8],
+    demuxer: &BareDemuxer<'_>,
+    options: &RepairOptions,
+) -> Result<Option<TimeBase>> {
+    let gaps = gaps(data.len(), demuxer.pictures().cloned());
+    let search = Search {
+        data,
+        gaps: &gaps,
+        pictures: demuxer.pictures().count(),
+        options,
+    };
+    if let Some((.., timing)) = coded_frames(&search, &given(options, None), None)? {
+        return Ok(Some(timing.frame_time));
+    }
+    Ok(plain::find(data, &gaps, search.pictures, None).map(|(_, timing)| timing.frame_time))
+}
+
+/// The sound of all references, that of the likeliest one first.
+pub(super) fn given(options: &RepairOptions, likeliest: Option<usize>) -> Vec<&ReferenceSound> {
+    let first = likeliest.and_then(|place| options.references.get(place));
+    let mut sounds: Vec<&ReferenceSound> = Vec::new();
+    for sound in first
+        .into_iter()
+        .chain(&options.references)
+        .filter_map(Reference::sound)
+    {
+        if !sounds.contains(&sound) {
+            sounds.push(sound);
+        }
+    }
+    sounds
 }
 
 /// The sound that fills the gaps, as chunks of a container.
@@ -98,8 +135,8 @@ pub(super) fn of_chunks(
         pictures,
         options,
     };
-    let given = options.reference.as_ref().and_then(Reference::sound);
-    let Some(readable) = search.find(given)? else {
+    let given = given(options, None);
+    let Some(readable) = search.find(&given)? else {
         return Ok(None);
     };
     let kind = readable.kind;
@@ -110,16 +147,16 @@ pub(super) fn of_chunks(
         frame.gap = behind.saturating_sub(1);
     }
     let search = Search { gaps, ..search };
-    let own = kind.rate().or_else(|| given.map(|given| given.rate));
-    let rates = own.map_or_else(|| readable.rates(), |own| vec![own]);
+    let fitting = readable.fitting(&given);
+    let rates = readable.likely_rates(&fitting);
     let mut timing = timing(&frames, &rates, known, &search);
-    if own.is_some() {
+    if kind.rate().is_some() || !fitting.is_empty() {
         let measured = self::timing(&frames, &rates, None, &search);
         if timing.is_far_from(&measured) {
             timing = measured;
         }
     }
-    Ok(coded(&stream, &frames, timing.rate, given).map(|sound| ChunkSound {
+    Ok(coded(&stream, &frames, timing.rate, &fitting).map(|sound| ChunkSound {
         sound,
         frame_time: timing.frame_time,
         starts,
@@ -160,8 +197,7 @@ pub(super) fn mistaken(
         pictures,
         options,
     };
-    let given = options.reference.as_ref().and_then(Reference::sound);
-    let Some((frames, format, _)) = coded_frames(&search, given, None)? else {
+    let Some((frames, format, _)) = coded_frames(&search, &given(options, None), None)? else {
         return Ok(Vec::new());
     };
     let mut places = search.beyond(format, frames.kind, &frames.found, is_unit);
@@ -174,7 +210,7 @@ pub(super) fn mistaken(
 
 fn coded_frames(
     search: &Search<'_>,
-    given: Option<&ReferenceSound>,
+    given: &[&ReferenceSound],
     known: Option<f64>,
 ) -> Result<Option<(Frames, Format, Timing)>> {
     let Some(readable) = search.find(given)? else {
@@ -182,8 +218,7 @@ fn coded_frames(
     };
     let kind = readable.kind;
     let format = readable.format(None);
-    let own = kind.rate().or_else(|| given.map(|given| given.rate));
-    let rates = own.map_or_else(|| readable.rates(), |own| vec![own]);
+    let rates = readable.likely_rates(&readable.fitting(given));
     let mut frames = search.all(format, kind)?;
     let timing = timing(&frames, &rates, known, search);
     let format = readable.format(Some(timing.rate));
@@ -220,8 +255,11 @@ fn timing(frames: &Frames, rates: &[u32], known: Option<f64>, search: &Search<'_
     choose(rates, &clock, known, Some(bits))
 }
 
-fn coded(data: &[u8], frames: &Frames, rate: u32, given: Option<&ReferenceSound>) -> Option<BareSound> {
+fn coded(data: &[u8], frames: &Frames, rate: u32, given: &[&ReferenceSound]) -> Option<BareSound> {
     let first = frames.found.first()?;
+    let given = given
+        .iter()
+        .find(|given| given.rate == rate && given.channels == frames.kind.channels());
     let entry = match frames.kind {
         Kind::Aac(_) => SoundEntry::Aac(given.map_or_else(|| frames.kind.config(rate), |given| given.config.clone())),
         Kind::Mpeg { .. } => SoundEntry::Mpeg,
@@ -271,10 +309,11 @@ fn delay(frames: &Frames, data: &[u8]) -> u32 {
 impl ReferenceSound {
     pub(super) fn new(config: &[u8], codec: AudioCodec) -> Option<Self> {
         let _is_readable = Format::of_aac(config).filter(|_| codec == AudioCodec::Aac)?;
-        let (rate, _) = crate::codecs::aac::rate_and_channels(config)?;
+        let (rate, channels) = crate::codecs::aac::rate_and_channels(config)?;
         Some(Self {
             config: config.to_vec(),
             rate,
+            channels,
         })
     }
 

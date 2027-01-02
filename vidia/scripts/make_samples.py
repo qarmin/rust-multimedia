@@ -110,6 +110,12 @@ H264 = [
     Sample("h264/high_8x8dct_cabac.mp4", fractal(), x264("bframes=3:ref=4:partitions=all:me=umh:subme=9:trellis=2")),
     Sample("h264/high_8x8dct_cavlc.mp4", fractal(), x264("cabac=0:bframes=3:ref=4:partitions=all:direct=auto")),
     Sample("h264/scaling_matrix.mp4", pattern(), x264("cqm=jvt:bframes=1")),
+    # several groups of pictures, whose ends tell that there are matrices
+    Sample(
+        "h264/scaling_matrix_groups.mp4",
+        pattern(frames=20, noise=2),
+        x264("cqm=jvt:bframes=1:keyint=6:min-keyint=6:scenecut=0"),
+    ),
     # more than eight pictures to predict from, whose number the headers with weights depend on
     Sample(
         "h264/many_references.mp4",

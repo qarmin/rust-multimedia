@@ -61,7 +61,7 @@ mod unit;
 mod vui;
 mod weights;
 
-pub use guess::guess;
+pub use guess::{count_pictures, guess};
 pub use links::HevcFollower;
 pub use planner::{HevcPlanner, PictureJob, ScalingFacts, SegmentJob, SliceWeights, WeightedReference};
 #[cfg(test)]
@@ -84,7 +84,7 @@ use std::collections::VecDeque;
 
 use crate::decoders::{
     common::{
-        Shade, StandIn, VideoDecoder,
+        References, Shade, StandIn, VideoDecoder,
         error::{Error, Result},
         limits::Limits,
         links::Need,
@@ -94,6 +94,7 @@ use crate::decoders::{
     },
     hevc::{
         sequence::Sequence,
+        stand_in::Demand,
         stream_decoder::StreamDecoder,
         unit::{UnitHeader, kind, payload},
     },
@@ -345,13 +346,33 @@ impl VideoDecoder for HevcDecoder {
     fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
         let units = NalUnits::new(&packet.data, self.framing, packet.offset).flatten();
         let units: Vec<_> = units.collect();
-        let is_delimiter = |unit: &&[u8]| unit.first().is_some_and(|header| header >> 1 == kind::DELIMITER);
-        let delimiter = units.first().map(|&(_, unit)| unit).filter(is_delimiter);
+        let is_kept = |unit: &&[u8]| {
+            let header = unit.first();
+            header.is_some_and(|&header| header >> 1 == kind::DELIMITER || role(header) == UnitRole::ParameterSet)
+        };
+        let kept = units.iter().map(|&(_, unit)| unit).filter(is_kept);
         let (slices, mut stand_in) = self.stream.stand_in(units.iter().copied())?;
-        for unit in delimiter.into_iter().chain(slices.iter().map(Vec::as_slice)) {
+        for unit in kept.chain(slices.iter().map(Vec::as_slice)) {
             self.framing.append(unit, &mut stand_in.data);
         }
         Some(stand_in)
+    }
+
+    fn references(&mut self, packet: &Packet<'_>) -> References {
+        let units = NalUnits::new(&packet.data, self.framing, packet.offset).flatten();
+        let units: Vec<_> = units.collect();
+        let (demand, changed) = self.stream.demand(&units, packet.pts);
+        match demand {
+            Demand::Met => return References::Present,
+            Demand::Unmet => return References::Missing,
+            Demand::With(_) => {}
+        }
+        let mut data = Vec::new();
+        for (index, &(_, unit)) in units.iter().enumerate() {
+            let other = changed.iter().find(|&&(place, _)| place == index);
+            self.framing.append(other.map_or(unit, |(_, unit)| unit), &mut data);
+        }
+        References::Replaced(data)
     }
 
     fn shade_next(&mut self, shade: Shade, slices: &[usize]) {

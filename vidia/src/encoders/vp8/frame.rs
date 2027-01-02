@@ -6,7 +6,7 @@ use crate::{
         tables::{COEFF_PROBS, DEFAULT_VECTOR_PROBS, TokenProbs},
     },
     encoders::{
-        common::bool_coder::BoolEncoder,
+        common::BoolEncoder,
         vp8::{
             filter::filtered,
             intra::block_neighbours,

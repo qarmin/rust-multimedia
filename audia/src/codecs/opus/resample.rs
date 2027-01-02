@@ -1,5 +1,10 @@
 //! From the sample rates of SILK to 48 kHz, with the filters of libopus 1.5.2 (`silk/resampler.c`, `resampler_rom.c` and `resampler_rom.h`, see `LICENSE_THIRD_PARTY`). RFC 6716 leaves them open, but only sound with their phase passes the test of the standard and fits to the transform in the hybrid mode.
 
+#![expect(
+    clippy::indexing_slicing,
+    reason = "no filter begins behind the second sample of a window"
+)]
+
 use alloc::{vec, vec::Vec};
 
 use super::silk::{
@@ -12,7 +17,7 @@ const ALL_PASS: [[i32; 3]; 2] = [[1746, 14986, 39083], [6854, 25769, 55542]];
 const TAPS: usize = 8;
 const PHASES: usize = 12;
 /// The first half of the filter for every twelfth of a sample, with 15 bits behind the point. The second half is that of the opposite place backwards.
-const BETWEEN: [[i32; TAPS / 2]; PHASES] = [
+const BETWEEN: [[i16; TAPS / 2]; PHASES] = [
     [189, -600, 617, 30567],
     [117, -159, -1070, 29704],
     [52, 221, -2392, 28276],
@@ -37,7 +42,7 @@ pub(super) struct Upsampler {
     /// The last samples of the doubled rate.
     doubled: Vec<i16>,
     /// For each of the new samples that belong to an old one: where it begins in the last doubled ones, and its filter.
-    filters: Vec<(usize, [i32; TAPS])>,
+    filters: Vec<(usize, [i16; TAPS])>,
 }
 
 impl Upsampler {
@@ -73,8 +78,10 @@ impl Upsampler {
     pub(super) fn run(&mut self, samples: &[i16], out: &mut Vec<f32>) {
         let delay = self.waiting.len();
         self.waiting.extend_from_slice(samples);
-        for &sample in self.waiting.iter().take(samples.len()) {
-            for (memory, factors) in self.memory.iter_mut().zip(&ALL_PASS) {
+        self.doubled.resize(TAPS + 2 * samples.len(), 0);
+        let mut memory = self.memory;
+        for (&sample, pair) in self.waiting.iter().zip(self.doubled[TAPS..].as_chunks_mut::<2>().0) {
+            for ((memory, factors), doubled) in memory.iter_mut().zip(&ALL_PASS).zip(pair) {
                 let mut value = i32::from(sample) << 10;
                 for (memory, factor) in memory.iter_mut().zip(factors) {
                     let part = times(value - *memory, *factor);
@@ -82,17 +89,18 @@ impl Upsampler {
                     *memory = value + part;
                     value = next;
                 }
-                self.doubled.push(to_sample(rounded(value, 10)));
+                *doubled = to_sample(rounded(value, 10));
             }
         }
-        for window in self.doubled.windows(TAPS + 2).step_by(2) {
-            for (start, filter) in &self.filters {
-                let window = window.iter().skip(*start);
-                let sum = window
-                    .zip(filter)
-                    .map(|(&sample, factor)| i32::from(sample) * factor)
-                    .sum();
-                out.push(f32::from(to_sample(rounded(sum, 15))) / 32768.0);
+        self.memory = memory;
+        let start = out.len();
+        out.resize(start + samples.len() * self.filters.len(), 0.0);
+        let windows = self.doubled.windows(TAPS + 2).step_by(2);
+        for (window, out) in windows.zip(out[start..].chunks_exact_mut(self.filters.len())) {
+            for ((start, filter), out) in self.filters.iter().zip(out) {
+                let window: &[i16; TAPS] = window[*start..].first_chunk().unwrap_or(&[0; TAPS]);
+                let sum = core::array::from_fn::<_, TAPS, _>(|tap| i32::from(window[tap]) * i32::from(filter[tap]));
+                *out = f32::from(to_sample(rounded(sum.iter().sum(), 15))) / 32768.0;
             }
         }
         self.waiting.drain(..self.waiting.len() - delay);

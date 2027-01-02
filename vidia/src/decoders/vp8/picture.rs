@@ -33,6 +33,8 @@ impl Plane {
 #[derive(Clone, Default)]
 pub struct Picture {
     pub planes: [Plane; 3],
+    /// Whether the data tells what each macroblock shows, where a decoder only checks.
+    pub known: Vec<bool>,
 }
 
 impl Picture {
@@ -44,6 +46,7 @@ impl Picture {
                 chroma.clone(),
                 chroma,
             ],
+            known: Vec::new(),
         }
     }
 }

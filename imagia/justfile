@@ -166,6 +166,18 @@ corpus-bench-sizes sizes:
 bench-tools:
     bash scripts/install_bench_tools.sh
 
+# JPEG, PNG, WebP and GIF against the newest zune-jpeg, libjpeg-turbo, png, image-webp, libwebp, ... in one process on one core, table on stdout (needs cmake and nasm, leave the machine idle): `just popular`, `just popular 100 "JPEG decode" 960x1280` for 100 ms per library and the cases with these words
+[group('bench')]
+[positional-arguments]
+popular *args:
+    cargo build --release --manifest-path bench/popular/Cargo.toml
+    taskset -c 2 bench/popular/target/release/imagia-popular "$@"
+
+# the table of `just popular`, with the versions of all libraries, as docs/results/POPULAR.md
+[group('bench')]
+popular-report milliseconds="300":
+    bash scripts/popular_report.sh {{ milliseconds }}
+
 # in-process runner of the benchmark system
 [group('bench')]
 bench-build:

@@ -6,6 +6,7 @@
 //! width, the end of the data the height. What changes samples but not the way they are read is found by how well the blocks fit
 //! together (`samples.rs`).
 
+mod drift;
 mod headers;
 mod padding;
 mod probe;
@@ -26,7 +27,7 @@ use units::{Picture, find_pictures};
 use crate::decoders::{
     common::{
         error::Result,
-        guessing::{kept, passing},
+        guessing::{Counted, kept, passing},
         limits::Cancel,
     },
     h264::slice_header::SliceKind,
@@ -370,10 +371,22 @@ fn reading_most(
     Ok(found.pop())
 }
 
+/// The pictures that the data seems to have, [`PICTURES`] at most.
+pub(super) fn count_pictures(data: &[u8], cancel: &Cancel) -> Result<Counted> {
+    let pictures = find_pictures(searched(data), PICTURES, cancel)?;
+    Ok(Counted::new(
+        data,
+        pictures.iter().map(|picture| picture.slices.as_slice()),
+    ))
+}
+
+fn searched(data: &[u8]) -> &[u8] {
+    data.get(..SEARCHED_BYTES).unwrap_or(data)
+}
+
 /// Finds parameter sets with which the pictures of the first stream in the data can be decoded.
 pub(super) fn guess(data: &[u8], threads: usize, cancel: &Cancel) -> Result<Option<Vec<Vec<u8>>>> {
-    let searched = data.get(..SEARCHED_BYTES).unwrap_or(data);
-    let pictures = find_pictures(searched, PICTURES, cancel)?;
+    let pictures = find_pictures(searched(data), PICTURES, cancel)?;
     let starts = pictures.iter().enumerate().filter(|(_, picture)| picture.is_start);
     let mut starts: Vec<_> = starts
         .map(|(index, picture)| (index, picture.bytes()))

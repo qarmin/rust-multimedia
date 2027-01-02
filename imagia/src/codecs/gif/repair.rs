@@ -1,26 +1,31 @@
 //! Recovery of damaged GIF files for `Decode::partial`: where the next image starts, where its data starts, and which size and code size fit the data.
 
-use super::{EXTENSION, IMAGE, ImageHeader, Indices, LzwEnd, Reader, TRAILER, corrupt, lzw_fill, stored_rows};
+use super::{
+    EXTENSION, IMAGE, ImageHeader, Indices, Reader, TRAILER, corrupt,
+    lzw::{LzwEnd, lzw_fill},
+    stored_rows,
+};
 use crate::{Result, codecs::realign::realigned, prelude::*};
 
 /// How many bytes the searches of one file may look at for each byte of it.
 const SEARCH_EFFORT: usize = 4;
 const FULL_BLOCK: usize = 255;
 /// Code sizes of real files: at least two bits, at most the depth of a palette.
-const CODE_SIZES: core::ops::RangeInclusive<u8> = 2..=8;
+pub(super) const CODE_SIZES: core::ops::RangeInclusive<u8> = 2..=8;
 /// Bits of the image descriptor that are always zero.
 const RESERVED_FLAGS: u8 = 0x18;
 /// An end code may leave this many bytes of its last block unused.
-const PADDING: usize = 1;
+pub(super) const PADDING: usize = 1;
 
 pub(super) fn search_budget(bytes: &[u8]) -> usize {
     bytes.len().saturating_mul(SEARCH_EFFORT)
 }
 
 /// What a graphic control extension says about the image after it.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Control {
     pub disposal: u8,
+    /// In milliseconds.
     pub delay: u32,
     pub transparent: Option<u8>,
 }
@@ -33,10 +38,15 @@ impl Control {
             delay: u32::from(u16::from_le_bytes([data[1], data[2]])) * 10,
         }
     }
+
+    /// The delay as the file has it.
+    pub fn hundredths(self) -> u16 {
+        u16::try_from(self.delay / 10).unwrap_or(u16::MAX)
+    }
 }
 
-const CONTROL_LABEL: u8 = 0xF9;
-const CONTROL_LEN: u8 = 4;
+pub(super) const CONTROL_LABEL: u8 = 0xF9;
+pub(super) const CONTROL_LEN: u8 = 4;
 
 impl Reader<'_> {
     /// Reads up to the next image descriptor. `first`: no image was found before, so the trailer cannot be the end yet.
@@ -92,7 +102,7 @@ impl Reader<'_> {
     }
 
     /// Whether a block or the end of the file is at `at`.
-    fn at_block(&self, at: usize) -> bool {
+    pub(super) fn at_block(&self, at: usize) -> bool {
         matches!(self.b.get(at), None | Some(&(EXTENSION | IMAGE | TRAILER)))
     }
 
@@ -131,7 +141,7 @@ impl Reader<'_> {
     }
 
     /// Moves to the next image descriptor from `from` on and gives the control extension right before it.
-    fn find_image(&mut self, from: usize, screen: (usize, usize)) -> Option<Control> {
+    pub(super) fn find_image(&mut self, from: usize, screen: (usize, usize)) -> Option<Control> {
         for at in from..self.b.len() {
             self.budget = self.budget.checked_sub(1)?;
             if self.b[at] != IMAGE || !self.is_image(at + 1, screen) {
@@ -247,8 +257,8 @@ impl Reader<'_> {
     }
 }
 
-const HAS_TABLE: u8 = 0x80;
-const TABLE_SIZE: u8 = 7;
+pub(super) const HAS_TABLE: u8 = 0x80;
+pub(super) const TABLE_SIZE: u8 = 7;
 
 /// Bytes of the colour table that the flags of a screen or image descriptor announce.
 fn table_len(flags: u8) -> usize {

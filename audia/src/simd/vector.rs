@@ -17,8 +17,19 @@ pub(crate) trait Vectors: Copy {
     const COUNT: usize;
 
     fn splat(self, value: f32) -> Self::Vector;
-    fn load(self, from: &[f32]) -> Self::Vector;
-    fn store(self, vector: Self::Vector, to: &mut [f32]);
+    fn load_at(self, from: &[f32], at: usize) -> Self::Vector;
+    fn store_at(self, vector: Self::Vector, to: &mut [f32], at: usize);
+
+    #[inline(always)]
+    fn load(self, from: &[f32]) -> Self::Vector {
+        self.load_at(from, 0)
+    }
+
+    #[inline(always)]
+    fn store(self, vector: Self::Vector, to: &mut [f32]) {
+        self.store_at(vector, to, 0);
+    }
+
     fn reversed(self, vector: Self::Vector) -> Self::Vector;
     /// The first and the second numbers of pairs.
     fn load_pairs(self, from: &[[f32; 2]]) -> [Self::Vector; 2];
@@ -42,14 +53,14 @@ impl Vectors for Plain {
     }
 
     #[inline(always)]
-    fn load(self, from: &[f32]) -> Lanes {
-        let from = &from[..LANES];
+    fn load_at(self, from: &[f32], at: usize) -> Lanes {
+        let from = &from[at..][..LANES];
         Lanes([from[0], from[1], from[2], from[3]])
     }
 
     #[inline(always)]
-    fn store(self, vector: Lanes, to: &mut [f32]) {
-        to[..LANES].copy_from_slice(&vector.0);
+    fn store_at(self, vector: Lanes, to: &mut [f32], at: usize) {
+        to[at..][..LANES].copy_from_slice(&vector.0);
     }
 
     #[inline(always)]
@@ -95,13 +106,13 @@ impl Vectors for Single {
     }
 
     #[inline(always)]
-    fn load(self, from: &[f32]) -> f32 {
-        from[0]
+    fn load_at(self, from: &[f32], at: usize) -> f32 {
+        from[at]
     }
 
     #[inline(always)]
-    fn store(self, vector: f32, to: &mut [f32]) {
-        to[0] = vector;
+    fn store_at(self, vector: f32, to: &mut [f32], at: usize) {
+        to[at] = vector;
     }
 
     #[inline(always)]

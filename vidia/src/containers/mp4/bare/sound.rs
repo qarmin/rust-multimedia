@@ -2,14 +2,20 @@
 
 use std::ops::Range;
 
-use super::{super::tables::SoundPacking, LANGUAGE, put_all, put_matrix};
+use super::{
+    super::{
+        matrix::{matrix, put_all},
+        tables::SoundPacking,
+    },
+    LANGUAGE,
+};
 use crate::{
     containers::mp4::{
         assembly::{NewTrack, Placed, put, write_box, write_full_box},
         boxes::{Mp4Box, kind},
         stream::{AAC, MPEG1, MPEG2, write_stream},
     },
-    media::{Packet, TimeBase, Track, TrackKind},
+    media::{Orientation, Packet, TimeBase, Track, TrackKind},
 };
 
 /// How the new file describes the sound.
@@ -120,7 +126,7 @@ impl BareSound {
             write_box(out, kind::TKHD, |out| {
                 // enabled and part of the presentation
                 put_all(out, &[3, 0, 0, number, 0, 0, 0, 0, 0, FULL_VOLUME]);
-                put_matrix(out);
+                put_all(out, &matrix(Orientation::UPRIGHT));
                 put_all(out, &[0, 0]);
             });
             write_box(out, kind::MDIA, |out| {

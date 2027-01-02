@@ -1,9 +1,44 @@
 //! The range decoder of RFC 6716, section 4.1.
 
+#![expect(clippy::indexing_slicing, reason = "the steps are numbered by three bits")]
+
 use core::ops::Range;
 
 /// The range is refilled whenever it is not larger.
 const SMALLEST_RANGE: u32 = 1 << 23;
+
+/// Bits of a range that its logarithm is taken of.
+const PRECISION: u32 = 16;
+
+/// For ranges between eight even steps, from where on the logarithm in eighths is one higher than the number of the step.
+const NEXT_EIGHTHS: [u32; 8] = {
+    let mut table = [0; 8];
+    let mut place = 0;
+    while place < 8 {
+        let mut rest = (8 + place as u32) << (PRECISION - 4);
+        while rest < 1 << PRECISION && eighths(rest) <= place as u32 {
+            rest += 1;
+        }
+        table[place] = rest;
+        place += 1;
+    }
+    table
+};
+
+/// The first three digits behind the point of the logarithm to the base 2, as the format defines them.
+const fn eighths(mut rest: u32) -> u32 {
+    let mut digits = 0;
+    let mut step = 0;
+    // The logarithm gets one more binary digit with every square.
+    while step < 3 {
+        rest = (rest * rest) >> (PRECISION - 1);
+        let digit = rest >> PRECISION;
+        digits = digits << 1 | digit;
+        rest >>= digit;
+        step += 1;
+    }
+    digits
+}
 
 /// Reads past the end give zeros, as the format wants it.
 #[derive(Debug, Clone)]
@@ -156,19 +191,12 @@ impl<'a> RangeDecoder<'a> {
 
     /// Bits used so far in eighths of a bit, rounded up.
     pub(super) const fn used_eighths(&self) -> u32 {
-        const PRECISION: u32 = 16;
-        let mut whole = u32::BITS - self.range.leading_zeros();
-        let mut rest = self.range >> (whole - PRECISION);
-        let mut step = 0;
-        // The logarithm gets one more binary digit with every square.
-        while step < 3 {
-            rest = (rest * rest) >> (PRECISION - 1);
-            let digit = rest >> PRECISION;
-            whole = whole << 1 | digit;
-            rest >>= digit;
-            step += 1;
-        }
-        (self.bits << 3) - whole
+        let whole = u32::BITS - self.range.leading_zeros();
+        let rest = self.range >> (whole - PRECISION);
+        // The upper bits tell the eighth nearly, which is the same one or the next one.
+        let place = (rest >> (PRECISION - 4)) & 7;
+        let eighth = place + (rest >= NEXT_EIGHTHS[place as usize]) as u32;
+        (self.bits << 3) - (whole << 3) - eighth
     }
 
     /// All bits, used or not.
@@ -186,5 +214,19 @@ impl<'a> RangeDecoder<'a> {
     /// An encoder has the same number after the same symbols.
     pub(super) const fn state(&self) -> u32 {
         self.range
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_of_eighths_is_right() {
+        for rest in 1 << (PRECISION - 1)..1 << PRECISION {
+            let mut decoder = RangeDecoder::new(&[]);
+            (decoder.range, decoder.bits) = (rest, 100);
+            assert_eq!(decoder.used_eighths(), (100 << 3) - (PRECISION << 3 | eighths(rest)));
+        }
     }
 }

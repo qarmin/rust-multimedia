@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::{
     health::{Health, measure},
+    how::How,
     kind::Kind,
     manifest::{self, Entry, Manifest},
     pictures::Originals,
@@ -43,6 +44,7 @@ pub struct Summary {
 pub struct CheckOptions {
     pub jobs: usize,
     pub timeout: Duration,
+    pub how: How,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,8 +77,8 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
         .then(|| measure(manifest.kind, &manifest.original));
     let pictures = original
         .as_ref()
-        .filter(|_| manifest.kind == Kind::Video)
-        .and_then(|_| save_pictures(&manifest.original, directory));
+        .filter(|_| manifest.kind != Kind::Audio)
+        .and_then(|_| save_pictures(manifest.kind, &manifest.original, directory));
     let original_text = original
         .as_ref()
         .map_or_else(|| "missing".to_owned(), ToString::to_string);
@@ -101,7 +103,7 @@ pub fn check(directory: &Path, manifest: &Manifest, options: &CheckOptions) -> R
                         break;
                     };
                     info!("{}: start ({})", entry.name, entry.damage);
-                    let result = one(manifest.kind, entry, directory, pictures.as_deref(), options.timeout);
+                    let result = one(manifest.kind, entry, directory, pictures.as_deref(), options);
                     let line = format!(
                         "{} -> {} in {} ms, log {}",
                         entry.name,
@@ -170,10 +172,14 @@ fn log_slowest(finished: &[Finished]) {
 }
 
 /// Digests of the pictures of the original, for the workers.
-fn save_pictures(original: &Path, directory: &Path) -> Option<PathBuf> {
+fn save_pictures(kind: Kind, original: &Path, directory: &Path) -> Option<PathBuf> {
     let path = directory.join(PICTURES_NAME);
-    match Originals::of_video(original).and_then(|originals| originals.save(&path)) {
-        Ok(()) => Some(path),
+    let saved = Originals::of_file(kind, original).and_then(|originals| match originals {
+        Some(originals) => originals.save(&path).map(|()| true),
+        None => Ok(false),
+    });
+    match saved {
+        Ok(is_there) => is_there.then_some(path),
         Err(error) => {
             warn!("pictures are not compared with the original: {error}");
             None
@@ -181,7 +187,7 @@ fn save_pictures(original: &Path, directory: &Path) -> Option<PathBuf> {
     }
 }
 
-fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, timeout: Duration) -> Finished {
+fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, options: &CheckOptions) -> Finished {
     let log = log_path(directory, &entry.name);
     let output_dir = directory.join(FIXED_DIR);
     let job = Job {
@@ -190,7 +196,8 @@ fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, tim
         output_dir: &output_dir,
         log: &log,
         pictures,
-        timeout,
+        how: &options.how,
+        timeout: options.timeout,
     };
     let (Ran { before, end }, elapsed) = run(&job);
     let milliseconds = elapsed.as_millis() as u64;
@@ -199,7 +206,7 @@ fn one(kind: Kind, entry: &Entry, directory: &Path, pictures: Option<&Path>, tim
         End::TimedOut => (
             Verdict::Hangs,
             None,
-            Some(format!("no end after {} s", timeout.as_secs())),
+            Some(format!("no end after {} s", options.timeout.as_secs())),
         ),
         End::Died(how) => (Verdict::Crashed, None, Some(how)),
     };

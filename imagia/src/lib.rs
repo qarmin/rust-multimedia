@@ -54,6 +54,8 @@ mod collections;
 mod cpu;
 mod custom;
 mod decode;
+#[doc(hidden)]
+pub mod desync;
 pub mod dicom;
 #[cfg(feature = "dicom-rs")]
 pub mod dicom_rs;
@@ -221,7 +223,7 @@ pub use ops::Filter;
 #[cfg(feature = "std")]
 pub use recipes::thumbnail_file;
 pub use recipes::{Thumbnail, thumbnail, thumbnail_image, transcode};
-pub use repair::Repaired;
+pub use repair::{Description, FrameCounts, RepairOptions, Repaired};
 pub use report::{DecodeReport, Extent, FillMode, Verdict};
 pub use save::DEFAULT_QUALITY;
 #[cfg(all(feature = "fuzzing", feature = "avif", target_arch = "x86_64"))]

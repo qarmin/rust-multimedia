@@ -140,6 +140,7 @@ pub(super) fn stand_in<'a>(
                 data: Vec::new(),
                 empty,
                 has_fault: keeps_all,
+                unknown: 0.0,
             },
         ))
     };

@@ -113,7 +113,7 @@ fn has_only_texts(input: &mut Input<'_>, mut place: Range<u64>) -> Result<bool> 
     Ok(place.start == place.end)
 }
 
-/// Whether the file is the end of an MP4 whose start is lost: its tables lead further than where they stand themselves, or than the sound behind them. In a whole MP4 behind something else, such as the video in a photo, they do not.
+/// Whether the file is an MP4 whose start is lost or destroyed: its tables lead at least up to where they stand themselves, or to the end of the sound behind them. In a whole MP4 behind something else, such as the video in a photo, they do not.
 pub(crate) fn has_ending(input: &mut Input<'_>) -> Result<bool> {
     const SEARCH_BYTES: u64 = 1 << 22;
     let size = input.size();
@@ -132,7 +132,7 @@ pub(crate) fn has_ending(input: &mut Input<'_>) -> Result<bool> {
     let media = parts.iter().rfind(|part| part.kind == *b"mdat");
     let end = media.map_or(movie.start, |media| media.body.end);
     match movie::read_tracks(input, &movie.body, false) {
-        Ok(sounds) => Ok(sounds.iter().any(|sound| sound.table.reach() > end)),
+        Ok(sounds) => Ok(sounds.iter().any(|sound| sound.table.reach() >= end)),
         Err(error)
             if error.is_damage() || matches!(error.kind(), ErrorKind::Unsupported | ErrorKind::LimitExceeded) =>
         {

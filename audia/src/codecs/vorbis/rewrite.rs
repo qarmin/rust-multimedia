@@ -2,9 +2,32 @@
 
 use alloc::vec::Vec;
 
+#[cfg(feature = "ogg")]
+use super::{LowBitReader, headers::Setup};
 use super::{Modes, codebook::bits_for};
 
 impl Modes {
+    /// Only tells short blocks from long ones.
+    #[cfg(feature = "ogg")]
+    pub(crate) fn of_tables(setup: &[u8], channels: u8) -> Option<Self> {
+        let setup = Setup::parse(setup, channels.into()).ok()?;
+        Some(Self {
+            blocks: [0, 1],
+            modes: setup.modes,
+        })
+    }
+
+    #[cfg(feature = "ogg")]
+    pub(crate) fn have_long(&self) -> bool {
+        self.modes.iter().any(|mode| mode.is_long)
+    }
+
+    #[cfg(feature = "ogg")]
+    pub(crate) fn is_long(&self, packet: &[u8]) -> Option<bool> {
+        let start = self.start(&mut LowBitReader::new(packet)).ok()?;
+        Some(start.is_long)
+    }
+
     #[cfg(feature = "ogg")]
     pub(crate) const fn shortest_block(&self) -> u16 {
         self.blocks[0]

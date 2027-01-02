@@ -8,21 +8,21 @@
 
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_cmpeq_epi8, _mm_cvtepu8_epi16,
-    _mm_cvtsi32_si128, _mm_cvtsi128_si64, _mm_extract_epi16, _mm_loadl_epi64, _mm_loadu_si128, _mm_movemask_epi8,
-    _mm_mullo_epi16, _mm_or_si128, _mm_packs_epi16, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16,
-    _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_srai_epi16, _mm_storeu_si128, _mm_sub_epi16,
-    _mm_testz_si128, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi16,
-    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32,
+    _mm_cvtsi32_si128, _mm_extract_epi16, _mm_loadl_epi64, _mm_loadu_si128, _mm_movemask_epi8, _mm_mullo_epi16,
+    _mm_or_si128, _mm_packs_epi16, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_setr_epi8,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_srai_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16,
+    _mm_testz_si128, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32,
     _mm256_broadcastsi128_si256, _mm256_castps_si256, _mm256_castsi256_si128, _mm256_cvtepi16_epi32,
     _mm256_cvtepi32_ps, _mm256_cvtepu8_epi16, _mm256_cvtsi256_si32, _mm256_extracti128_si256, _mm256_loadu_si256,
-    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_mulhi_epi16, _mm256_mulhi_epu16, _mm256_mullo_epi32,
+    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_mulhi_epu16, _mm256_mulhrs_epi16, _mm256_mullo_epi32,
     _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
-    _mm256_set_m128i, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi16, _mm256_setr_epi32,
-    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_sign_epi16, _mm256_slli_epi16, _mm256_slli_epi32,
-    _mm256_sra_epi32, _mm256_srai_epi16, _mm256_srai_epi32, _mm256_srli_epi16, _mm256_srli_epi32, _mm256_storeu_si256,
-    _mm256_sub_epi16, _mm256_sub_epi32, _mm256_subs_epu16, _mm256_unpackhi_epi8, _mm256_unpackhi_epi16,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi8, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
-    _mm256_unpacklo_epi64,
+    _mm256_permutevar8x32_epi32, _mm256_set_m128i, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32,
+    _mm256_setr_epi16, _mm256_setr_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_sign_epi16,
+    _mm256_slli_epi16, _mm256_slli_epi32, _mm256_sra_epi32, _mm256_srai_epi16, _mm256_srai_epi32, _mm256_srli_epi16,
+    _mm256_srli_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_subs_epu16,
+    _mm256_unpackhi_epi8, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi8,
+    _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 
 #[inline(always)]
@@ -371,12 +371,12 @@ pub(crate) fn idct_4x4(block: &[i16; 64], q: &[i32; 64], out: &mut [u8], stride:
     }
 }
 
-/// `jdcolor.c` `ycc_rgb_convert` for whole groups of 16 pixels, as `jpeg_dec::ycc_to_rgb`; returns how many pixels
+/// `jdcolor.c` `ycc_rgb_convert` for whole groups of 16 pixels, as `jpeg_dec::ycc_to_rgb` (`C` 3 RGB, 4 opaque RGBA); returns how many pixels
 /// it converted (the caller does the rest). 16-bit arithmetic as `jdcolext-avx2.asm`: each product splits into a
 /// whole multiple of the input plus a 16-bit fraction, which gives exactly the 32-bit tables' values.
 #[target_feature(enable = "avx2")]
-pub(crate) fn ycc_to_rgb(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) -> usize {
-    let n = y.len().min(cb.len()).min(cr.len()).min(out.len() / 3) / 16 * 16;
+pub(crate) fn ycc_to_rgb<const C: usize>(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) -> usize {
+    let n = y.len().min(cb.len()).min(cr.len()).min(out.len() / C) / 16 * 16;
     // Byte i of output block k (bytes 16k..16k+15 of 48) is pixel (16k+i)/3, channel (16k+i)%3.
     let mask = |k: usize, channel: usize| {
         let mut m = [0x80_u8 as i8; 16];
@@ -392,23 +392,18 @@ pub(crate) fn ycc_to_rgb(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) -> usiz
     };
     let masks: [[__m128i; 3]; 3] = core::array::from_fn(|k| core::array::from_fn(|c| mask(k, c)));
     let c128 = _mm256_set1_epi16(128);
-    let one = _mm256_set1_epi16(1);
-    // FIX(1.402) - FIX(1), -(FIX(2) - FIX(1.772)), (-FIX(0.34414), FIX(1) - FIX(0.71414)).
-    let f0_402 = _mm256_set1_epi16((91881 - 65536_i32) as i16);
-    let mf0_228 = _mm256_set1_epi16((116130 - 131072_i32) as i16);
+    // Halves of FIX(1.402) - FIX(1) and -(FIX(2) - FIX(1.772)) for `pmulhrsw`, whose (x * c + 2^14) >> 15 is then (x * 2c + 2^15) >> 16: exact for the second, whose constant is even, and the same for every sample for the first. In `g_pair` (-FIX(0.34414), FIX(1) - FIX(0.71414)).
+    let f0_402 = _mm256_set1_epi16(13172);
+    let mf0_228 = _mm256_set1_epi16(-7471);
     let g_pair = _mm256_set1_epi32(0x492E_A7E6);
     let half = _mm256_set1_epi32(32768);
     let narrow = |v: __m256i| _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
     // SAFETY: 16 in-bounds bytes; loadu needs no alignment.
     let load = |s: &[u8; 16]| _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(s.as_ptr().cast()) });
-    // (2x * c >> 16 + 1) >> 1 = (x * c + 32768) >> 16
-    let scaled = |x: __m256i, c: __m256i| {
-        _mm256_srai_epi16::<1>(_mm256_add_epi16(_mm256_mulhi_epi16(_mm256_add_epi16(x, x), c), one))
-    };
     let g_frac = |pairs: __m256i| _mm256_srai_epi32::<16>(_mm256_add_epi32(_mm256_madd_epi16(pairs, g_pair), half));
     let convert = |yy: __m256i, u: __m256i, v: __m256i| {
-        let b_y = _mm256_add_epi16(_mm256_add_epi16(scaled(u, mf0_228), u), u);
-        let r_y = _mm256_add_epi16(scaled(v, f0_402), v);
+        let b_y = _mm256_add_epi16(_mm256_add_epi16(_mm256_mulhrs_epi16(u, mf0_228), u), u);
+        let r_y = _mm256_add_epi16(_mm256_mulhrs_epi16(v, f0_402), v);
         let g = _mm256_packs_epi32(g_frac(_mm256_unpacklo_epi16(u, v)), g_frac(_mm256_unpackhi_epi16(u, v)));
         let g_y = _mm256_sub_epi16(g, v);
         (
@@ -429,8 +424,8 @@ pub(crate) fn ycc_to_rgb(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) -> usiz
         .iter()
         .zip(cb[..wide].as_chunks::<32>().0)
         .zip(cr[..wide].as_chunks::<32>().0)
-        .zip(out[..wide * 3].as_chunks_mut::<96>().0);
-    for (((y32, cb32), cr32), out96) in groups {
+        .zip(out[..wide * C].chunks_exact_mut(32 * C));
+    for (((y32, cb32), cr32), pixels) in groups {
         // SAFETY: 32 in-bounds bytes; loadu needs no alignment.
         let (y32, cb32, cr32) = unsafe {
             (
@@ -454,16 +449,34 @@ pub(crate) fn ycc_to_rgb(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) -> usiz
             _mm256_packus_epi16(lo_g, hi_g),
             _mm256_packus_epi16(lo_b, hi_b),
         );
+        if C == 4 {
+            let opaque = _mm256_set1_epi8(-1);
+            let (rg_lo, rg_hi) = (_mm256_unpacklo_epi8(r, g), _mm256_unpackhi_epi8(r, g));
+            let (ba_lo, ba_hi) = (_mm256_unpacklo_epi8(b, opaque), _mm256_unpackhi_epi8(b, opaque));
+            let (p0, p1) = (_mm256_unpacklo_epi16(rg_lo, ba_lo), _mm256_unpackhi_epi16(rg_lo, ba_lo));
+            let (p2, p3) = (_mm256_unpacklo_epi16(rg_hi, ba_hi), _mm256_unpackhi_epi16(rg_hi, ba_hi));
+            let in_order = [
+                _mm256_permute2x128_si256::<0x20>(p0, p1),
+                _mm256_permute2x128_si256::<0x20>(p2, p3),
+                _mm256_permute2x128_si256::<0x31>(p0, p1),
+                _mm256_permute2x128_si256::<0x31>(p2, p3),
+            ];
+            for (dst, v) in pixels.as_chunks_mut::<32>().0.iter_mut().zip(in_order) {
+                // SAFETY: `dst` is 32 bytes; storeu needs no alignment.
+                unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
+            }
+            continue;
+        }
         for (k, m) in wide_masks.iter().enumerate() {
             let block = _mm256_or_si256(
                 _mm256_or_si256(_mm256_shuffle_epi8(r, m[0]), _mm256_shuffle_epi8(g, m[1])),
                 _mm256_shuffle_epi8(b, m[2]),
             );
-            // SAFETY: both targets are 16 in-bounds bytes of `out96`; storeu needs no alignment.
+            // SAFETY: both targets are 16 in-bounds bytes of `pixels`; storeu needs no alignment.
             unsafe {
-                _mm_storeu_si128(out96[16 * k..].as_mut_ptr().cast(), _mm256_castsi256_si128(block));
+                _mm_storeu_si128(pixels[16 * k..].as_mut_ptr().cast(), _mm256_castsi256_si128(block));
                 _mm_storeu_si128(
-                    out96[48 + 16 * k..].as_mut_ptr().cast(),
+                    pixels[48 + 16 * k..].as_mut_ptr().cast(),
                     _mm256_extracti128_si256::<1>(block),
                 );
             }
@@ -475,14 +488,30 @@ pub(crate) fn ycc_to_rgb(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) -> usiz
         .iter()
         .zip(cb[wide..n].as_chunks::<16>().0)
         .zip(cr[wide..n].as_chunks::<16>().0)
-        .zip(out[wide * 3..n * 3].as_chunks_mut::<48>().0);
-    for (((y16, cb16), cr16), out48) in groups {
+        .zip(out[wide * C..n * C].chunks_exact_mut(16 * C));
+    for (((y16, cb16), cr16), pixels) in groups {
         let yy = load(y16);
         let u = _mm256_sub_epi16(load(cb16), c128);
         let v = _mm256_sub_epi16(load(cr16), c128);
         let (r, g, b) = convert(yy, u, v);
         let (r, g, b) = (narrow(r), narrow(g), narrow(b));
-        for (m, dst) in masks.iter().zip(out48.as_chunks_mut::<16>().0) {
+        if C == 4 {
+            let opaque = _mm_set1_epi8(-1);
+            let (rg_lo, rg_hi) = (_mm_unpacklo_epi8(r, g), _mm_unpackhi_epi8(r, g));
+            let (ba_lo, ba_hi) = (_mm_unpacklo_epi8(b, opaque), _mm_unpackhi_epi8(b, opaque));
+            let in_order = [
+                _mm_unpacklo_epi16(rg_lo, ba_lo),
+                _mm_unpackhi_epi16(rg_lo, ba_lo),
+                _mm_unpacklo_epi16(rg_hi, ba_hi),
+                _mm_unpackhi_epi16(rg_hi, ba_hi),
+            ];
+            for (dst, v) in pixels.as_chunks_mut::<16>().0.iter_mut().zip(in_order) {
+                // SAFETY: `dst` is 16 bytes; storeu needs no alignment.
+                unsafe { _mm_storeu_si128(dst.as_mut_ptr().cast(), v) };
+            }
+            continue;
+        }
+        for (m, dst) in masks.iter().zip(pixels.as_chunks_mut::<16>().0) {
             let block = _mm_or_si128(
                 _mm_or_si128(_mm_shuffle_epi8(r, m[0]), _mm_shuffle_epi8(g, m[1])),
                 _mm_shuffle_epi8(b, m[2]),
@@ -494,53 +523,62 @@ pub(crate) fn ycc_to_rgb(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [u8]) -> usiz
     n
 }
 
-/// `jdsample.c` fancy h2v1 (`V2 = false`) or h2v2 (`V2 = true`, `far` is the row blended in) upsampling of the inputs
-/// `1..returned` (16 per step, each needs its right neighbour and room for 32 output bytes); the caller does the edges
-/// and the rest. Sums as the portable code: h2v2 works on `3 * near + far`.
+/// Input samples per step of [`upsample_h2_fancy`].
+const UPSAMPLE_STEP: usize = 32;
+/// The shortest row for [`upsample_h2_fancy`]: one step and the neighbours on both sides.
+pub(crate) const UPSAMPLE_MIN: usize = UPSAMPLE_STEP + 2;
+
+/// `jdsample.c` fancy h2v1 (`V2 = false`) or h2v2 (`V2 = true`, `far` is the row blended in) upsampling of all inputs but the first and the last one, which have no neighbour on one side. Needs [`UPSAMPLE_MIN`] inputs and room for two outputs for each of them but the last.
 #[target_feature(enable = "avx2")]
-pub(crate) fn upsample_h2_fancy<const V2: bool>(near: &[u8], far: &[u8], out: &mut [u8]) -> usize {
-    let load = |s: &[u8]| {
-        let v = s.first_chunk::<16>().expect("16 input bytes");
-        // SAFETY: 16 in-bounds bytes; loadu needs no alignment.
-        _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(v.as_ptr().cast()) })
+pub(crate) fn upsample_h2_fancy<const V2: bool>(near: &[u8], far: &[u8], out: &mut [u8]) {
+    let inner = near.len() - 1;
+    let (near, far, out) = (&near[..=inner], &far[..=inner], &mut out[..2 * inner]);
+    let load = |s: &[u8], at: usize| {
+        let v = s[at..].first_chunk::<UPSAMPLE_STEP>().expect("a whole step");
+        // SAFETY: 32 in-bounds bytes; loadu needs no alignment.
+        unsafe { _mm256_loadu_si256(v.as_ptr().cast()) }
     };
-    let sums = |at: usize| {
-        let n = load(&near[at..]);
-        if V2 {
-            let f = load(&far[at..]);
-            _mm256_add_epi16(_mm256_add_epi16(_mm256_add_epi16(n, n), n), f)
-        } else {
-            n
-        }
-    };
-    let (c8, c7, c2, c1) = (
-        _mm256_set1_epi16(8),
-        _mm256_set1_epi16(7),
-        _mm256_set1_epi16(2),
-        _mm256_set1_epi16(1),
-    );
-    let mut i = 1;
-    while i + 17 <= near.len() && 2 * (i + 16) <= out.len() {
-        let (p, c, n) = (sums(i - 1), sums(i), sums(i + 1));
-        let c3 = _mm256_add_epi16(_mm256_add_epi16(c, c), c);
-        let (e, o) = if V2 {
-            (
-                _mm256_srli_epi16::<4>(_mm256_add_epi16(_mm256_add_epi16(c3, p), c8)),
-                _mm256_srli_epi16::<4>(_mm256_add_epi16(_mm256_add_epi16(c3, n), c7)),
-            )
-        } else {
-            (
-                _mm256_srli_epi16::<2>(_mm256_add_epi16(_mm256_add_epi16(c3, p), c1)),
-                _mm256_srli_epi16::<2>(_mm256_add_epi16(_mm256_add_epi16(c3, n), c2)),
-            )
+    let weights = |first: i8, second: i8| _mm256_set1_epi16(i16::from_le_bytes([first as u8, second as u8]));
+    // h2v2 is (3 * near + far) * 3 + the same of the neighbour, h2v1 is 3 * near + the neighbour.
+    let (near_weights, far_weights) = (if V2 { weights(9, 3) } else { weights(3, 1) }, weights(3, 1));
+    let blend = |n: [__m256i; 2], f: [__m256i; 2], round: __m256i| {
+        let half = |n: __m256i, f: __m256i| {
+            let v = _mm256_add_epi16(_mm256_maddubs_epi16(n, near_weights), round);
+            if V2 {
+                _mm256_srli_epi16::<4>(_mm256_add_epi16(v, _mm256_maddubs_epi16(f, far_weights)))
+            } else {
+                _mm256_srli_epi16::<2>(v)
+            }
         };
-        let pairs = _mm256_or_si256(e, _mm256_slli_epi16::<8>(o));
-        let dst = out[2 * i..].first_chunk_mut::<32>().expect("32 output bytes");
-        // SAFETY: 32 in-bounds bytes; storeu needs no alignment.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), pairs) };
-        i += 16;
+        _mm256_packus_epi16(
+            half(_mm256_unpacklo_epi8(n[0], n[1]), _mm256_unpacklo_epi8(f[0], f[1])),
+            half(_mm256_unpackhi_epi8(n[0], n[1]), _mm256_unpackhi_epi8(f[0], f[1])),
+        )
+    };
+    let round_even = _mm256_set1_epi16(if V2 { 8 } else { 1 });
+    let round_odd = _mm256_set1_epi16(if V2 { 7 } else { 2 });
+    let mut i = 1;
+    loop {
+        // The last step overlaps the one before instead of leaving a rest.
+        i = i.min(inner - UPSAMPLE_STEP);
+        let (n, f) = (load(near, i), load(far, i));
+        let even = blend([n, load(near, i - 1)], [f, load(far, i - 1)], round_even);
+        let odd = blend([n, load(near, i + 1)], [f, load(far, i + 1)], round_odd);
+        let (lo, hi) = (_mm256_unpacklo_epi8(even, odd), _mm256_unpackhi_epi8(even, odd));
+        let pairs = [
+            _mm256_permute2x128_si256::<0x20>(lo, hi),
+            _mm256_permute2x128_si256::<0x31>(lo, hi),
+        ];
+        let target = &mut out[2 * i..2 * (i + UPSAMPLE_STEP)];
+        for (dst, v) in target.as_chunks_mut::<32>().0.iter_mut().zip(pairs) {
+            // SAFETY: `dst` is 32 bytes; storeu needs no alignment.
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
+        }
+        i += UPSAMPLE_STEP;
+        if i >= inner {
+            break;
+        }
     }
-    i
 }
 
 const I_CONST_BITS: i32 = 13;
@@ -633,28 +671,106 @@ pub(crate) fn idct_islow_madd(block: &[i16; 64], q16: &[i16; 64], out: &mut [u8]
         };
         *row = _mm_mullo_epi16(b, qq);
     }
-    let r1 = _mm256_set1_epi32(1 << (I_CONST_BITS - I_PASS1_BITS - 1));
-    let p1 = idct_pass(&rows);
-    let mut ws = [_mm_setzero_si128(); 8];
-    for k in 0..8 {
-        ws[k] = narrow(_mm256_srai_epi32::<{ I_CONST_BITS - I_PASS1_BITS }>(_mm256_add_epi32(
-            p1[k], r1,
-        )));
+    let columns = descale_columns(idct_pass(&rows));
+    store_samples(idct_pass(&transpose16(columns)), out, stride);
+}
+
+/// [`idct_pass`] of elements 0 to 3 with the others zero. The constants are those of the full pass with the products of the same input added up.
+#[inline(always)]
+fn idct_pass_corner(r: [__m128i; 4]) -> [__m256i; 8] {
+    // SAFETY: AVX2 only, inlined into `idct_islow_corner`.
+    unsafe {
+        let z2 = zip16(r[2], _mm_setzero_si128());
+        let tmp2 = _mm256_madd_epi16(z2, pair(4433, 0));
+        let tmp3 = _mm256_madd_epi16(z2, pair(4433 + 6270, 0));
+        let tmp0 = _mm256_slli_epi32::<I_CONST_BITS>(_mm256_cvtepi16_epi32(r[0]));
+        let tmp10 = _mm256_add_epi32(tmp0, tmp3);
+        let tmp13 = _mm256_sub_epi32(tmp0, tmp3);
+        let tmp11 = _mm256_add_epi32(tmp0, tmp2);
+        let tmp12 = _mm256_sub_epi32(tmp0, tmp2);
+        let z13 = zip16(r[1], r[3]);
+        let o0 = _mm256_madd_epi16(z13, pair(9633 - 7373, 9633 - 16069));
+        let o1 = _mm256_madd_epi16(z13, pair(9633 - 3196, 9633 - 20995));
+        let o2 = _mm256_madd_epi16(z13, pair(9633, 25172 - 20995 + 9633 - 16069));
+        let o3 = _mm256_madd_epi16(z13, pair(12299 - 7373 + 9633 - 3196, 9633));
+        [
+            _mm256_add_epi32(tmp10, o3),
+            _mm256_add_epi32(tmp11, o2),
+            _mm256_add_epi32(tmp12, o1),
+            _mm256_add_epi32(tmp13, o0),
+            _mm256_sub_epi32(tmp13, o0),
+            _mm256_sub_epi32(tmp12, o1),
+            _mm256_sub_epi32(tmp11, o2),
+            _mm256_sub_epi32(tmp10, o3),
+        ]
     }
-    let p2 = idct_pass(&transpose16(ws));
-    let r2 =
-        _mm256_set1_epi32((1 << (I_CONST_BITS + I_PASS1_BITS + 3 - 1)) + (128 << (I_CONST_BITS + I_PASS1_BITS + 3)));
-    let mut cols = [_mm_setzero_si128(); 8];
-    for k in 0..8 {
-        cols[k] = narrow(_mm256_srai_epi32::<{ I_CONST_BITS + I_PASS1_BITS + 3 }>(
-            _mm256_add_epi32(p2[k], r2),
-        ));
+}
+
+/// [`idct_islow_madd`] of a block whose coefficients all lie in the first four rows and columns.
+#[target_feature(enable = "avx2")]
+pub(crate) fn idct_islow_corner(block: &[i16; 64], q16: &[i16; 64], out: &mut [u8], stride: usize) {
+    let rows: [__m128i; 4] = core::array::from_fn(|k| {
+        // SAFETY: rows k of the two 64-element arrays are 8 in-bounds i16 (16 bytes); loadu needs no alignment.
+        let (b, qq) = unsafe {
+            (
+                _mm_loadu_si128(block[k * 8..k * 8 + 8].as_ptr().cast()),
+                _mm_loadu_si128(q16[k * 8..k * 8 + 8].as_ptr().cast()),
+            )
+        };
+        _mm_mullo_epi16(b, qq)
+    });
+    let [c0, c1, c2, c3, ..] = transpose16(descale_columns(idct_pass_corner(rows)));
+    store_samples(idct_pass_corner([c0, c1, c2, c3]), out, stride);
+}
+
+/// First pass results as 16-bit samples with `I_PASS1_BITS` fraction bits.
+#[inline(always)]
+fn descale_columns(pass1: [__m256i; 8]) -> [__m128i; 8] {
+    // A loop and not `map`, whose closure would be compiled without AVX2 and not be inlined.
+    // SAFETY: AVX2 only, inlined into the transforms.
+    unsafe {
+        let round = _mm256_set1_epi32(1 << (I_CONST_BITS - I_PASS1_BITS - 1));
+        let mut rows = [_mm_setzero_si128(); 8];
+        for (row, v) in rows.iter_mut().zip(pass1) {
+            *row = narrow(_mm256_srai_epi32::<{ I_CONST_BITS - I_PASS1_BITS }>(_mm256_add_epi32(
+                v, round,
+            )));
+        }
+        rows
     }
-    let res = transpose16(cols);
+}
+
+/// Second pass results, descaled, level shifted and clamped into 8 rows of 8 samples.
+#[inline(always)]
+fn store_samples(pass2: [__m256i; 8], out: &mut [u8], stride: usize) {
+    // SAFETY: AVX2 only, inlined into the transforms.
+    let res = unsafe {
+        let round = _mm256_set1_epi32(
+            (1 << (I_CONST_BITS + I_PASS1_BITS + 3 - 1)) + (128 << (I_CONST_BITS + I_PASS1_BITS + 3)),
+        );
+        let mut columns = [_mm_setzero_si128(); 8];
+        for (column, v) in columns.iter_mut().zip(pass2) {
+            *column = narrow(_mm256_srai_epi32::<{ I_CONST_BITS + I_PASS1_BITS + 3 }>(
+                _mm256_add_epi32(v, round),
+            ));
+        }
+        transpose16(columns)
+    };
+    let out = &mut out[..7 * stride + 8];
     for (r, v) in res.iter().enumerate() {
-        let bytes = _mm_packus_epi16(*v, *v);
-        let b = (_mm_cvtsi128_si64(bytes) as u64).to_le_bytes();
-        out[r * stride..r * stride + 8].copy_from_slice(&b);
+        // SAFETY: SSE2 only; `r < 8`, so the 8 bytes at `r * stride` lie inside `out`.
+        unsafe { _mm_storel_epi64(out.as_mut_ptr().add(r * stride).cast(), _mm_packus_epi16(*v, *v)) };
+    }
+}
+
+/// Eight rows of eight samples of one value: the transform of a block that has only its DC coefficient.
+#[target_feature(enable = "avx2")]
+pub(crate) fn fill_block(value: u8, out: &mut [u8], stride: usize) {
+    let out = &mut out[..7 * stride + 8];
+    let row = _mm_set1_epi8(value as i8);
+    for r in 0..8 {
+        // SAFETY: `r < 8`, so the 8 bytes at `r * stride` lie inside `out`.
+        unsafe { _mm_storel_epi64(out.as_mut_ptr().add(r * stride).cast(), row) };
     }
 }
 
@@ -708,85 +824,89 @@ fn shuffle_mask(src: impl Fn(usize) -> Option<usize>) -> __m128i {
     }
 }
 
-/// `jccolor.c` RGB->YCbCr for whole groups of 16 pixels of `C` bytes each (as `jpeg_enc::rgb_to_ycc`); returns how
-/// many pixels it converted. The coefficients are split so each fits `pmaddwd`'s i16 (e.g. 38470 = 16384 + 22086);
-/// the sums are the same integers.
+/// Pixels `rgb_to_ycc` converts at a time.
+const YCC_GROUP: usize = 32;
+
+/// `jccolor.c` RGB->YCbCr of a row of pixels of `C` bytes each (as `jpeg_enc::rgb_to_ycc`); returns how many pixels it
+/// converted: all of them, or none of a row below `YCC_GROUP`. The coefficients are split so each fits `pmaddwd`'s
+/// i16 (e.g. 38470 = 16384 + 22086); the sums are the same integers.
 #[target_feature(enable = "avx2")]
 pub(crate) fn rgb_to_ycc<const C: usize>(rgb: &[u8], y: &mut [u8], cb: &mut [u8], cr: &mut [u8]) -> usize {
-    let n = y.len().min(cb.len()).min(cr.len()).min(rgb.len() / C) / 16 * 16;
-    // Channel `ch` of pixel p sits at byte p*C+ch of the 16*C input bytes, read in C chunks of 16.
-    let masks: [[__m128i; 4]; 3] = core::array::from_fn(|ch| {
-        core::array::from_fn(|chunk| {
-            shuffle_mask(|p| {
-                let at = p * C + ch;
-                (at / 16 == chunk).then_some(at % 16)
-            })
-        })
-    });
+    let n = y.len().min(cb.len()).min(cr.len()).min(rgb.len() / C);
+    if n < YCC_GROUP {
+        return 0;
+    }
+    // Four pixels per lane as i16 pairs of two channels. The 16 bytes of a lane start at its first pixel, except in
+    // the last lane of 16 pixels, which ends with its last pixel so that nothing behind the row is read.
+    let late = 16 - 4 * C;
+    let pairs = |a: usize, b: usize| {
+        let mask =
+            |skip: usize| shuffle_mask(|i| (i % 2 == 0).then_some(skip + i / 4 * C + if i % 4 == 0 { a } else { b }));
+        [
+            _mm256_set_m128i(mask(0), mask(0)),
+            _mm256_set_m128i(mask(late), mask(0)),
+        ]
+    };
+    let (rg, bg, rb) = (pairs(0, 1), pairs(2, 1), pairs(0, 2));
     let pair = |a: i16, b: i16| _mm256_set1_epi32(((u32::from(b as u16) << 16) | u32::from(a as u16)) as i32);
     // Y = (r,g).(19595,16384) + (b,g).(7471,22086); Cb = (b,g).(16384,-21709) + (r,b).(-11059,16384);
     // Cr = (r,g).(16384,-27439) + (r,b).(16384,-5329).
-    let k_y_rg = pair(19595, 16384);
-    let k_y_bg = pair(7471, 22086);
-    let k_cb_bg = pair(16384, -21709);
-    let k_cb_rb = pair(-11059, 16384);
-    let k_cr_rg = pair(16384, -27439);
-    let k_cr_rb = pair(16384, -5329);
+    let k_y = (pair(19595, 16384), pair(7471, 22086));
+    let k_cb = (pair(16384, -21709), pair(-11059, 16384));
+    let k_cr = (pair(16384, -27439), pair(16384, -5329));
     let y_round = _mm256_set1_epi32(32768);
     let c_round = _mm256_set1_epi32((128 << 16) + 32767);
-    let to_u8 = |lo: __m256i, hi: __m256i| {
-        let w = _mm256_packs_epi32(lo, hi);
-        let b = _mm256_packus_epi16(w, w);
-        _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b00_00_10_00>(b))
+    let sum = |a: __m256i, b: __m256i, k: (__m256i, __m256i), round: __m256i| {
+        let products = _mm256_add_epi32(_mm256_madd_epi16(a, k.0), _mm256_madd_epi16(b, k.1));
+        _mm256_srli_epi32::<16>(_mm256_add_epi32(products, round))
     };
-    let sum = |a: __m256i, ka: __m256i, b: __m256i, kb: __m256i, round: __m256i| {
-        _mm256_srai_epi32::<16>(_mm256_add_epi32(
-            _mm256_add_epi32(_mm256_madd_epi16(a, ka), _mm256_madd_epi16(b, kb)),
-            round,
-        ))
+    // The packs leave the groups of four pixels in the order 0 2 4 6 1 3 5 7.
+    let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    let join = |v: [__m256i; 4]| {
+        let words = _mm256_packus_epi16(_mm256_packs_epi32(v[0], v[1]), _mm256_packs_epi32(v[2], v[3]));
+        _mm256_permutevar8x32_epi32(words, order)
     };
-    let groups = rgb[..n * C]
-        .chunks_exact(16 * C)
-        .zip(y[..n].as_chunks_mut::<16>().0)
-        .zip(cb[..n].as_chunks_mut::<16>().0)
-        .zip(cr[..n].as_chunks_mut::<16>().0);
-    for (((px, y16), cb16), cr16) in groups {
-        let mut chunks = [_mm_setzero_si128(); 4];
-        for (c, chunk) in chunks.iter_mut().enumerate().take(C) {
-            // SAFETY: `px` holds 16 * C bytes and c < C; loadu needs no alignment.
-            *chunk = unsafe { _mm_loadu_si128(px.as_ptr().add(16 * c).cast()) };
+    let mut x = 0;
+    loop {
+        let px = &rgb[x * C..(x + YCC_GROUP) * C];
+        let (mut yy, mut uu, mut vv) = (
+            [_mm256_setzero_si256(); 4],
+            [_mm256_setzero_si256(); 4],
+            [_mm256_setzero_si256(); 4],
+        );
+        for k in 0..4 {
+            let odd = k % 2;
+            // SAFETY: lane l of the group starts at byte 4 * C * l, 16 * C * (k / 2 + 1) - 16 for the last of 16 pixels,
+            // and ends within the 32 * C bytes of `px`; loadu needs no alignment.
+            let v = unsafe {
+                let lane = px.as_ptr().add(8 * C * k);
+                _mm256_set_m128i(
+                    _mm_loadu_si128(lane.add(4 * C - odd * late).cast()),
+                    _mm_loadu_si128(lane.cast()),
+                )
+            };
+            let (rg, bg, rb) = (
+                _mm256_shuffle_epi8(v, rg[odd]),
+                _mm256_shuffle_epi8(v, bg[odd]),
+                _mm256_shuffle_epi8(v, rb[odd]),
+            );
+            yy[k] = sum(rg, bg, k_y, y_round);
+            uu[k] = sum(bg, rb, k_cb, c_round);
+            vv[k] = sum(rg, rb, k_cr, c_round);
         }
-        let channel = |ch: usize| {
-            let mut v = _mm_shuffle_epi8(chunks[0], masks[ch][0]);
-            for c in 1..C {
-                v = _mm_or_si128(v, _mm_shuffle_epi8(chunks[c], masks[ch][c]));
-            }
-            _mm256_cvtepu8_epi16(v)
+        let store = |to: &mut [u8], v: [__m256i; 4]| {
+            // SAFETY: the destination is `YCC_GROUP` = 32 bytes; storeu needs no alignment.
+            unsafe { _mm256_storeu_si256(to[x..x + YCC_GROUP].as_mut_ptr().cast(), join(v)) };
         };
-        let (r, g, b) = (channel(0), channel(1), channel(2));
-        let (rg_lo, rg_hi) = (_mm256_unpacklo_epi16(r, g), _mm256_unpackhi_epi16(r, g));
-        let (bg_lo, bg_hi) = (_mm256_unpacklo_epi16(b, g), _mm256_unpackhi_epi16(b, g));
-        let (rb_lo, rb_hi) = (_mm256_unpacklo_epi16(r, b), _mm256_unpackhi_epi16(r, b));
-        let yy = to_u8(
-            sum(rg_lo, k_y_rg, bg_lo, k_y_bg, y_round),
-            sum(rg_hi, k_y_rg, bg_hi, k_y_bg, y_round),
-        );
-        let uu = to_u8(
-            sum(bg_lo, k_cb_bg, rb_lo, k_cb_rb, c_round),
-            sum(bg_hi, k_cb_bg, rb_hi, k_cb_rb, c_round),
-        );
-        let vv = to_u8(
-            sum(rg_lo, k_cr_rg, rb_lo, k_cr_rb, c_round),
-            sum(rg_hi, k_cr_rg, rb_hi, k_cr_rb, c_round),
-        );
-        // SAFETY: each destination is 16 bytes; storeu needs no alignment.
-        unsafe {
-            _mm_storeu_si128(y16.as_mut_ptr().cast(), yy);
-            _mm_storeu_si128(cb16.as_mut_ptr().cast(), uu);
-            _mm_storeu_si128(cr16.as_mut_ptr().cast(), vv);
+        store(y, yy);
+        store(cb, uu);
+        store(cr, vv);
+        if x + YCC_GROUP == n {
+            return n;
         }
+        // The last step overlaps the one before it.
+        x = (x + YCC_GROUP).min(n - YCC_GROUP);
     }
-    n
 }
 
 /// `jcsample.c` h2v2 downsampling (bias 1,2,1,2,...) of 32 input columns -> 16 outputs at a time; returns how many

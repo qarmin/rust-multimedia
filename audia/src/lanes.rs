@@ -8,8 +8,6 @@ pub(crate) const LANES: usize = 4;
 pub(crate) struct Lanes(pub(crate) [f32; LANES]);
 
 impl Lanes {
-    pub(crate) const ZERO: Self = Self([0.0; LANES]);
-
     #[inline(always)]
     pub(crate) fn map(self, function: impl Fn(f32) -> f32) -> Self {
         Self(self.0.map(function))

@@ -1,5 +1,9 @@
 //! The deblocking filter, clause 8.7, which goes over a row of macroblocks when that is complete.
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod bytes;
 mod kernel;
 mod strength;
 
@@ -50,6 +54,8 @@ fn filter_band<S: Sample>(canvas: &mut Canvas<S>, index: usize) {
     let mut filter = BandFilter {
         canvas,
         shape: canvas.shape,
+        #[cfg(target_arch = "x86_64")]
+        is_of_bytes: bytes::is_possible::<S>(&canvas.shape),
         index,
         has_above: above.is_some(),
         above: above.unwrap_or_else(Band::empty),
@@ -72,6 +78,9 @@ fn filter_band<S: Sample>(canvas: &mut Canvas<S>, index: usize) {
 struct BandFilter<'a, S> {
     canvas: &'a Canvas<S>,
     shape: Shape,
+    /// Most edges are for [`bytes`].
+    #[cfg(target_arch = "x86_64")]
+    is_of_bytes: bool,
     index: usize,
     has_above: bool,
     above: Band<S>,
@@ -245,6 +254,10 @@ impl<S: Sample> BandFilter<'_, S> {
             return;
         }
         let is_strong = strengths[0] == STRONGEST;
+        #[cfg(target_arch = "x86_64")]
+        if self.is_of_bytes && !is_strong {
+            return self.vertical_bytes(current, edge, strengths, quantisers);
+        }
         for plane in 0..self.shape.planes() {
             let (width, height) = self.shape.block(plane);
             if width == LANES {
@@ -377,6 +390,10 @@ impl<S: Sample> BandFilter<'_, S> {
             return;
         }
         let is_strong = strengths[0] == STRONGEST;
+        #[cfg(target_arch = "x86_64")]
+        if self.is_of_bytes && !is_strong {
+            return self.horizontal_bytes(current, edge, lines, strengths, quantisers, is_large);
+        }
         let is_inside_block = is_large && edge % 2 == 1;
         if !is_inside_block {
             let of_plane = [quantisers[0]; BLOCKS];

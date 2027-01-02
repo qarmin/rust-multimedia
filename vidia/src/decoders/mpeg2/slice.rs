@@ -9,6 +9,7 @@ use super::{
     tables,
 };
 use crate::decoders::common::{
+    Shade,
     blocks::{
         bits::{BitReader, CodeTable},
         picture::{Lines, MACROBLOCK, Plane, Prediction, add_block, put_block, put_lines},
@@ -74,6 +75,15 @@ impl Canvas {
         let chroma = plane(columns * width, rows * height);
         Self {
             planes: [plane(columns * MACROBLOCK, rows * MACROBLOCK), chroma.clone(), chroma],
+            done: Vec::new(),
+            first_row: 0,
+        }
+    }
+
+    /// A reference of the same size of which nothing is known.
+    pub(super) fn shaded(&self, shade: Shade) -> Self {
+        Self {
+            planes: self.planes.each_ref().map(|plane| plane.shaded(shade)),
             done: Vec::new(),
             first_row: 0,
         }
@@ -149,6 +159,8 @@ pub(super) struct SliceDecoder<'d> {
     pub(super) is_second_field: bool,
     /// Without them the slices are only read.
     pub(super) has_samples: bool,
+    /// Nothing of a slice with a fault counts as decoded.
+    pub(super) distrusts_faults: bool,
 }
 
 /// What macroblocks of a slice leave to the next one.
@@ -201,21 +213,39 @@ impl SliceDecoder<'_> {
             below.min((row + 1) * columns)
         };
         let mut next = row * columns;
+        let result = self.macroblocks(canvas, &mut state, bits, &mut next, end);
+        if result.is_err() && self.distrusts_faults {
+            let start = row * columns;
+            let behind = canvas.done.iter_mut().skip(start - canvas.first_row * columns);
+            behind.take(next + 1 - start).for_each(|done| *done = false);
+        }
+        result
+    }
+
+    /// Decodes the macroblocks of a slice from `next` on, which then is the one that could not be read.
+    fn macroblocks(
+        &self,
+        canvas: &mut Canvas,
+        state: &mut State,
+        bits: &mut BitReader<'_>,
+        next: &mut usize,
+        end: usize,
+    ) -> Result<(), Fault> {
         let mut is_first = true;
         loop {
             let skipped = self.read_increment(bits)?;
-            if next + skipped >= end {
+            if *next + skipped >= end {
                 return Err("address of a macroblock");
             }
             if !is_first {
-                for index in next..next + skipped {
-                    self.skip(canvas, &mut state, index)?;
+                for index in *next..*next + skipped {
+                    self.skip(canvas, state, index)?;
                 }
             }
             is_first = false;
-            next += skipped;
-            self.macroblock(canvas, &mut state, bits, next)?;
-            next += 1;
+            *next += skipped;
+            self.macroblock(canvas, state, bits, *next)?;
+            *next += 1;
             if bits.is_overread() {
                 return Err("end of a slice inside a macroblock");
             }

@@ -1,6 +1,6 @@
 use std::{
     error::Error,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
     num::NonZeroUsize,
@@ -9,6 +9,7 @@ use std::{
 
 use audia::{
     FileSource,
+    containers::ContainerFormat,
     repair::{Change, DamagedSound, Outcome, Reference, Repair, RepairOptions, repair_file},
 };
 use serde_json::{Value, json};
@@ -37,9 +38,9 @@ pub(crate) struct Args {
     /// Drop damaged sound behind the last good one
     #[arg(long)]
     trim_end: bool,
-    /// Good MP4 of the same device or program, for files that have lost their description
+    /// Good MP4, WAV or Ogg with Vorbis of the same device or program, for files that have lost their description; may be given several times
     #[arg(long, value_name = "FILE")]
-    reference: Option<PathBuf>,
+    reference: Vec<PathBuf>,
     /// Replace repaired files that exist already
     #[arg(long)]
     force: bool,
@@ -71,14 +72,24 @@ pub(crate) fn run(args: &Args) -> Result<Status, Box<dyn Error>> {
         },
         trim_start: args.trim_start,
         trim_end: args.trim_end,
-        reference: args.reference.as_deref().map(read_reference).transpose()?,
+        references: args
+            .reference
+            .iter()
+            .map(|path| read_reference(path))
+            .collect::<Result<_, _>>()?,
         control: stop::control(),
+        expected_format: None,
     };
     if let Some(directory) = &args.output {
         fs::create_dir_all(directory).map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
     }
     files::for_each(&args.files, args.threads, args.json, |path| {
         let target = target_of(path, args.output.as_deref());
+        let extension = path.extension().and_then(OsStr::to_str);
+        let options = RepairOptions {
+            expected_format: extension.and_then(ContainerFormat::of_extension),
+            ..options.clone()
+        };
         let repair = if args.force {
             files::replace(
                 &target,

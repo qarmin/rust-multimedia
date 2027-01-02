@@ -196,7 +196,7 @@ fn first_step<V: Vectors>(vectors: V, turns: &[f32], (re, im): Numbers<'_>, (to_
         let mut columns = eight(vectors, from);
         for (index, column) in columns[1..].iter_mut().enumerate() {
             let place = 2 * index * rows + at;
-            let turn = [vectors.load(&turns[place..]), vectors.load(&turns[place + rows..])];
+            let turn = [vectors.load_at(turns, place), vectors.load_at(turns, place + rows)];
             *column = turned(*column, turn);
         }
         let (mut real, mut imaginary) = ([vectors.splat(0.0); RADIX], [vectors.splat(0.0); RADIX]);
@@ -243,8 +243,8 @@ fn step<'b, V: Vectors>(
                 }
             }
             for (part, [re, im]) in columns.into_iter().enumerate() {
-                vectors.store(re, &mut to_re[part * stride + at..]);
-                vectors.store(im, &mut to_im[part * stride + at..]);
+                vectors.store_at(re, to_re, part * stride + at);
+                vectors.store_at(im, to_im, part * stride + at);
             }
         }
     }
@@ -263,13 +263,13 @@ fn last_step<V: Vectors>(vectors: V, stride: usize, (re, im): Numbers<'_>, (to_r
                 load(vectors, from, 3 * stride + at),
             );
             for (part, [re, im]) in four([a, b, c, d]).into_iter().enumerate() {
-                vectors.store(re, &mut to_re[part * stride + at..]);
-                vectors.store(im, &mut to_im[part * stride + at..]);
+                vectors.store_at(re, to_re, part * stride + at);
+                vectors.store_at(im, to_im, part * stride + at);
             }
         } else {
             for (part, [re, im]) in [add(a, b), sub(a, b)].into_iter().enumerate() {
-                vectors.store(re, &mut to_re[part * stride + at..]);
-                vectors.store(im, &mut to_im[part * stride + at..]);
+                vectors.store_at(re, to_re, part * stride + at);
+                vectors.store_at(im, to_im, part * stride + at);
             }
         }
     }
@@ -277,7 +277,7 @@ fn last_step<V: Vectors>(vectors: V, stride: usize, (re, im): Numbers<'_>, (to_r
 
 #[inline(always)]
 pub(crate) fn load<V: Vectors>(vectors: V, (re, im): Numbers<'_>, at: usize) -> Complex<V::Vector> {
-    [vectors.load(&re[at..]), vectors.load(&im[at..])]
+    [vectors.load_at(re, at), vectors.load_at(im, at)]
 }
 
 #[inline(always)]

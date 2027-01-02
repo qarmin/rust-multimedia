@@ -18,6 +18,7 @@ mod avif_regressions;
 mod avif_sequence;
 mod bmp_damaged_files;
 mod bmp_dib;
+mod bmp_headless;
 mod bmp_os2;
 mod carve_partial;
 #[cfg(all(feature = "common", feature = "professional", feature = "raw"))]
@@ -121,7 +122,10 @@ mod jpeg_hierarchical;
 mod jpeg_lossless_extended;
 #[cfg(feature = "jpeg-ls")]
 mod jpeg_lossless_partial;
+mod jpeg_reference;
 mod jpeg_restart;
+mod jpeg_resume;
+mod jpeg_resume_progressive;
 #[cfg(feature = "jpeg")]
 mod jpeg_resync;
 mod jpeg_scale_eighths;
@@ -207,6 +211,8 @@ mod raw_encode;
 mod raw_makers;
 mod raw_own;
 mod repair;
+#[cfg(all(feature = "gif", feature = "png", feature = "webp"))]
+mod repair_frames;
 mod repair_png;
 mod report_extent;
 #[cfg(all(feature = "png", feature = "gif", feature = "jpeg"))]
@@ -253,6 +259,8 @@ mod tiff_compressions;
 #[cfg(feature = "tiff")]
 mod tiff_damaged_files;
 #[cfg(feature = "tiff")]
+mod tiff_headless;
+#[cfg(feature = "tiff")]
 mod tiff_info;
 mod tiff_old_jpeg;
 mod tiff_partial_ifd;
@@ -261,10 +269,14 @@ mod tiff_planar_jpeg;
 #[cfg(feature = "tiff")]
 mod tiff_planar_ycbcr;
 #[cfg(feature = "tiff")]
+mod tiff_rebase;
+#[cfg(feature = "tiff")]
 mod tiff_reference_black_white;
 #[cfg(feature = "tiff")]
 mod tiff_variants;
 mod tiff_ycbcr;
+#[cfg(feature = "webp")]
+mod webp_faults;
 mod webp_info;
 mod webp_lossy_quality;
 #[cfg(feature = "webp")]

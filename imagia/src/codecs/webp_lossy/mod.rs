@@ -1,6 +1,10 @@
 //! VP8 key frame decoder and encoder, vendored from image-webp 0.2.5 (MIT OR Apache-2.0, Copyright the image-rs contributors;
 //! licences in `LICENSE_THIRD_PARTY` (image-webp)). Changes: `support.rs` replaces the crate-level error types and byteorder-lite, the
-//! benchmark modules are removed, import paths are adapted, and the encoder's RGB to YUV conversion (`yuv.rs`) pads odd and partial-macroblock edges by repeating the last pixel and converts grey values with the luma matrix, `idct4x4` fills a block with only a DC coefficient directly, the fancy upsampling of a row computes its chroma before converting, and `decode_frame_with` can skip the loop filter and tells how many bytes were left over, and the tokens of a block are read in one loop on one copy of the bit reader state like libwebp's `GetCoeffs`, and the normal loop filter and the inverse DCT have SSE2 versions (`loop_filter_sse2.rs`, `transform_sse2.rs`), the inverse DCT added straight to the prediction like libwebp's `TransformAdd`. See LICENSE_THIRD_PARTY.
+//! benchmark modules are removed, import paths are adapted, and the encoder's RGB to YUV conversion (`yuv.rs`) pads odd and partial-macroblock edges by repeating the last pixel and converts grey values with the luma matrix, `idct4x4` fills a block with only a DC coefficient directly, damage is found and single wrong bits are put right (`faults.rs`, `corrected.rs`, and the tracing of `arithmetic_decoder.rs`), and `decode_frame_with` can skip the loop filter and tells how many bytes were left over, and the normal loop filter and the inverse DCT have SSE2 versions (`loop_filter_sse2.rs`, `transform_sse2.rs`).
+//!
+//! The decoder itself is ours by now: `reader.rs` reads a whole macroblock on a local copy of the bit reader, and only near the end of a partition, in damaged data and while tracing the bit by bit path of `arithmetic_decoder.rs` is taken, which knows where the data ended; `reconstruct.rs` predicts and adds the residuals in a small work area; rows are filtered and converted (`yuv.rs`) as soon as no later row can change them, so only two rows of macroblocks are kept. The `*_avx2.rs` files have the same steps for a whole macroblock or 32 pixels at once.
+//!
+//! See LICENSE_THIRD_PARTY.
 #![allow(
     dead_code,
 
@@ -18,29 +22,42 @@ use support::Read;
 
 use arithmetic_decoder::ArithmeticDecoder;
 use common::*;
-use prediction::*;
 
-pub(super) use self::support::{ColorType, UpsamplingMethod};
+pub(super) use self::support::ColorType;
 use self::support::{DecodingError, LittleEndian, ReadBytesExt};
 
 /// Luma rows above a macroblock row edge that its loop filter and the chroma upsampling can still change: three chroma rows (six luma rows) and one more for the upsampling filter.
 const RECONSTRUCTION_REACH: usize = 7;
+/// The same as an even number, as pairs of rows share their chroma.
+const ROWS_HELD_BACK: usize = RECONSTRUCTION_REACH + 1;
 /// The arithmetic decoder loads bytes ahead, so a macroblock decoded while fewer bytes than this were unread may have used bytes of a cut that is only noticed later.
 const PARTITION_LOOKAHEAD_BYTES: usize = 12;
 
 mod arithmetic_decoder;
 mod arithmetic_encoder;
 mod common;
+pub(crate) mod corrected;
+mod faults;
 pub(crate) mod encoder;
 mod loop_filter;
 #[cfg(target_arch = "x86_64")]
+mod loop_filter_avx2;
+#[cfg(target_arch = "x86_64")]
 mod loop_filter_sse2;
 mod prediction;
+mod reader;
+mod reconstruct;
+#[cfg(target_arch = "x86_64")]
+mod reconstruct_avx2;
 mod support;
 mod transform;
 #[cfg(target_arch = "x86_64")]
+mod transform_avx2;
+#[cfg(target_arch = "x86_64")]
 mod transform_sse2;
 mod yuv;
+#[cfg(target_arch = "x86_64")]
+mod yuv_avx2;
 
 #[derive(Clone, Copy)]
 pub(crate) struct TreeNode {
@@ -168,6 +185,9 @@ pub struct Frame {
     /// The most bytes left over in one of the partitions
     pub(crate) unused_bytes: usize,
 
+    /// Whether data was missing and a part of the picture had to be filled
+    has_gaps: bool,
+
     pub(crate) version: u8,
 
     /// Indicates whether this frame is a keyframe
@@ -187,83 +207,21 @@ pub struct Frame {
     pub(crate) sharpness_level: u8,
 }
 
-impl Frame {
-    const fn chroma_width(&self) -> u16 {
-        self.width.div_ceil(2)
-    }
+/// Where the pixels of a picture go: `width * height` of them with 3 or 4 bytes.
+pub(crate) enum Output<'a> {
+    Rgb(&'a mut [u8]),
+    /// Opaque.
+    Rgba(&'a mut [u8]),
+}
 
-    const fn buffer_width(&self) -> u16 {
-        let difference = self.width % 16;
-        if difference > 0 {
-            self.width + (16 - difference % 16)
-        } else {
-            self.width
+impl Output<'_> {
+    /// Converts `rows`.
+    fn fill_rows(&mut self, rows: core::ops::Range<usize>, window: &yuv::Window<'_>) {
+        let bytes = |bpp: usize| rows.start * window.width * bpp..rows.end * window.width * bpp;
+        match self {
+            Self::Rgb(out) => yuv::fill_rows::<3>(&mut out[bytes(3)], rows.start, window),
+            Self::Rgba(out) => yuv::fill_rows::<4>(&mut out[bytes(4)], rows.start, window),
         }
-    }
-
-    /// Fills an rgb buffer from the YUV buffers
-    pub(crate) fn fill_rgb(&self, buf: &mut [u8], upsampling_method: UpsamplingMethod) {
-        const BPP: usize = 3;
-
-        match upsampling_method {
-            UpsamplingMethod::Bilinear => {
-                yuv::fill_rgb_buffer_fancy::<BPP>(
-                    buf,
-                    &self.ybuf,
-                    &self.ubuf,
-                    &self.vbuf,
-                    usize::from(self.width),
-                    usize::from(self.height),
-                    usize::from(self.buffer_width()),
-                );
-            }
-            UpsamplingMethod::Simple => {
-                yuv::fill_rgb_buffer_simple::<BPP>(
-                    buf,
-                    &self.ybuf,
-                    &self.ubuf,
-                    &self.vbuf,
-                    usize::from(self.width),
-                    usize::from(self.chroma_width()),
-                    usize::from(self.buffer_width()),
-                );
-            }
-        }
-    }
-
-    /// Fills an rgba buffer from the YUV buffers
-    pub(crate) fn fill_rgba(&self, buf: &mut [u8], upsampling_method: UpsamplingMethod) {
-        const BPP: usize = 4;
-
-        match upsampling_method {
-            UpsamplingMethod::Bilinear => {
-                yuv::fill_rgb_buffer_fancy::<BPP>(
-                    buf,
-                    &self.ybuf,
-                    &self.ubuf,
-                    &self.vbuf,
-                    usize::from(self.width),
-                    usize::from(self.height),
-                    usize::from(self.buffer_width()),
-                );
-            }
-            UpsamplingMethod::Simple => {
-                yuv::fill_rgb_buffer_simple::<BPP>(
-                    buf,
-                    &self.ybuf,
-                    &self.ubuf,
-                    &self.vbuf,
-                    usize::from(self.width),
-                    usize::from(self.chroma_width()),
-                    usize::from(self.buffer_width()),
-                );
-            }
-        }
-    }
-    /// Gets the buffer size
-    #[must_use]
-    pub fn get_buf_size(&self) -> usize {
-        self.ybuf.len() * 3
     }
 }
 
@@ -276,7 +234,6 @@ pub struct Vp8Decoder<R> {
 
     mbwidth: u16,
     mbheight: u16,
-    macroblocks: Vec<MacroBlock>,
 
     frame: Frame,
 
@@ -301,17 +258,9 @@ pub struct Vp8Decoder<R> {
     top: Vec<PreviousMacroBlock>,
     left: PreviousMacroBlock,
 
-    // The borders from the previous macroblock, used for predictions
-    // See Section 12
-    // Note that the left border contains the top left pixel
-    top_border_y: Vec<u8>,
-    left_border_y: Vec<u8>,
-
-    top_border_u: Vec<u8>,
-    left_border_u: Vec<u8>,
-
-    top_border_v: Vec<u8>,
-    left_border_v: Vec<u8>,
+    header_probs: reader::HeaderProbs,
+    fast_token_probs: Box<reader::TokenProbs>,
+    residuals: Box<reader::Residuals>,
 }
 
 impl<R: Read> Vp8Decoder<R> {
@@ -327,7 +276,6 @@ impl<R: Read> Vp8Decoder<R> {
 
             mbwidth: 0,
             mbheight: 0,
-            macroblocks: Vec::new(),
 
             frame: f,
             segments_enabled: false,
@@ -361,14 +309,12 @@ impl<R: Read> Vp8Decoder<R> {
             top: Vec::new(),
             left: PreviousMacroBlock::default(),
 
-            top_border_y: Vec::new(),
-            left_border_y: Vec::new(),
-
-            top_border_u: Vec::new(),
-            left_border_u: Vec::new(),
-
-            top_border_v: Vec::new(),
-            left_border_v: Vec::new(),
+            header_probs: reader::HeaderProbs {
+                segment: None,
+                skip: None,
+            },
+            fast_token_probs: Box::new(reader::token_probs(&COEFF_PROB_NODES)),
+            residuals: Box::new(reader::Residuals::new()),
         }
     }
 
@@ -589,19 +535,12 @@ impl<R: Read> Vp8Decoder<R> {
         self.top = vec![PreviousMacroBlock::default(); self.mbwidth.into()];
         self.left = PreviousMacroBlock::default();
 
-        self.frame.ybuf = vec![0u8; usize::from(self.mbwidth) * 16 * usize::from(self.mbheight) * 16];
-        self.frame.ubuf = vec![0u8; usize::from(self.mbwidth) * 8 * usize::from(self.mbheight) * 8];
-        self.frame.vbuf = vec![0u8; usize::from(self.mbwidth) * 8 * usize::from(self.mbheight) * 8];
-
-        self.top_border_y = vec![127u8; self.frame.width as usize + 4 + 16];
-        self.left_border_y = vec![129u8; 1 + 16];
-
-        // 8 pixels per macroblock
-        self.top_border_u = vec![127u8; 8 * self.mbwidth as usize];
-        self.left_border_u = vec![129u8; 1 + 8];
-
-        self.top_border_v = vec![127u8; 8 * self.mbwidth as usize];
-        self.left_border_v = vec![129u8; 1 + 8];
+        // a row of macroblocks and the one above it, which the loop filter and the chroma of the next rows still need
+        self.frame.ybuf = vec![0u8; usize::from(self.mbwidth) * 16 * 2 * 16];
+        // the loop filter reads 16 bytes of every row of a macroblock
+        let chroma_len = usize::from(self.mbwidth) * 8 * 2 * 8 + 8;
+        self.frame.ubuf = vec![0u8; chroma_len];
+        self.frame.vbuf = vec![0u8; chroma_len];
 
         let size = first_partition_size as usize;
         let mut buf = vec![[0; 4]; size.div_ceil(4)];
@@ -654,10 +593,18 @@ impl<R: Read> Vp8Decoder<R> {
             None
         };
         self.b.check(res, ())?;
+        *self.fast_token_probs = reader::token_probs(&self.token_probs);
+        self.header_probs = reader::HeaderProbs {
+            segment: (self.segments_enabled && self.segments_update_map).then(|| self.segment_tree_nodes.map(|node| node.prob)),
+            skip: self.prob_skip_false,
+        };
         Ok(())
     }
 
     fn read_macroblock_header(&mut self, mbx: usize) -> Result<MacroBlock, DecodingError> {
+        if let Some(mb) = reader::read_modes(&mut self.b, &self.header_probs, &mut self.top[mbx], &mut self.left) {
+            return Ok(mb);
+        }
         let mut mb = MacroBlock::default();
         let mut res = self.b.start_accumulated_result();
 
@@ -712,118 +659,6 @@ impl<R: Read> Vp8Decoder<R> {
         self.b.check(res, mb)
     }
 
-    fn intra_predict_luma(&mut self, mbx: usize, mby: usize, mb: &MacroBlock, resdata: &[i32]) {
-        let stride = 1usize + 16 + 4;
-        let mw = self.mbwidth as usize;
-        let mut ws = create_border_luma(mbx, mby, mw, &self.top_border_y, &self.left_border_y);
-
-        match mb.luma_mode {
-            LumaMode::V => predict_vpred(&mut ws, 16, 1, 1, stride),
-            LumaMode::H => predict_hpred(&mut ws, 16, 1, 1, stride),
-            LumaMode::TM => predict_tmpred(&mut ws, 16, 1, 1, stride),
-            LumaMode::DC => predict_dcpred(&mut ws, 16, stride, mby != 0, mbx != 0),
-            LumaMode::B => predict_4x4(&mut ws, stride, &mb.bpred, resdata),
-        }
-
-        if mb.luma_mode != LumaMode::B {
-            for y in 0usize..4 {
-                for x in 0usize..4 {
-                    let i = x + y * 4;
-                    // Create a reference to a [i32; 16] array (slices of size 16 do not work).
-                    let rb: &[i32; 16] = resdata[i * 16..][..16].try_into().unwrap();
-                    let y0 = 1 + y * 4;
-                    let x0 = 1 + x * 4;
-
-                    transform::add_transformed(&mut ws, rb, y0, x0, stride);
-                }
-            }
-        }
-
-        self.left_border_y[0] = ws[16];
-
-        for (i, left) in self.left_border_y[1..][..16].iter_mut().enumerate() {
-            *left = ws[(i + 1) * stride + 16];
-        }
-
-        for (top, &w) in self.top_border_y[mbx * 16..][..16]
-            .iter_mut()
-            .zip(&ws[16 * stride + 1..][..16])
-        {
-            *top = w;
-        }
-
-        for y in 0usize..16 {
-            for (ybuf, &ws) in self.frame.ybuf[(mby * 16 + y) * mw * 16 + mbx * 16..][..16]
-                .iter_mut()
-                .zip(ws[(1 + y) * stride + 1..][..16].iter())
-            {
-                *ybuf = ws;
-            }
-        }
-    }
-
-    fn intra_predict_chroma(&mut self, mbx: usize, mby: usize, mb: &MacroBlock, resdata: &[i32]) {
-        let stride = 1usize + 8;
-
-        let mw = self.mbwidth as usize;
-
-        //8x8 with left top border of 1
-        let mut uws = create_border_chroma(mbx, mby, &self.top_border_u, &self.left_border_u);
-        let mut vws = create_border_chroma(mbx, mby, &self.top_border_v, &self.left_border_v);
-
-        match mb.chroma_mode {
-            ChromaMode::DC => {
-                predict_dcpred(&mut uws, 8, stride, mby != 0, mbx != 0);
-                predict_dcpred(&mut vws, 8, stride, mby != 0, mbx != 0);
-            }
-            ChromaMode::V => {
-                predict_vpred(&mut uws, 8, 1, 1, stride);
-                predict_vpred(&mut vws, 8, 1, 1, stride);
-            }
-            ChromaMode::H => {
-                predict_hpred(&mut uws, 8, 1, 1, stride);
-                predict_hpred(&mut vws, 8, 1, 1, stride);
-            }
-            ChromaMode::TM => {
-                predict_tmpred(&mut uws, 8, 1, 1, stride);
-                predict_tmpred(&mut vws, 8, 1, 1, stride);
-            }
-        }
-
-        for y in 0usize..2 {
-            for x in 0usize..2 {
-                let i = x + y * 2;
-                let urb: &[i32; 16] = resdata[16 * 16 + i * 16..][..16].try_into().unwrap();
-
-                let y0 = 1 + y * 4;
-                let x0 = 1 + x * 4;
-                transform::add_transformed(&mut uws, urb, y0, x0, stride);
-
-                let vrb: &[i32; 16] = resdata[20 * 16 + i * 16..][..16].try_into().unwrap();
-
-                transform::add_transformed(&mut vws, vrb, y0, x0, stride);
-            }
-        }
-
-        set_chroma_border(&mut self.left_border_u, &mut self.top_border_u, &uws, mbx);
-        set_chroma_border(&mut self.left_border_v, &mut self.top_border_v, &vws, mbx);
-
-        for y in 0usize..8 {
-            let uv_buf_index = (mby * 8 + y) * mw * 8 + mbx * 8;
-            let ws_index = (1 + y) * stride + 1;
-
-            for (((ub, vb), &uw), &vw) in self.frame.ubuf[uv_buf_index..][..8]
-                .iter_mut()
-                .zip(self.frame.vbuf[uv_buf_index..][..8].iter_mut())
-                .zip(uws[ws_index..][..8].iter())
-                .zip(vws[ws_index..][..8].iter())
-            {
-                *ub = uw;
-                *vb = vw;
-            }
-        }
-    }
-
     fn read_coefficients(
         &mut self,
         block: &mut [i32; 16],
@@ -840,18 +675,6 @@ impl<R: Read> Vp8Decoder<R> {
         let first_coeff = if plane == Plane::YCoeff1 { 1usize } else { 0usize };
         let probs = &self.token_probs[plane as usize];
         let decoder = &mut self.partitions[p];
-        if let Some(coded) = decoder.read_block(
-            probs,
-            first_coeff,
-            complexity,
-            [i32::from(dcq), i32::from(acq)],
-            block,
-        ) {
-            return Ok(coded);
-        }
-        // the DC of a luma block after a Y2 block is already in place
-        block[first_coeff..].fill(0);
-
         let mut res = decoder.start_accumulated_result();
 
         let mut complexity = complexity;
@@ -920,9 +743,33 @@ impl<R: Read> Vp8Decoder<R> {
         decoder.check(res, has_coefficients)
     }
 
-    fn read_residual_data(&mut self, mb: &mut MacroBlock, mbx: usize, p: usize) -> Result<[i32; 384], DecodingError> {
+    /// The coefficients of a macroblock into [`Self::residuals`], which has to be clear.
+    fn read_residual_data(&mut self, mb: &mut MacroBlock, mbx: usize, p: usize) -> Result<(), DecodingError> {
         let sindex = mb.segmentid as usize;
-        let mut blocks = [0i32; 384];
+        let contexts = (self.top[mbx].complexity, self.left.complexity);
+        if let Some(is_coded) = reader::read_residuals(
+            &mut self.partitions[p],
+            &self.fast_token_probs,
+            &self.segment[sindex],
+            mb.luma_mode != LumaMode::B,
+            [&mut self.top[mbx].complexity, &mut self.left.complexity],
+            &mut self.residuals,
+        ) {
+            mb.non_zero_dct = is_coded;
+            return Ok(());
+        }
+        (self.top[mbx].complexity, self.left.complexity) = contexts;
+        // what the fast attempt left behind must not stay when this one fails
+        self.residuals.blocks = [[0; 16]; 24];
+        self.residuals.blocks = self.read_residuals_carefully(mb, mbx, p)?;
+        self.residuals.mark_blocks();
+        Ok(())
+    }
+
+    /// For the end of the data and for a traced decoder.
+    fn read_residuals_carefully(&mut self, mb: &mut MacroBlock, mbx: usize, p: usize) -> Result<[[i32; 16]; 24], DecodingError> {
+        let sindex = mb.segmentid as usize;
+        let mut blocks = [[0i32; 16]; 24];
         let mut plane = if mb.luma_mode == LumaMode::B {
             Plane::YCoeff0
         } else {
@@ -942,7 +789,7 @@ impl<R: Read> Vp8Decoder<R> {
             transform::iwht4x4(&mut block);
 
             for k in 0usize..16 {
-                blocks[16 * k] = block[k];
+                blocks[k][0] = block[k];
             }
 
             plane = Plane::YCoeff1;
@@ -952,8 +799,7 @@ impl<R: Read> Vp8Decoder<R> {
             let mut left = self.left.complexity[y + 1];
             for x in 0usize..4 {
                 let i = x + y * 4;
-                let block = &mut blocks[i * 16..][..16];
-                let block: &mut [i32; 16] = block.try_into().unwrap();
+                let block = &mut blocks[i];
 
                 let complexity = self.top[mbx].complexity[x + 1] + left;
                 let dcq = self.segment[sindex].ydc;
@@ -980,8 +826,7 @@ impl<R: Read> Vp8Decoder<R> {
 
                 for x in 0usize..2 {
                     let i = x + y * 2 + if j == 5 { 16 } else { 20 };
-                    let block = &mut blocks[i * 16..][..16];
-                    let block: &mut [i32; 16] = block.try_into().unwrap();
+                    let block = &mut blocks[i];
 
                     let complexity = self.top[mbx].complexity[x + j] + left;
                     let dcq = self.segment[sindex].uvdc;
@@ -1003,7 +848,7 @@ impl<R: Read> Vp8Decoder<R> {
         Ok(blocks)
     }
 
-    /// Does loop filtering on the macroblock
+    /// Does loop filtering on the macroblock, which is in the second half of the window
     fn loop_filter(&mut self, mbx: usize, mby: usize, mb: &MacroBlock) {
         let luma_w = self.mbwidth as usize * 16;
         let chroma_w = self.mbwidth as usize * 8;
@@ -1017,12 +862,35 @@ impl<R: Read> Vp8Decoder<R> {
             // we skip subblock filtering if the coding mode isn't B_PRED and there's no DCT coefficient coded
             let do_subblock_filtering = mb.luma_mode == LumaMode::B || (!mb.coeffs_skipped && mb.non_zero_dct);
 
+            #[cfg(target_arch = "x86_64")]
+            if !self.frame.filter_type && crate::cpu::cpu_has!("avx2") {
+                let limits = |kind: loop_filter::EdgeKind, edge_limit: u8| loop_filter::Limits { kind, hev_threshold, interior_limit, edge_limit };
+                let target = loop_filter_avx2::Target {
+                    y: &mut self.frame.ybuf,
+                    u: &mut self.frame.ubuf,
+                    v: &mut self.frame.vbuf,
+                    luma_at: 16 * luma_w + mbx * 16,
+                    luma_stride: luma_w,
+                    chroma_at: 8 * chroma_w + mbx * 8,
+                    chroma_stride: chroma_w,
+                };
+                let edges = loop_filter_avx2::Edges {
+                    left: mbx > 0,
+                    top: mby > 0,
+                    outer: limits(loop_filter::EdgeKind::Macroblock, mbedge_limit),
+                    inner: do_subblock_filtering.then(|| limits(loop_filter::EdgeKind::Subblock, sub_bedge_limit)),
+                };
+                // SAFETY: AVX2 was detected on this processor.
+                unsafe { loop_filter_avx2::filter_macroblock(target, edges) }
+                return;
+            }
+
             //filter across left of macroblock
             if mbx > 0 {
                 //simple loop filtering
                 if self.frame.filter_type {
                     for y in 0usize..16 {
-                        let y0 = mby * 16 + y;
+                        let y0 = 16 + y;
                         let x0 = mbx * 16;
 
                         loop_filter::simple_segment_horizontal(
@@ -1032,8 +900,8 @@ impl<R: Read> Vp8Decoder<R> {
                     }
                 } else {
                     let limits = loop_filter::Limits { kind: loop_filter::EdgeKind::Macroblock, hev_threshold, interior_limit, edge_limit: mbedge_limit };
-                    loop_filter::vertical_edge_luma(limits, &mut self.frame.ybuf, mby * 16 * luma_w + mbx * 16, luma_w);
-                    let at = mby * 8 * chroma_w + mbx * 8;
+                    loop_filter::vertical_edge_luma(limits, &mut self.frame.ybuf, 16 * luma_w + mbx * 16, luma_w);
+                    let at = 8 * chroma_w + mbx * 8;
                     loop_filter::vertical_edge_chroma(limits, &mut self.frame.ubuf, &mut self.frame.vbuf, at, chroma_w);
                 }
             }
@@ -1043,7 +911,7 @@ impl<R: Read> Vp8Decoder<R> {
                 if self.frame.filter_type {
                     for x in (4usize..16 - 1).step_by(4) {
                         for y in 0..16 {
-                            let y0 = mby * 16 + y;
+                            let y0 = 16 + y;
                             let x0 = mbx * 16 + x;
 
                             loop_filter::simple_segment_horizontal(
@@ -1055,9 +923,9 @@ impl<R: Read> Vp8Decoder<R> {
                 } else {
                     let limits = loop_filter::Limits { kind: loop_filter::EdgeKind::Subblock, hev_threshold, interior_limit, edge_limit: sub_bedge_limit };
                     for x in (4usize..16 - 3).step_by(4) {
-                        loop_filter::vertical_edge_luma(limits, &mut self.frame.ybuf, mby * 16 * luma_w + mbx * 16 + x, luma_w);
+                        loop_filter::vertical_edge_luma(limits, &mut self.frame.ybuf, 16 * luma_w + mbx * 16 + x, luma_w);
                     }
-                    let at = mby * 8 * chroma_w + mbx * 8 + 4;
+                    let at = 8 * chroma_w + mbx * 8 + 4;
                     loop_filter::vertical_edge_chroma(limits, &mut self.frame.ubuf, &mut self.frame.vbuf, at, chroma_w);
                 }
             }
@@ -1066,7 +934,7 @@ impl<R: Read> Vp8Decoder<R> {
             if mby > 0 {
                 if self.frame.filter_type {
                     for x in 0usize..16 {
-                        let y0 = mby * 16;
+                        let y0 = 16;
                         let x0 = mbx * 16 + x;
 
                         loop_filter::simple_segment_vertical(
@@ -1079,8 +947,8 @@ impl<R: Read> Vp8Decoder<R> {
                 } else {
                     //if bottom macroblock, can only filter if there is 3 pixels below
                     let limits = loop_filter::Limits { kind: loop_filter::EdgeKind::Macroblock, hev_threshold, interior_limit, edge_limit: mbedge_limit };
-                    loop_filter::horizontal_edge_luma(limits, &mut self.frame.ybuf, mby * 16 * luma_w + mbx * 16, luma_w);
-                    let at = mby * 8 * chroma_w + mbx * 8;
+                    loop_filter::horizontal_edge_luma(limits, &mut self.frame.ybuf, 16 * luma_w + mbx * 16, luma_w);
+                    let at = 8 * chroma_w + mbx * 8;
                     loop_filter::horizontal_edge_chroma(limits, &mut self.frame.ubuf, &mut self.frame.vbuf, at, chroma_w);
                 }
             }
@@ -1090,7 +958,7 @@ impl<R: Read> Vp8Decoder<R> {
                 if self.frame.filter_type {
                     for y in (4usize..16 - 1).step_by(4) {
                         for x in 0..16 {
-                            let y0 = mby * 16 + y;
+                            let y0 = 16 + y;
                             let x0 = mbx * 16 + x;
 
                             loop_filter::simple_segment_vertical(
@@ -1104,9 +972,9 @@ impl<R: Read> Vp8Decoder<R> {
                 } else {
                     let limits = loop_filter::Limits { kind: loop_filter::EdgeKind::Subblock, hev_threshold, interior_limit, edge_limit: sub_bedge_limit };
                     for y in (4usize..16 - 3).step_by(4) {
-                        loop_filter::horizontal_edge_luma(limits, &mut self.frame.ybuf, (mby * 16 + y) * luma_w + mbx * 16, luma_w);
+                        loop_filter::horizontal_edge_luma(limits, &mut self.frame.ybuf, (16 + y) * luma_w + mbx * 16, luma_w);
                     }
-                    let at = (mby * 8 + 4) * chroma_w + mbx * 8;
+                    let at = (8 + 4) * chroma_w + mbx * 8;
                     loop_filter::horizontal_edge_chroma(limits, &mut self.frame.ubuf, &mut self.frame.vbuf, at, chroma_w);
                 }
             }
@@ -1169,18 +1037,36 @@ impl<R: Read> Vp8Decoder<R> {
         (filter_level, interior_limit, hev_threshold)
     }
 
-    /// Decodes the current frame; with `partial` a truncated or damaged macroblock stream keeps the
-    /// macroblocks read so far and fills the rest with mid gray
-    pub fn decode_frame(r: R, partial: bool) -> Result<Frame, DecodingError> {
-        Self::decode_frame_with(r, partial, true)
-    }
-
-    /// [`Self::decode_frame`], optionally without the loop filter (libwebp's `bypass_filtering`): it smooths block
-    /// edges that a picture shrunk to an eighth averages away, and costs about a quarter of the decode.
-    pub fn decode_frame_with(r: R, partial: bool, loop_filter: bool) -> Result<Frame, DecodingError> {
+    /// Decodes the frame into `output`; with `partial` a truncated or damaged macroblock stream keeps the
+    /// macroblocks read so far and fills the rest with mid gray. Without the loop filter (libwebp's `bypass_filtering`), which smooths block
+    /// edges that a picture shrunk to an eighth averages away, it takes about a quarter less time.
+    pub fn decode_frame(r: R, output: Output<'_>, partial: bool, loop_filter: bool) -> Result<Frame, DecodingError> {
         let mut decoder = Self::new(r);
         decoder.partial = partial;
-        decoder.decode_frame_(partial, loop_filter)
+        decoder.decode_frame_(output, partial, loop_filter, None)
+    }
+
+    /// [`Self::decode_frame`] `partial` for a frame that is likely damaged: what follows a fault is not shown, when more than
+    /// `flush_bytes` are left over or some are missing.
+    pub fn decode_damaged_frame(r: R, mut output: Output<'_>, loop_filter: bool, flush_bytes: usize) -> Result<Frame, DecodingError>
+    where
+        R: Clone,
+    {
+        let first = match &mut output {
+            Output::Rgb(pixels) => Output::Rgb(pixels),
+            Output::Rgba(pixels) => Output::Rgba(pixels),
+        };
+        let frame = Self::decode_frame(r.clone(), first, true, loop_filter)?;
+        if !frame.has_gaps && frame.unused_bytes <= flush_bytes {
+            return Ok(frame);
+        }
+        let loss = Self::find_loss(r.clone(), flush_bytes)?;
+        if loss.modes == 0 || loss.tokens[0] == 0 {
+            return Err(DecodingError::BitStreamError);
+        }
+        let mut decoder = Self::new(r);
+        decoder.partial = true;
+        decoder.decode_frame_(output, true, loop_filter, Some(loss))
     }
 
     fn clear_complexity(&mut self, mb: &MacroBlock, mbx: usize) {
@@ -1195,37 +1081,75 @@ impl<R: Read> Vp8Decoder<R> {
         }
     }
 
-    fn fill_gray_from(&mut self, first: usize) {
-        let (mw, mh) = (usize::from(self.mbwidth), usize::from(self.mbheight));
-        for index in first..mw * mh {
-            let (mbx, mby) = (index % mw, index / mw);
-            for y in 0..16 {
-                self.frame.ybuf[(mby * 16 + y) * mw * 16 + mbx * 16..][..16].fill(128);
+    /// The last row of macroblocks in the window, gray from column `read` on, is filtered and everything above it that no longer changes
+    /// converted. Then the window moves on.
+    fn finish_row(&mut self, mby: usize, row: &[MacroBlock], loop_filter: bool, output: &mut Output<'_>) {
+        let columns = usize::from(self.mbwidth);
+        for (plane, size) in [(&mut self.frame.ybuf, 16), (&mut self.frame.ubuf, 8), (&mut self.frame.vbuf, 8)] {
+            if row.len() == columns {
+                break;
             }
-            for y in 0..8 {
-                let at = (mby * 8 + y) * mw * 8 + mbx * 8;
-                self.frame.ubuf[at..][..8].fill(128);
-                self.frame.vbuf[at..][..8].fill(128);
+            for line in plane[size * size * columns..].chunks_exact_mut(size * columns).take(size) {
+                line[size * row.len()..].fill(128);
             }
+        }
+        if loop_filter {
+            for (mbx, mb) in row.iter().enumerate() {
+                self.loop_filter(mbx, mby, mb);
+            }
+        }
+        let (width, height) = (usize::from(self.frame.width), usize::from(self.frame.height));
+        let window = yuv::Window {
+            planes: [&self.frame.ybuf, &self.frame.ubuf, &self.frame.vbuf],
+            stride: 16 * columns,
+            first: 16 * mby as isize - 16,
+            width,
+            height,
+        };
+        let is_last = mby + 1 == usize::from(self.mbheight);
+        let end = if is_last { height } else { 16 * mby + 16 - ROWS_HELD_BACK };
+        output.fill_rows((16 * mby).saturating_sub(ROWS_HELD_BACK)..end, &window);
+        for (plane, size) in [(&mut self.frame.ybuf, 16), (&mut self.frame.ubuf, 8), (&mut self.frame.vbuf, 8)] {
+            let len = size * size * columns;
+            plane.copy_within(len..2 * len, 0);
         }
     }
 
-    fn decode_frame_(mut self, partial: bool, loop_filter: bool) -> Result<Frame, DecodingError> {
+    fn decode_frame_(mut self, mut output: Output<'_>, partial: bool, loop_filter: bool, loss: Option<faults::Loss>) -> Result<Frame, DecodingError> {
         self.read_frame_header()?;
 
+        let mut reconstruction = reconstruct::Reconstruction::new(usize::from(self.mbwidth));
         let mut dead = [false; 8];
         let mut first_bad_row = None::<usize>;
         let mut header_suspect = None::<usize>;
         let mut suspect = [None::<usize>; 8];
         let mut note_bad = |first_bad_row: &mut Option<usize>, row: usize| *first_bad_row = Some(first_bad_row.map_or(row, |first| first.min(row)));
+        let mut row = Vec::with_capacity(usize::from(self.mbwidth));
+        let mut decoded = 0;
         'rows: for mby in 0..self.mbheight as usize {
             let p = mby % self.num_partitions as usize;
             self.left = PreviousMacroBlock::default();
 
             for mbx in 0..self.mbwidth as usize {
+                if let Some(loss) = loss {
+                    let index = mby * self.mbwidth as usize + mbx;
+                    if index >= loss.modes {
+                        note_bad(&mut first_bad_row, mby);
+                        break 'rows;
+                    }
+                    // with a single partition nothing behind the fault is known
+                    if index >= loss.tokens[p] && self.num_partitions == 1 {
+                        note_bad(&mut first_bad_row, mby);
+                        break 'rows;
+                    }
+                    if index >= loss.tokens[p] && !dead[p] {
+                        dead[p] = true;
+                        note_bad(&mut first_bad_row, mby);
+                    }
+                }
                 let mut mb = match self.read_macroblock_header(mbx) {
                     Ok(mb) => mb,
-                    Err(_) if partial && !self.macroblocks.is_empty() => {
+                    Err(_) if partial && decoded > 0 => {
                         note_bad(&mut first_bad_row, header_suspect.map_or(mby, |index| index / self.mbwidth as usize));
                         break 'rows;
                     }
@@ -1235,17 +1159,16 @@ impl<R: Read> Vp8Decoder<R> {
                     header_suspect = Some(mby * self.mbwidth as usize + mbx);
                 }
                 // A damaged residual partition leaves its rows predicted without residuals; the modes still come from the first partition
-                let blocks = if mb.coeffs_skipped || dead[p] {
+                if mb.coeffs_skipped || dead[p] {
                     self.clear_complexity(&mb, mbx);
-                    [0i32; 384]
                 } else {
                     match self.read_residual_data(&mut mb, mbx, p) {
-                        Ok(blocks) => blocks,
-                        Err(_) if partial && !self.macroblocks.is_empty() => {
+                        Ok(()) => {}
+                        Err(_) if partial && decoded > 0 => {
                             dead[p] = true;
                             note_bad(&mut first_bad_row, suspect[p].map_or(mby, |index| index / self.mbwidth as usize));
+                            self.residuals.clear();
                             self.clear_complexity(&mb, mbx);
-                            [0i32; 384]
                         }
                         Err(e) => return Err(e),
                     }
@@ -1254,15 +1177,13 @@ impl<R: Read> Vp8Decoder<R> {
                     suspect[p] = Some(mby * self.mbwidth as usize + mbx);
                 }
 
-                self.intra_predict_luma(mbx, mby, &mb, &blocks);
-                self.intra_predict_chroma(mbx, mby, &mb, &blocks);
-
-                self.macroblocks.push(mb);
+                reconstruction.macroblock((mbx, mby), &mb, &self.residuals, &mut self.frame);
+                self.residuals.clear();
+                row.push(mb);
+                decoded += 1;
             }
-
-            self.left_border_y = vec![129u8; 1 + 16];
-            self.left_border_u = vec![129u8; 1 + 8];
-            self.left_border_v = vec![129u8; 1 + 8];
+            self.finish_row(mby, &row, loop_filter, &mut output);
+            row.clear();
         }
 
         let residuals = &self.partitions[..usize::from(self.num_partitions)];
@@ -1271,23 +1192,16 @@ impl<R: Read> Vp8Decoder<R> {
             .map(ArithmeticDecoder::unused_bytes)
             .fold(self.b.unused_bytes(), usize::max);
 
-        let decoded = self.macroblocks.len();
-        self.fill_gray_from(decoded);
+        for mby in decoded / usize::from(self.mbwidth)..usize::from(self.mbheight) {
+            self.finish_row(mby, &row, loop_filter, &mut output);
+            row.clear();
+        }
         if partial {
             let first_bad_row = first_bad_row.or((decoded < self.mbwidth as usize * self.mbheight as usize).then(|| decoded / self.mbwidth as usize));
+            self.frame.has_gaps = first_bad_row.is_some();
             if let Some(row) = first_bad_row {
                 let height = usize::from(self.frame.height);
                 crate::report::record_rows((row * 16).saturating_sub(RECONSTRUCTION_REACH).min(height), height);
-            }
-        }
-
-        //do loop filtering
-        for mby in 0..if loop_filter { self.mbheight as usize } else { 0 } {
-            for mbx in 0..self.mbwidth as usize {
-                let Some(&mb) = self.macroblocks.get(mby * self.mbwidth as usize + mbx) else {
-                    break;
-                };
-                self.loop_filter(mbx, mby, &mb);
             }
         }
 
@@ -1295,39 +1209,28 @@ impl<R: Read> Vp8Decoder<R> {
     }
 }
 
-// set border
-fn set_chroma_border(left_border: &mut [u8], top_border: &mut [u8], chroma_block: &[u8], mbx: usize) {
-    let stride = 1usize + 8;
-    // top left is top right of previous chroma block
-    left_border[0] = chroma_block[8];
-
-    // left border
-    for (i, left) in left_border[1..][..8].iter_mut().enumerate() {
-        *left = chroma_block[(i + 1) * stride + 8];
-    }
-
-    for (top, &w) in top_border[mbx * 8..][..8]
-        .iter_mut()
-        .zip(&chroma_block[8 * stride + 1..][..8])
-    {
-        *top = w;
-    }
-}
-
 #[cfg(test)]
 mod partition_tests {
-    use super::Vp8Decoder;
-    use super::ColorType;
+    use super::{ColorType, DecodingError, Output, Vp8Decoder};
     use super::encoder::encode_frame_lossy_partitions;
 
+    const WIDTH: usize = 64;
+    const HEIGHT: usize = 128;
+
     fn frame(partitions: usize) -> Vec<u8> {
-        let (w, h) = (64usize, 128usize);
+        let (w, h) = (WIDTH, HEIGHT);
         let rgb: Vec<u8> = (0..w * h * 3)
             .map(|i| ((i / 3 % w * 3 + i / 3 / w * 2 + i % 3 * 50) ^ (i as u64 * 2_654_435_761 >> 27) as usize) as u8)
             .collect();
         let mut out = Vec::new();
         encode_frame_lossy_partitions(&mut out, &rgb, w as u32, h as u32, ColorType::Rgb8, 80, partitions).unwrap();
         out
+    }
+
+    fn decode(data: &[u8], partial: bool) -> Result<Vec<u8>, DecodingError> {
+        let mut pixels = vec![0; WIDTH * HEIGHT * 3];
+        Vp8Decoder::decode_frame(data, Output::Rgb(&mut pixels), partial, true)?;
+        Ok(pixels)
     }
 
     #[test]
@@ -1338,21 +1241,20 @@ mod partition_tests {
         let size = |i: usize| u32::from_le_bytes([data[sizes + 3 * i], data[sizes + 3 * i + 1], data[sizes + 3 * i + 2], 0]) as usize;
         let second = sizes + 9 + size(0);
         let cut = second + size(1) / 2;
-        let whole = Vp8Decoder::decode_frame(&data[..], false).unwrap();
-        assert!(Vp8Decoder::decode_frame(&data[..cut], false).is_err());
-        let partial = Vp8Decoder::decode_frame(&data[..cut], true).unwrap();
-        let stride = usize::from(whole.width.div_ceil(16)) * 16;
-        assert_eq!(whole.ybuf[..stride * 12], partial.ybuf[..stride * 12]);
-        assert_ne!(whole.ybuf, partial.ybuf);
+        let whole = decode(&data, false).unwrap();
+        assert!(decode(&data[..cut], false).is_err());
+        let partial = decode(&data[..cut], true).unwrap();
+        let unchanged = (16 - super::RECONSTRUCTION_REACH) * WIDTH * 3;
+        assert!(whole[..unchanged] == partial[..unchanged]);
+        assert!(whole != partial);
     }
 
     #[test]
     fn partitions_do_not_change_the_picture() {
-        let single = Vp8Decoder::decode_frame(&frame(1)[..], false).unwrap();
+        let single = decode(&frame(1), false).unwrap();
         for n in [2, 4, 8] {
-            let split = Vp8Decoder::decode_frame(&frame(n)[..], false).unwrap();
-            assert_eq!(single.ybuf, split.ybuf);
-            assert_eq!(single.ubuf, split.ubuf);
+            let split = decode(&frame(n), false).unwrap();
+            assert!(single == split);
         }
     }
 }

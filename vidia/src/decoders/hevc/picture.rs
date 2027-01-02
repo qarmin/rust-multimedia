@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::decoders::{
     common::arithmetic_writer::Cut,
     hevc::{
+        arithmetic::Contexts,
         format::{Format, Sample},
         sequence::Sequence,
         shared::{RowsWriter, SharedRows},
@@ -73,6 +74,8 @@ impl Motion {
         self.uses(0) && self.uses(1)
     }
 }
+
+static NO_MOTION: [Motion; 1024] = [Motion::NONE; 1024];
 
 impl Default for Motion {
     fn default() -> Self {
@@ -154,10 +157,11 @@ pub struct WorkPlane<S> {
 }
 
 impl<S: Sample> WorkPlane<S> {
-    fn new(size: PlaneSize) -> Self {
+    fn new(size: PlaneSize, has_samples: bool) -> Self {
         let stride = size.width.next_multiple_of(64);
+        let rows = if has_samples { size.height } else { 0 };
         Self {
-            samples: vec![S::default(); stride * size.height],
+            samples: vec![S::default(); stride * rows],
             stride,
             size,
         }
@@ -226,6 +230,19 @@ pub struct TreeBlock {
     pub offsets: [Offsets; 3],
 }
 
+/// Cells along the side of the largest tree block.
+pub const CELLS_OF_BLOCK: usize = 8;
+
+/// What the blocks behind a tree block depend on.
+#[derive(Clone)]
+pub struct BlockState {
+    pub contexts: Contexts,
+    /// Mode of intra prediction and depth of the coding tree in the cells along the right edge, from above.
+    pub right: [(u8, u8); CELLS_OF_BLOCK],
+    /// Depths along the lower edge.
+    pub below: [u8; CELLS_OF_BLOCK],
+}
+
 /// Everything about a picture that is only needed while it is decoded. Used again for the next one.
 pub struct Work<F: Format> {
     /// Otherwise only errors matter: everything is read, but no samples are made.
@@ -239,6 +256,7 @@ pub struct Work<F: Format> {
     pub last_rows: [Vec<F::Sample>; 3],
     /// Units in a row of the maps below.
     pub units: usize,
+    /// Only for the rows of tree blocks that were reached, as most settings that are tried fail in the first ones.
     pub motion: Vec<Motion>,
     /// Whether a transform block of luma with coefficients covers a unit.
     pub is_coded: Vec<bool>,
@@ -259,14 +277,18 @@ pub struct Work<F: Format> {
     pub slices: Vec<SliceFilter>,
     /// Every block of the segment by the number of the next one, without samples.
     pub cuts: Vec<(u32, Cut)>,
+    /// The same blocks in slices without prediction from other pictures, for those who go on behind one.
+    pub states: Vec<BlockState>,
     is_new: bool,
 }
 
 impl<F: Format> Work<F> {
-    pub fn new(sequence: &Sequence) -> Self {
-        let planes = PlaneSize::all(sequence).map(WorkPlane::new);
+    /// Without samples only for pictures that have none.
+    pub fn new(sequence: &Sequence, has_samples: bool) -> Self {
+        let planes = PlaneSize::all(sequence).map(|size| WorkPlane::new(size, has_samples));
         let rows = sequence.rows() as usize;
-        let last_rows = std::array::from_fn(|plane: usize| vec![F::Sample::default(); planes[plane].stride * rows]);
+        let kept = if has_samples { rows } else { 0 };
+        let last_rows = std::array::from_fn(|plane: usize| vec![F::Sample::default(); planes[plane].stride * kept]);
         let units = (sequence.width >> LOG2_UNIT) as usize;
         let all_units = units * (sequence.height >> LOG2_UNIT) as usize;
         let cells = (sequence.width >> LOG2_CELL) as usize;
@@ -278,7 +300,7 @@ impl<F: Format> Work<F> {
             planes,
             last_rows,
             units,
-            motion: vec![Motion::NONE; all_units],
+            motion: Vec::with_capacity(all_units),
             is_coded: vec![false; all_units],
             modes: vec![0; all_units],
             cells,
@@ -291,8 +313,14 @@ impl<F: Format> Work<F> {
             blocks: vec![TreeBlock::default(); rows * sequence.columns() as usize],
             slices: Vec::new(),
             cuts: Vec::new(),
+            states: Vec::new(),
             is_new: true,
         }
+    }
+
+    /// Whether it has room for samples.
+    pub fn fits(&self, has_samples: bool) -> bool {
+        self.planes[0].samples.is_empty() != has_samples
     }
 
     /// Forgets the picture before.
@@ -301,7 +329,7 @@ impl<F: Format> Work<F> {
         if std::mem::take(&mut self.is_new) {
             return;
         }
-        self.motion.fill(Motion::NONE);
+        self.motion.clear();
         self.is_coded.fill(false);
         if self.has_exempt {
             self.exemptions.fill(Exemption::None);
@@ -311,6 +339,18 @@ impl<F: Format> Work<F> {
         self.horizontal_edges.fill([0; 2]);
         self.blocks.fill(TreeBlock::default());
         self.slices.clear();
+    }
+
+    /// Has to come before the motion in this row of tree blocks is used.
+    #[inline]
+    pub fn reach_row(&mut self, sequence: &Sequence, row: usize) {
+        let below = ((row + 1) << sequence.log2_ctb).min(sequence.height as usize);
+        let end = self.unit_at(0, below);
+        // whole blocks are copied with long vectors
+        while self.motion.len() < end {
+            let count = NO_MOTION.len().min(end - self.motion.len());
+            self.motion.extend_from_slice(&NO_MOTION[..count]);
+        }
     }
 
     #[inline]

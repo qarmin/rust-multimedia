@@ -13,7 +13,10 @@ use super::{
 };
 #[cfg(not(feature = "std"))]
 use crate::float::Float as _;
-use crate::mdct::Dct4;
+use crate::{
+    lanes::{LANES, Lanes},
+    mdct::Dct4,
+};
 
 /// Half of what two blocks share.
 const HALF: usize = BLOCK / 2;
@@ -66,6 +69,21 @@ pub(super) struct Voice {
     last: f32,
 }
 
+/// The sound one period earlier. No period is so short that it would reach into the same lanes.
+#[inline(always)]
+fn echo(sound: &[f32], at: usize, period: usize, [middle, near, far]: [Lanes; 3]) -> Lanes {
+    let around = &sound[at - period - 2..][..LANES + 4];
+    let from = |place: usize| Lanes([around[place], around[place + 1], around[place + 2], around[place + 3]]);
+    middle * from(2) + near * (from(3) + from(1)) + far * (from(4) + from(0))
+}
+
+#[inline(always)]
+fn add(sound: &mut [f32], echoes: Lanes) {
+    for (sample, echo) in sound[..LANES].iter_mut().zip(echoes.0) {
+        *sample += echo;
+    }
+}
+
 impl Voice {
     pub(super) fn new() -> Self {
         Self {
@@ -87,25 +105,37 @@ impl Voice {
         let room = &mut room[..len];
         self.sound.resize(HISTORY + lines.len() + BLOCK, 0.0);
         for block in 0..blocks {
-            for (to, from) in room.iter_mut().zip(lines[block..].iter().step_by(blocks)) {
-                *to = *from;
+            if blocks == 1 {
+                room.copy_from_slice(lines);
+            } else {
+                for (to, from) in room.iter_mut().zip(lines[block..].iter().step_by(blocks)) {
+                    *to = *from;
+                }
             }
             transform.run(room);
             // Samples are the values backwards with the other sign.
             let out = &mut self.sound[HISTORY + block * len..][..len + BLOCK];
             let (shared, out) = out.split_at_mut(BLOCK);
-            let window = &window.0;
-            for (index, value) in room.iter().rev().take(HALF).enumerate() {
-                shared[HALF + index] -= window[HALF + index] * value;
-                shared[HALF - 1 - index] += window[HALF - 1 - index] * value;
+            let (alone, next) = out.split_at_mut(len - BLOCK);
+            let (rising, falling) = window.0.split_at(HALF);
+            let (low, high) = (&room[..HALF], &room[len - HALF..]);
+
+            let (first, second) = shared.split_at_mut(HALF);
+            for ((to, window), value) in first.iter_mut().zip(rising).zip(high) {
+                *to += window * value;
             }
-            let alone = len - BLOCK;
-            for (to, value) in out[..alone].iter_mut().zip(room[HALF..len - HALF].iter().rev()) {
+            for ((to, window), value) in second.iter_mut().zip(falling).zip(high.iter().rev()) {
+                *to -= window * value;
+            }
+            for (to, value) in alone.iter_mut().zip(room[HALF..len - HALF].iter().rev()) {
                 *to = -value;
             }
-            for (index, value) in room.iter().take(HALF).enumerate() {
-                out[alone + HALF - 1 - index] = -window[HALF + index] * value;
-                out[alone + HALF + index] = -window[HALF - 1 - index] * value;
+            let (first, second) = next.split_at_mut(HALF);
+            for ((to, window), value) in first.iter_mut().zip(falling.iter().rev()).zip(low.iter().rev()) {
+                *to = -window * value;
+            }
+            for ((to, window), value) in second.iter_mut().zip(rising.iter().rev()).zip(low) {
+                *to = -window * value;
             }
         }
     }
@@ -122,38 +152,52 @@ impl Voice {
         }
         let start = HISTORY + start;
         let sound = &mut self.sound[..start + len];
-        let echo = |sound: &[f32], at: usize, period: usize, [middle, near, far]: [f32; 3]| {
-            let at = at - period;
-            middle * sound[at] + near * (sound[at + 1] + sound[at - 1]) + far * (sound[at + 2] + sound[at - 2])
-        };
         let (old_period, period) = (old.period(), new.period());
         let (old_factors, factors) = (old.factors(), new.factors());
         let mut changed = 0;
         if (old_period, old_factors) != (period, factors) {
             changed = BLOCK;
-            for (index, part) in window.blend().enumerate() {
-                let at = start + index;
-                sound[at] += echo(sound, at, old_period, old_factors.map(|factor| (1.0 - part) * factor))
-                    + echo(sound, at, period, factors.map(|factor| part * factor));
+            for (index, parts) in window.0.as_chunks().0.iter().enumerate() {
+                let at = start + index * LANES;
+                let parts = Lanes(*parts) * Lanes(*parts);
+                let others = Lanes([1.0; LANES]) - parts;
+                let echoes = echo(sound, at, old_period, old_factors.map(|factor| others * factor))
+                    + echo(sound, at, period, factors.map(|factor| parts * factor));
+                add(&mut sound[at..], echoes);
             }
         }
         if new.gain != 0.0 {
-            for at in start + changed..start + len {
-                sound[at] += echo(sound, at, period, factors);
+            let factors = factors.map(|factor| Lanes([factor; LANES]));
+            for at in (start + changed..start + len).step_by(LANES) {
+                let echoes = echo(sound, at, period, factors);
+                add(&mut sound[at..], echoes);
             }
         }
     }
 
-    /// Hands out the samples of the frame and keeps what the next one needs.
-    pub(super) fn finish(&mut self, samples: usize, out: &mut Vec<f32>) {
+    /// Hands out the samples of the frame and keeps what the next one needs. Every sample waits for the one before it, so the processor has time for several voices at once.
+    #[inline(always)]
+    pub(super) fn finish<const COUNT: usize>(voices: [&mut Self; COUNT], samples: usize, outs: [&mut Vec<f32>; COUNT]) {
         const FULL_SCALE: f32 = 32768.0;
         /// Keeps the filter away from numbers that are slow to compute.
         const TINY: f32 = 1e-30;
-        out.extend(self.sound[HISTORY..HISTORY + samples].iter().map(|sample| {
-            self.last = sample + TINY + EMPHASIS * self.last;
-            self.last / FULL_SCALE
-        }));
-        self.sound.copy_within(samples.., 0);
-        self.sound.truncate(HISTORY + BLOCK);
+        let sounds = voices.each_ref().map(|voice| &voice.sound[HISTORY..HISTORY + samples]);
+        let outs = outs.map(|out| {
+            let start = out.len();
+            out.resize(start + samples, 0.0);
+            &mut out[start..]
+        });
+        let mut last = voices.each_ref().map(|voice| voice.last);
+        for index in 0..samples {
+            for voice in 0..COUNT {
+                last[voice] = sounds[voice][index] + TINY + EMPHASIS * last[voice];
+                outs[voice][index] = last[voice] / FULL_SCALE;
+            }
+        }
+        for (voice, last) in voices.into_iter().zip(last) {
+            voice.last = last;
+            voice.sound.copy_within(samples.., 0);
+            voice.sound.truncate(HISTORY + BLOCK);
+        }
     }
 }

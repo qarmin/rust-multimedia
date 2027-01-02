@@ -88,7 +88,7 @@ pub(crate) use crate::decoders::av1;
 pub use crate::decoders::common::VideoDecoder;
 #[cfg(any(feature = "h264", feature = "hevc"))]
 use crate::decoders::common::nal;
-pub(crate) use crate::decoders::common::{Shade, StandIn};
+pub(crate) use crate::decoders::common::{References, Shade, StandIn, searches::Searches};
 #[cfg(feature = "dnxhd")]
 use crate::decoders::dnxhd;
 #[cfg(feature = "dv")]
@@ -125,9 +125,6 @@ use crate::{
     media::{Frame, Packet, Track, VideoCodec, VideoTrack},
 };
 
-/// Healthy streams of nearly empty pictures have runs of up to about 180 zeros.
-const ERASED_BYTES: usize = 256;
-
 type BoxedDecoder = Box<dyn VideoDecoder + Send>;
 
 /// Creates the decoder of a video track. It stops in the middle of a picture with [`Error::Cancelled`] soon after
@@ -144,6 +141,8 @@ pub fn open(track: &Track, limits: Limits, cancel: &Cancel) -> Result<BoxedDecod
         limits,
         threads: 1,
         only_checks: false,
+        unknown: None,
+        searches: None,
         joined_from: None,
         cancel: cancel.clone(),
     }))
@@ -275,16 +274,6 @@ const fn may_hide_zeros(codec: VideoCodec) -> bool {
     matches!(codec, VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Av1)
 }
 
-/// Looks for zeros where a disk or a copy lost a sector; zeros at the end are padding.
-fn has_erased_part(data: &[u8]) -> bool {
-    let end = data.iter().rposition(|&byte| byte != 0).unwrap_or(0);
-    let mut run = 0;
-    data.iter().take(end).any(|&byte| {
-        run = if byte == 0 { run + 1 } else { 0 };
-        run >= ERASED_BYTES
-    })
-}
-
 /// The data of a packet that was put together lies in several places of the file, of which only the first is known.
 fn at_start(mut error: Error, start: u64) -> Error {
     if let Error::Malformed { offset, .. } | Error::Truncated { offset, .. } = &mut error {
@@ -317,6 +306,10 @@ struct Guarded {
     limits: Limits,
     threads: usize,
     only_checks: bool,
+    /// See [`VideoDecoder::shade_unknown`].
+    unknown: Option<Shade>,
+    /// See [`VideoDecoder::share_searches`].
+    searches: Option<Searches>,
     /// Where the last packet begins when it was put together from several places.
     joined_from: Option<u64>,
     cancel: Cancel,
@@ -329,6 +322,12 @@ impl Guarded {
         } else {
             let mut fresh = open_unguarded(&self.video, &self.config, self.limits)?;
             fresh.set_threads(self.threads);
+            if let Some(shade) = self.unknown {
+                fresh.shade_unknown(shade);
+            }
+            if let Some(searches) = &self.searches {
+                fresh.share_searches(searches);
+            }
             if self.only_checks {
                 fresh.only_check();
             }
@@ -368,7 +367,7 @@ impl VideoDecoder for Guarded {
         let result = self.run(packet.offset, |inner| inner.send_needed(packet, needs));
         self.joined_from = matches!(packet.data, Cow::Owned(_)).then_some(packet.offset);
         result.map_err(|error| self.placed(error))?;
-        if may_hide_zeros(self.video.codec) && has_erased_part(&packet.data) {
+        if may_hide_zeros(self.video.codec) && imagia::desync::erased_part(&packet.data).is_some() {
             return Err(Error::Malformed {
                 what: "long run of zeros in compressed data",
                 offset: packet.offset,
@@ -413,12 +412,41 @@ impl VideoDecoder for Guarded {
 
     fn stand_in(&mut self, packet: &Packet<'_>) -> Option<StandIn> {
         let inner = self.inner.as_mut()?;
-        catch_unwind(AssertUnwindSafe(|| inner.stand_in(packet))).ok()?
+        let stand_in = || catch_unwind(AssertUnwindSafe(|| inner.stand_in(packet))).ok()?;
+        interrupt::watching(&self.cancel, stand_in)
+    }
+
+    fn share_searches(&mut self, searches: &Searches) {
+        self.searches = Some(searches.clone());
+        if let Some(inner) = &mut self.inner {
+            inner.share_searches(searches);
+        }
+    }
+
+    fn unknown_share(&self) -> Option<f64> {
+        self.inner.as_ref()?.unknown_share()
+    }
+
+    fn hidden(&self, data: &[u8]) -> Option<Vec<u8>> {
+        self.inner.as_ref()?.hidden(data)
+    }
+
+    fn references(&mut self, packet: &Packet<'_>) -> References {
+        let inner = self.inner.as_mut();
+        let result = inner.map(|inner| catch_unwind(AssertUnwindSafe(|| inner.references(packet))));
+        result.and_then(std::thread::Result::ok).unwrap_or(References::Missing)
     }
 
     fn shade_next(&mut self, shade: Shade, slices: &[usize]) {
         if let Some(inner) = &mut self.inner {
             inner.shade_next(shade, slices);
+        }
+    }
+
+    fn shade_unknown(&mut self, shade: Shade) {
+        self.unknown = Some(shade);
+        if let Some(inner) = &mut self.inner {
+            inner.shade_unknown(shade);
         }
     }
 }

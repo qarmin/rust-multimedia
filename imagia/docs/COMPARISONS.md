@@ -39,7 +39,7 @@ The `image` column describes `image` 0.25.9 as published (its `Cargo.toml` featu
 |---|---|---|
 | Format detection | by content first (a text file named `.jpg` is `UnknownFormat`, a JPEG named `.nef` decodes), the extension only as a hint | by extension or `ImageReader::with_guessed_format` |
 | Open and save by extension | `decode_file`, `Image::save` (default encoder per format, `Encode::for_format`), `Image::save_with` | `image::open`, `DynamicImage::save` |
-| RGBA8 for GUI textures | `Image::into_rgba8` / `write_rgba8`, `Decode::run_rgba_into` (JPEG decodes straight into a reused buffer) | `into_rgba8`; zune-jpeg can output RGBA |
+| RGBA8 for GUI textures | `Image::into_rgba8` / `write_rgba8`, `Decode::run_rgba_into` (JPEG and GIF decode straight into a reused buffer) | `into_rgba8`; zune-jpeg can output RGBA |
 | Pixel buffer typed by pixel (`ImageBuffer<Rgb<u8>>`, `put_pixel`) | partial: one `Image` for every layout, `pixel8`, `Canvas::put` for drawing | yes |
 | Filled image, paste, alpha compositing | `Image::filled`, `Image::paste` (in place), `composite_over` (new image) | `ImageBuffer::from_pixel`, `imageops::replace`, `imageops::overlay` (in place) |
 | Blur and sharpen | `gaussian_blur`, `sharpen`, `sharpen_threshold` cut the kernel at three sigmas and clamp edges, so samples differ slightly from `image::blur` / `unsharpen` (not bit-exact); `fast_blur` is a 3-box approximation | `imageops::blur`, `unsharpen` |
@@ -51,19 +51,24 @@ Ratio = time of imagia divided by the time of the other implementation, single t
 
 | operation | other | ratio |
 |---|---|---|
-| decode ICO, PNM, HDR, GIF | `image` | 0.49, 0.56, 0.62, 0.81, 0.93 |
+| decode ICO, PNM, HDR | `image` | 0.49, 0.56, 0.62 |
+| decode GIF | `gif` | 0.33 |
 | decode DDS | `image` | 1.03 |
 | decode BMP, QOI | `image` | 1.14, 1.42 |
-| decode JPEG | `zune-jpeg` | 1.21 |
-| decode PNG | `png` | 2.47 |
+| decode JPEG | `zune-jpeg` | 0.90 |
+| encode JPEG | libjpeg-turbo | 0.83 |
+| decode PNG | `png`, `zune-png` | 0.64, 0.87 |
 | decode TIFF | `tiff` | 1.98 |
-| decode lossy WebP | `image-webp` | 1.49 |
+| decode lossy WebP | `image-webp`, libwebp | 0.40, 0.97 |
+| decode lossless WebP | `image-webp`, libwebp | 0.57, 0.70 |
 | encode PNG (default) | `png` | 0.90 |
 | encode TIFF Deflate | `tiff` | 5.20 |
-| encode lossless WebP | `image-webp` | 68.4 |
+| encode lossless WebP | libwebp | 0.59 for photos, 2.3 for screens with few colours |
+| encode lossless WebP (`WebpFast`) | `image-webp` | 1.00 for photos, 1.7 for screens (2.8 times the size, no runs) |
+| encode lossy WebP | libwebp (default method) | 1.5 for photos, 2.8 for screens (at the same quality number 0.6 and 0.97 times the size) |
 | decode JPEG XL | `djxl` (libjxl) | 3.18 |
 
-What this means: our decoders of the common formats (PNG, TIFF, JPEG, WebP) are currently slower than the specialised crates, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.
+What this means: our decoder of TIFF is currently slower than the specialised crate, and the formats only imagia offers (JPEG 2000, JPEG XL decoding, HEIC) are slower than their C references (`opj_decompress`, `djxl`). The strengths are the number of formats and the threading (with 4 threads JPEG XL, JPEG 2000 and PNG encoding speed up, see the multi-thread tables). Checks of pixel equality against the references are in the `check` column of the reports.
 
 Regenerate the numbers with `just bench-fast` and `just bench-report`.
 
@@ -130,7 +135,7 @@ How to read the verdicts used in the survey: SAME is bit-exact, CLOSE is at most
 - `scripts/verify_webp_libwebp.py` encodes with `cwebp` under 19 option sets (lossless at several effort levels, near-lossless, lossy quality 30 to 90, sharp YUV, segments, filter strength, alpha quality, `-exact`) and decodes with ours and `dwebp`; it also decodes our three encoders' output with `dwebp`. Everything is bit-identical for small and 2048x1536 RGB and RGBA images and a 1200 px photo, so the lossy path (including fancy upsampling and alpha) equals libwebp.
 
 #### libwebp / image-webp
-- image-webp (vendored, see `LICENSE_THIRD_PARTY`) is the base of our VP8 code and was the reference for our VP8L code. Our VP8L decoder is faster after the bit-reader refill, fast Huffman table and cached prefix-group lookups.
+- image-webp (vendored, see `LICENSE_THIRD_PARTY`) is the base of our VP8 code and was the reference for our VP8L code. Our VP8L decoder is faster than both: a table gives a whole pixel for the next 10 bits, and the transforms are undone row by row with AVX2.
 - Animated WebP: ImageMagick returns all frames, our still decode returns the first; no difference found.
 
 ### JPEG 2000

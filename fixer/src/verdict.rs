@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     health::Health,
+    kind::Kind,
     repair::{CopyResult, Status},
 };
 
@@ -98,7 +99,8 @@ fn compare(before: &Health, after: &Health) -> Verdict {
             (Ordering::Equal, Ordering::Equal) => Verdict::Same,
         };
     };
-    let hides_damage = after.errors == 0 && is.wrong > was.wrong;
+    // a picture has no place for a note that a frame is damaged
+    let hides_damage = after.kind != Kind::Image && after.errors == 0 && is.wrong > was.wrong;
     match (is.exact.cmp(&was.exact), is.wrong.cmp(&was.wrong)) {
         (Ordering::Less, Ordering::Less) => Verdict::MoreLost,
         (Ordering::Less, _) => Verdict::Worse,
@@ -120,7 +122,7 @@ const fn effective_errors(health: &Health) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{kind::Kind, pictures::Shown, repair::Attempt};
+    use crate::{pictures::Shown, repair::Attempt};
 
     fn health(units: u64, errors: u64) -> Health {
         Health {
@@ -173,6 +175,16 @@ mod tests {
         assert_eq!(compare(&video(109, 131, 1), &video(131, 131, 109)), Verdict::Improved);
         assert_eq!(compare(&video(109, 131, 1), &video(0, 140, 109)), Verdict::MoreErrors);
         assert_eq!(compare(&video(5, 131, 9), &video(5, 131, 9)), Verdict::Same);
+    }
+
+    #[test]
+    fn frames_behind_a_lost_one_may_differ_in_an_animation() {
+        let animation = |exact, wrong| Health {
+            kind: Kind::Image,
+            ..video(0, exact, wrong)
+        };
+        assert_eq!(compare(&animation(3, 0), &animation(8, 4)), Verdict::Improved);
+        assert_eq!(compare(&animation(12, 0), &animation(1, 0)), Verdict::Worse);
     }
 
     #[test]

@@ -22,3 +22,4 @@ Copied from `vendor/rav1d` of imagia, which vendors the commit named in `VENDORE
 - `Rav1dError` names the part of a stream that is damaged (`error.rs`, `parse_obus` in `obu.rs`, the check of references in `decode.rs`); `InvalidArgument` is left for tiles.
 - `Picture::render_size` in `rust_api.rs` hands out the size for rendering.
 - `decode_coefs` in `recon.rs` is compiled twice as well. `Rav1dPictureDataComponentInner` is `Send` and `Sync`, so that `src/decoders/av1/mod.rs` can keep pictures until somebody asks for their samples.
+- `disjoint_mut.rs` captures no backtrace for the borrows it tracks in builds with debug assertions, as in imagia (`0013-no-backtrace-of-borrows.patch`).

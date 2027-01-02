@@ -1,6 +1,6 @@
 //! Puts the good packets of Ogg into new pages, with silent ones where some are lost.
 
-use super::{Change, ChangeKind, Changes, DamagedSound, RepairOptions};
+use super::{Change, ChangeKind, Changes, DamagedSound, Reference, RepairOptions};
 use crate::{
     codecs::{
         self, Decoder,
@@ -13,7 +13,10 @@ use crate::{
     },
     containers::{
         Demuxer,
-        ogg::{OggDemuxer, Outline, PageWriter, Timing, copy_headers, headless::with_headers},
+        ogg::{
+            OggDemuxer, Outline, PageWriter, Timing, copy_headers,
+            headless::{Headed, with_headers},
+        },
     },
     error::{Error, ErrorKind, Result},
     input::Input,
@@ -66,8 +69,12 @@ struct Rebuilder<'o> {
 }
 
 /// Whether new headers can be made for a file without its own.
-pub(super) fn is_headless_opus(input: &mut Input<'_>, start: u64) -> Result<bool> {
-    Ok(with_headers(&mut input.lend(), start)?.is_some())
+pub(super) fn is_headless(input: &mut Input<'_>, start: u64, options: &RepairOptions) -> Result<bool> {
+    Ok(with_headers(&mut input.lend(), start, &of_references(options))?.is_some())
+}
+
+fn of_references(options: &RepairOptions) -> Vec<[&[u8]; 3]> {
+    options.references.iter().filter_map(Reference::of_vorbis).collect()
 }
 
 pub(super) fn write(
@@ -77,12 +84,17 @@ pub(super) fn write(
     options: &RepairOptions,
     changes: &mut Changes,
 ) -> Result<()> {
-    let Some(file) = with_headers(&mut input, start)? else {
+    let Some(Headed { file, is_guessed }) = with_headers(&mut input, start, &of_references(options))? else {
         return write_links(input, start, out, options, changes);
     };
     let old_place = file.old_place();
     let mut of_rest = Changes::default();
-    of_rest.push(Change::new(ChangeKind::DescriptionRewritten, None));
+    let kind = if is_guessed {
+        ChangeKind::DescriptionGuessed
+    } else {
+        ChangeKind::DescriptionRewritten
+    };
+    of_rest.push(Change::new(kind, None));
     let input = Input::new(Box::new(file), options.control.clone());
     write_links(input, 0, out, options, &mut of_rest)?;
     changes.append_moved(of_rest, old_place);

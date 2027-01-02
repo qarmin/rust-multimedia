@@ -6,7 +6,11 @@ use super::{
     link::{Stream, page_behind},
     page::{self, Page},
 };
-use crate::{containers::foreign_tags, error::Result, input::Input};
+use crate::{
+    containers::{foreign_tags, lost_start::SEARCHED_BYTES},
+    error::Result,
+    input::Input,
+};
 
 /// The last page from which everything from a position on can be decoded, `None` when that is the first one.
 pub(super) fn find_page(
@@ -58,7 +62,7 @@ pub(super) fn find_page(
 /// The first whole page of a file that begins inside of a stream. A page with the start of one belongs to a whole file.
 pub(in crate::containers) fn find_lost_start(input: &mut Input<'_>, start: u64) -> Result<Option<u64>> {
     let end = foreign_tags::trailing_start(input)?;
-    let Some(first) = page::find(input, start..end.min(start + page::MAX_BYTES as u64))? else {
+    let Some(first) = page::find(input, start..end.min(start.saturating_add(SEARCHED_BYTES)))? else {
         return Ok(None);
     };
     let is_followed = first.end() >= end || page::read(input, first.end())?.is_some();

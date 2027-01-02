@@ -10,11 +10,14 @@ use super::{
 };
 
 /// What tiles write to.
+#[derive(Clone)]
 pub(super) struct Decoded<S: Sample> {
     pub(super) planes: Planes<S>,
     pub(super) blocks: Vec<BlockInfo>,
     pub(super) segments: Vec<u8>,
     pub(super) counts: Box<Counts>,
+    /// See [`Knowledge`](super::knowledge::Knowledge).
+    pub(super) known: Vec<bool>,
 }
 
 impl<S: Sample> Decoded<S> {
@@ -24,6 +27,7 @@ impl<S: Sample> Decoded<S> {
             blocks: vec![BlockInfo::default(); segments.len()],
             segments,
             counts: Box::default(),
+            known: Vec::new(),
         }
     }
 

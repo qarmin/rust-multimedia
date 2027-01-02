@@ -28,6 +28,12 @@ impl Order {
         }
     }
 
+    /// From now on every picture keeps the time of its own packet.
+    #[cfg(any(feature = "mpeg2", feature = "mpeg4"))]
+    pub const fn keep_own_times(&mut self) {
+        self.has_gaps = true;
+    }
+
     /// The latest packet had no picture; its time goes unless it stands for a picture of an earlier packet.
     pub fn drop_surplus_time(&mut self) {
         if self.times.len() > usize::from(self.delayed.is_some())

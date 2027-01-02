@@ -8,7 +8,7 @@ use crate::decoders::{
         fault::Fault,
         format::Format,
         layout::Layout,
-        picture::{ListEntry, Output, Reference, Work},
+        picture::{BlockState, ListEntry, Output, Reference, Work},
         picture_filter::PictureFilter,
         picture_set::PictureSet,
         scratch::Scratch,
@@ -52,6 +52,8 @@ pub struct Trace {
     pub offset: u64,
     /// By the number of the block that follows.
     pub cuts: Vec<(u32, Cut)>,
+    /// See [`Work::states`].
+    pub states: Vec<BlockState>,
     pub is_whole: bool,
 }
 
@@ -104,9 +106,9 @@ pub struct Workspace<F: Format> {
 }
 
 impl<F: Format> Workspace<F> {
-    pub fn new(sequence: &Sequence) -> Self {
+    pub fn new(sequence: &Sequence, has_samples: bool) -> Self {
         Self {
-            work: Work::new(sequence),
+            work: Work::new(sequence, has_samples),
             scratch: Scratch::new(),
         }
     }
@@ -194,6 +196,7 @@ impl<F: Format> PictureJob<F> {
                 report.add_trace(Trace {
                     offset: segment.offset,
                     cuts: std::mem::take(&mut work.cuts),
+                    states: std::mem::take(&mut work.states),
                     is_whole: result.is_ok(),
                 });
             }

@@ -1,6 +1,9 @@
 //! What the sound or the text of a track is.
 
-use super::{super::sound::ReferenceSound, step};
+use super::{
+    super::sound::{ReferenceSound, given},
+    step,
+};
 use crate::{
     codecs::{
         aac::RATES,
@@ -63,10 +66,10 @@ fn usual<T: PartialEq>(values: impl Iterator<Item = T>, packets: &[&[u8]]) -> Op
 
 /// AAC, AC-3 and MPEG audio, whose frames say where they end: that has to be the end of the packet.
 fn framed(packets: &[&[u8]], step: Option<f64>, options: &RepairOptions) -> Option<Found> {
-    let given = options.reference.as_ref().and_then(|reference| reference.sound());
-    let given_format = given.and_then(ReferenceSound::format);
+    let given = given(options, None);
+    let given_formats = given.iter().filter_map(|given| given.format());
     let formats = FORMATS.iter().map(|(format, _)| *format);
-    for format in given_format.into_iter().chain(formats) {
+    for format in given_formats.chain(formats) {
         let frames = packets.iter().filter_map(|packet| {
             let frame = format.frame(packet).filter(|frame| frame.bytes == packet.len())?;
             Some((frame.kind, frame.samples))
@@ -78,8 +81,8 @@ fn framed(packets: &[&[u8]], step: Option<f64>, options: &RepairOptions) -> Opti
         let rate = kind.rate().or_else(|| closest_rate(measured?))?;
         let first = packets.iter().find(|packet| format.frame(packet).is_some())?;
         let sound = name(kind, first)?;
-        let is_given = given.is_some_and(|given| given_format == Some(format) && given.rate == rate);
-        let config = given.filter(|_| is_given).map(|given| given.config.clone());
+        let is_right = |given: &&&ReferenceSound| given.format() == Some(format) && given.rate == rate;
+        let config = given.iter().find(is_right).map(|given| given.config.clone());
         let config = config.unwrap_or_else(|| kind.config(rate));
         return Some((sound, audio(kind.codec(), rate, kind.channels()), config));
     }

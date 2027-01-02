@@ -55,6 +55,8 @@ pub struct SliceHeader {
     pub references: ReferenceSet,
     /// Bits that the set of references takes in the header, none for one of the sequence.
     pub reference_bits: usize,
+    /// Of the header, those that tell the set of references.
+    pub reference_fields: Range<usize>,
     pub long_term: Vec<LongTerm>,
     pub has_temporal_motion: bool,
     /// Sample adaptive offsets of luma and chroma.
@@ -179,6 +181,7 @@ impl SliceHeader {
             order_lsb: 0,
             references: ReferenceSet::default(),
             reference_bits: 0,
+            reference_fields: 0..0,
             long_term: Vec::new(),
             has_temporal_motion: false,
             offsets: [false; 2],
@@ -214,6 +217,7 @@ impl SliceHeader {
 
     fn parse_references(&mut self, fields: &mut Fields<'_>, sequence: &Sequence) -> Outcome<()> {
         self.order_lsb = fields.bits(sequence.log2_order_modulus);
+        let first_bit = fields.position();
         self.references = if fields.flag() {
             let index = fields.bits(index_bits(sequence.reference_sets.len())) as usize;
             let set = sequence.reference_sets.get(index);
@@ -224,6 +228,7 @@ impl SliceHeader {
             self.reference_bits = fields.position() - start;
             set
         };
+        self.reference_fields = first_bit..fields.position();
         if let Some(candidates) = &sequence.long_term_candidates {
             let listed = if candidates.is_empty() {
                 0

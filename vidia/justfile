@@ -77,6 +77,12 @@ compare-hardware +videos: _build-cli-hardware
 conformance *parts: _build-cli
     @uv run scripts/conformance.py check {{ parts }}
 
+# time of decoding popular codecs next to ffmpeg on clips made by it, written to docs/results/DECODING.md; leave the machine idle
+[group('watch')]
+measure-decoding *args:
+    cargo build --release -p vidia --all-features --example decode_speed
+    uv run scripts/measure_decoding.py {{ args }}
+
 [private]
 _build-player:
     @cargo build --release --quiet --manifest-path player/Cargo.toml

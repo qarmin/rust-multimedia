@@ -1,0 +1,166 @@
+"""Time of decoding popular codecs next to ffmpeg, written to `docs/results/DECODING.md`.
+
+Usage: uv run scripts/measure_decoding.py [--runs N]
+
+Needs `cargo build --release -p vidia --all-features --example decode_speed` first (`just measure-decoding` does it) and an idle machine.
+The clips are made once by ffmpeg in `tmp/decoding/`. Both decoders run in turns as processes of their own, the least time of all runs
+counts: processor time for one thread, time on the clock for as many threads as the processor has. The time in which ffmpeg starts and
+opens the file is measured as well and taken off.
+"""
+
+import argparse
+import os
+import platform
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OURS = ROOT.parent / "target" / "release" / "examples" / "decode_speed"
+PHOTO = ROOT.parent / "imagia" / "corpuss" / "photo_01.jpg"
+CLIPS = ROOT / "tmp" / "decoding"
+REPORT = ROOT / "docs" / "results" / "DECODING.md"
+FRAMES = 300
+RATE = 30
+THREADS = os.cpu_count() or 1
+
+MOVING = "crop=1920:1080:(iw-ow)*(0.5+0.5*sin(t)):(ih-oh)*(0.5+0.5*cos(0.7*t))"
+SOURCES = {
+    "moving photo": [
+        "-loop",
+        "1",
+        "-framerate",
+        str(RATE),
+        "-i",
+        str(PHOTO),
+        "-vf",
+        f"scale=2560:1600,{MOVING},format=yuv420p",
+    ],
+    "mandelbrot": ["-f", "lavfi", "-i", f"mandelbrot=size=1920x1080:rate={RATE}", "-vf", "format=yuv420p"],
+}
+CODECS = {
+    "H.264 (x264 medium, crf 23)": ("h264.mp4", ["libx264", "-crf", "23"]),
+    "HEVC (x265 medium, crf 28)": ("hevc.mp4", ["libx265", "-crf", "28", "-x265-params", "log-level=error"]),
+    "VP9 (libvpx, crf 32)": ("vp9.webm", ["libvpx-vp9", "-crf", "32", "-b:v", "0", "-cpu-used", "4", "-row-mt", "1"]),
+    "AV1 (SVT-AV1 preset 8, crf 35)": ("av1.mp4", ["libsvtav1", "-crf", "35", "-preset", "8"]),
+    "VP8 (libvpx, 8 Mbit/s)": ("vp8.webm", ["libvpx", "-b:v", "8M", "-cpu-used", "4"]),
+    "MPEG-2 (q 4)": ("mpeg2.mpg", ["mpeg2video", "-q:v", "4", "-bf", "2"]),
+    "MPEG-4 part 2 (q 4)": ("mpeg4.mp4", ["mpeg4", "-q:v", "4", "-bf", "2"]),
+}
+
+
+@dataclass(frozen=True)
+class Cost:
+    clock: float
+    processor: float
+
+    def least(self, other: "Cost") -> "Cost":
+        return Cost(min(self.clock, other.clock), min(self.processor, other.processor))
+
+    def without(self, other: "Cost") -> "Cost":
+        return Cost(self.clock - other.clock, self.processor - other.processor)
+
+
+def run(command: list[str]) -> Cost:
+    began = time.monotonic()
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL)
+    _, status, usage = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    if process.returncode != 0:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    return Cost(time.monotonic() - began, usage.ru_utime + usage.ru_stime)
+
+
+def clip(source: str, name: str, encoder: list[str]) -> Path:
+    path = CLIPS / f"{source.replace(' ', '_')}_{name}"
+    if not path.exists():
+        CLIPS.mkdir(parents=True, exist_ok=True)
+        unfinished = path.with_stem(f"{path.stem}_unfinished")
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            *SOURCES[source],
+            "-frames:v",
+            str(FRAMES),
+            "-c:v",
+            *encoder,
+            str(unfinished),
+        ]
+        subprocess.run(command, check=True)
+        unfinished.rename(path)
+    return path
+
+
+def ffmpeg(path: Path, threads: int, *limit: str) -> list[str]:
+    return [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostdin",
+        "-threads",
+        str(threads),
+        "-i",
+        str(path),
+        "-map",
+        "0:v:0",
+        *limit,
+        "-f",
+        "null",
+        "-",
+    ]
+
+
+def measure(path: Path, threads: int, runs: int) -> tuple[Cost, Cost]:
+    commands = [[str(OURS), str(threads), str(path)], ffmpeg(path, threads), ffmpeg(path, threads, "-frames:v", "0")]
+    best = [run(command) for command in commands]
+    for _ in range(runs - 1):
+        best = [cost.least(run(command)) for cost, command in zip(best, commands, strict=True)]
+    ours, theirs, start = best
+    return ours, theirs.without(start)
+
+
+def processor() -> str:
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        if line.startswith("model name"):
+            return line.partition(":")[2].strip()
+    return platform.processor()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Time of decoding popular codecs next to ffmpeg")
+    parser.add_argument("--runs", type=int, default=5)
+    runs = parser.parse_args().runs
+    version = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, check=True).stdout.split()[2]
+    lines = [
+        "# Decoding next to ffmpeg",
+        "",
+        (
+            f"Generated by `just measure-decoding`: {FRAMES} pictures of 1920x1080 (4:2:0, 8 bits), ffmpeg {version} (AV1 with the decoder "
+            f"it chooses itself, usually dav1d), {processor()}, {THREADS} threads, the least of {runs} runs in turns. One thread: milliseconds "
+            "of processor time; all threads: milliseconds on the clock. A ratio above 1 means that vidia is faster."
+        ),
+        "",
+        "| codec | clip | vidia, 1 thread | ffmpeg, 1 thread | ratio | vidia, all threads | ffmpeg, all threads | ratio |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for codec, (name, encoder) in CODECS.items():
+        for source in SOURCES:
+            path = clip(source, name, encoder)
+            ours, theirs = measure(path, 1, runs)
+            row = [codec, source, *columns(ours.processor, theirs.processor)]
+            ours, theirs = measure(path, THREADS, runs)
+            row += columns(ours.clock, theirs.clock)
+            lines.append(f"| {' | '.join(row)} |")
+            print(lines[-1], flush=True)
+    REPORT.write_text("\n".join(lines) + "\n")
+
+
+def columns(ours: float, theirs: float) -> list[str]:
+    return [f"{ours * 1000:.0f}", f"{theirs * 1000:.0f}", f"{theirs / ours:.2f}"]
+
+
+if __name__ == "__main__":
+    main()

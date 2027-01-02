@@ -23,6 +23,8 @@ pub enum ChangeKind {
     ChecksumsCorrected,
     /// The description of the stream was written anew.
     DescriptionRewritten,
+    /// Nothing told how the sound is stored, so its samples had to. It may play with a wrong speed or with the channels exchanged.
+    DescriptionGuessed,
     /// Bytes that are no sound and belong to nothing were left out.
     ForeignBytesRemoved,
     /// Tags or other metadata that cannot be told from damage were left out.
@@ -40,6 +42,7 @@ impl fmt::Display for ChangeKind {
             Self::TablesRewritten => "tables of the sound written anew",
             Self::ChecksumsCorrected => "checksums corrected",
             Self::DescriptionRewritten => "description of the stream written anew",
+            Self::DescriptionGuessed => "description of the sound guessed, its speed may be wrong",
             Self::ForeignBytesRemoved => "foreign bytes removed",
             Self::MetadataRemoved => "damaged metadata removed",
         })
@@ -118,13 +121,6 @@ impl Changes {
     }
 
     /// Like [`Self::append`] for places in a part of the file.
-    #[cfg(any(
-        feature = "avi",
-        feature = "mpegts",
-        feature = "wav",
-        feature = "matroska",
-        feature = "ogg"
-    ))]
     pub(super) fn append_moved(&mut self, others: Self, place: impl Fn(u64) -> u64) {
         self.count += others.count;
         let room = MAX_LISTED.saturating_sub(self.list.len());

@@ -47,6 +47,27 @@ pub struct ResidualTools {
     pub log2_largest_skipped: Option<u32>,
 }
 
+impl ResidualTools {
+    /// Of streams without the range extensions.
+    const USUAL: Self = Self {
+        hides_signs: false,
+        implicit_rdpcm: false,
+        explicit_rdpcm: false,
+        single_skip_context: false,
+        persistent_rice: false,
+        aligned_bypass: false,
+        log2_largest_skipped: None,
+    };
+
+    const fn is_usual(&self) -> bool {
+        !(self.implicit_rdpcm
+            || self.explicit_rdpcm
+            || self.single_skip_context
+            || self.persistent_rice
+            || self.aligned_bypass)
+    }
+}
+
 /// The block to read.
 #[derive(Clone, Copy)]
 pub struct ResidualBlock<'a> {
@@ -122,7 +143,30 @@ fn parse<L: Level>(
     levels: &mut [L],
 ) -> Outcome<ResidualKind> {
     let mut detached = decoder.detached();
-    let kind = parse_detached(&mut detached, tools, block, levels);
+    let kind =
+        if tools.is_usual() && !block.is_lossless && block.scaler.matrix.is_none() && !block.precision.is_extended {
+            // the same with what is known written down, so that the compiler leaves out all the rest
+            let tools = ResidualTools {
+                hides_signs: tools.hides_signs,
+                log2_largest_skipped: tools.log2_largest_skipped,
+                ..ResidualTools::USUAL
+            };
+            let block = ResidualBlock {
+                is_lossless: false,
+                scaler: Scaler {
+                    matrix: None,
+                    ..block.scaler
+                },
+                precision: Precision {
+                    is_extended: false,
+                    ..block.precision
+                },
+                ..*block
+            };
+            parse_detached(&mut detached, &tools, &block, levels)
+        } else {
+            parse_detached(&mut detached, tools, block, levels)
+        };
     let progress = detached.progress();
     decoder.go_on(progress);
     kind

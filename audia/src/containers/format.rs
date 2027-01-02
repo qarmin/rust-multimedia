@@ -216,6 +216,14 @@ impl ContainerFormat {
         Self::Asf,
     ];
 
+    /// The format of files with this ending of the name, in any case and without the point, see [`Self::extensions`].
+    pub fn of_extension(extension: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|format| {
+            let known = format.extensions().iter();
+            known.copied().any(|known| known.eq_ignore_ascii_case(extension))
+        })
+    }
+
     /// Endings of names, in lower case and without the point, that files of nothing but sound usually have. An application chooses by them what is worth opening; the library itself never looks at names.
     pub const fn extensions(self) -> &'static [&'static str] {
         match self {

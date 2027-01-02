@@ -1,4 +1,4 @@
-//! Decodes files with audia and with Symphonia from memory and prints a table of how long it took.
+//! Decodes files with audia, Symphonia and (feature `ffmpeg`) ffmpeg from memory and prints a table of how long it took.
 
 use std::{
     error::Error,
@@ -83,6 +83,43 @@ fn with_symphonia(data: &[u8]) -> Result<Decoded> {
     Ok(decoded)
 }
 
+#[cfg(feature = "ffmpeg")]
+fn with_ffmpeg(data: &[u8]) -> Result<Decoded> {
+    unsafe extern "C" {
+        fn decode_with_ffmpeg(data: *const u8, size: i64, rate: *mut i32, channels: *mut i32) -> i64;
+    }
+    let (mut rate, mut channels) = (0, 0);
+    // SAFETY: the function reads `size` bytes behind `data` and writes the two numbers.
+    let samples = unsafe { decode_with_ffmpeg(data.as_ptr(), data.len().try_into()?, &mut rate, &mut channels) };
+    let channels = usize::try_from(channels)?;
+    Ok(Decoded {
+        samples: usize::try_from(samples)? * channels,
+        rate: rate.try_into()?,
+        channels,
+    })
+}
+
+#[cfg(not(feature = "ffmpeg"))]
+fn with_ffmpeg(_: &[u8]) -> Result<Decoded> {
+    Err("built without the feature `ffmpeg`".into())
+}
+
+struct Competitor {
+    name: &'static str,
+    decode: fn(&[u8]) -> Result<Decoded>,
+}
+
+const COMPETITORS: [Competitor; 2] = [
+    Competitor {
+        name: "Symphonia",
+        decode: with_symphonia,
+    },
+    Competitor {
+        name: "ffmpeg",
+        decode: with_ffmpeg,
+    },
+];
+
 fn time(decode: fn(&[u8]) -> Result<Decoded>, data: &[u8], best: &mut Duration) -> Result<Decoded> {
     let start = Instant::now();
     let decoded = decode(data)?;
@@ -94,40 +131,60 @@ fn speed(decoded: Decoded, time: Duration) -> f64 {
     decoded.length() / time.as_secs_f64()
 }
 
+/// Speeds of the competitor and how many times audia is as fast.
+fn compared(name: &str, ours: Decoded, our_speed: f64, theirs: Result<Decoded>, best: Duration) -> [String; 2] {
+    match theirs {
+        Ok(theirs) => {
+            let difference = ours.length() - theirs.length();
+            if difference.abs() > 0.1 {
+                eprintln!("{name}: the lengths differ by {difference:.3} seconds");
+            }
+            let their_speed = speed(theirs, best);
+            [format!("{their_speed:.0}"), format!("{:.2}", our_speed / their_speed)]
+        }
+        Err(error) => {
+            eprintln!("{name}: {error}");
+            ["unsupported".into(), String::new()]
+        }
+    }
+}
+
 fn main() -> Result<()> {
-    println!("| file | audia | Symphonia | audia is faster by |");
-    println!("|---|---|---|---|");
+    let names = COMPETITORS.map(|competitor| format!("{0} | audia / {0}", competitor.name));
+    println!("| file | audia | {} |", names.join(" | "));
+    println!("|---|---|{}", "---|---|".repeat(COMPETITORS.len()));
     for path in std::env::args_os().skip(1) {
         let data = std::fs::read(&path)?;
-        let name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
-        let (mut our_time, mut their_time) = (Duration::MAX, Duration::MAX);
+        let file = Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
+        let mut our_time = Duration::MAX;
+        let mut their_times = [Duration::MAX; COMPETITORS.len()];
+        // In turns, so that all see the same load of the machine.
         let mut run = || {
-            let ours = time(with_audia, &data, &mut our_time).map_err(|error| format!("audia, {name}: {error}"))?;
-            Ok::<_, Box<dyn Error>>((ours, time(with_symphonia, &data, &mut their_time)))
+            let ours = time(with_audia, &data, &mut our_time).map_err(|error| format!("audia, {file}: {error}"))?;
+            let mut place = 0;
+            let theirs = COMPETITORS.map(|competitor| {
+                place += 1;
+                time(competitor.decode, &data, &mut their_times[place - 1])
+            });
+            Ok::<_, Box<dyn Error>>((ours, theirs))
         };
-        // In turns, so that both see the same load of the machine.
         for _ in 1..RUNS {
-            run()?.1.ok();
+            let _ = run()?;
         }
         let (ours, theirs) = run()?;
         let our_speed = speed(ours, our_time);
-        match theirs {
-            Ok(theirs) => {
-                let difference = ours.length() - theirs.length();
-                if difference.abs() > 0.1 {
-                    eprintln!("{name}: the lengths differ by {difference:.3} seconds");
-                }
-                let their_speed = speed(theirs, their_time);
-                println!(
-                    "| {name} | {our_speed:.0} | {their_speed:.0} | {:.2} |",
-                    our_speed / their_speed
-                );
-            }
-            Err(error) => {
-                eprintln!("Symphonia, {name}: {error}");
-                println!("| {name} | {our_speed:.0} | unsupported | |");
-            }
-        }
+        let columns = COMPETITORS
+            .iter()
+            .zip(theirs)
+            .zip(their_times)
+            .flat_map(|((competitor, theirs), best)| {
+                let name = format!("{}, {file}", competitor.name);
+                compared(&name, ours, our_speed, theirs, best)
+            });
+        println!(
+            "| {file} | {our_speed:.0} | {} |",
+            columns.collect::<Vec<_>>().join(" | ")
+        );
     }
     Ok(())
 }

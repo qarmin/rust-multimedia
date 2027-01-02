@@ -212,6 +212,7 @@ pub(super) fn salvage_flawed<'a>(
         other_packets,
         sound_lost: is_sound_known.then_some(sound_lost),
         has_guessed_settings: false,
+        reference: None,
         verified: !has_unknown && judged.iter().all(|(_, track)| track.verified),
     }))
 }

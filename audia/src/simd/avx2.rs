@@ -82,17 +82,17 @@ impl Vectors for Avx2 {
     }
 
     #[inline(always)]
-    fn load(self, from: &[f32]) -> Vector {
-        let from = &from[..LANES];
-        // SAFETY: `self` only exists on processors with AVX2, and the slice has eight numbers.
-        Vector(unsafe { _mm256_loadu_ps(from.as_ptr()) })
+    fn load_at(self, from: &[f32], at: usize) -> Vector {
+        check(from, at);
+        // SAFETY: `self` only exists on processors with AVX2, and the slice has eight numbers from there on.
+        Vector(unsafe { _mm256_loadu_ps(from.as_ptr().add(at)) })
     }
 
     #[inline(always)]
-    fn store(self, vector: Vector, to: &mut [f32]) {
-        let to = &mut to[..LANES];
-        // SAFETY: `self` only exists on processors with AVX2, and the slice has eight numbers.
-        unsafe { _mm256_storeu_ps(to.as_mut_ptr(), vector.0) }
+    fn store_at(self, vector: Vector, to: &mut [f32], at: usize) {
+        check(to, at);
+        // SAFETY: `self` only exists on processors with AVX2, and the slice has eight numbers from there on.
+        unsafe { _mm256_storeu_ps(to.as_mut_ptr().add(at), vector.0) }
     }
 
     #[inline(always)]
@@ -158,6 +158,12 @@ impl Vectors for Avx2 {
             self.store(Vector(row), to);
         }
     }
+}
+
+/// Panics when there are no eight numbers at a place. A single comparison, which the compiler shares among slices of the same length; those of two subslices cost a quarter of a transform.
+#[inline(always)]
+fn check(numbers: &[f32], at: usize) {
+    assert!(numbers.len() >= LANES && at <= numbers.len() - LANES);
 }
 
 /// Four rows of four columns, in both halves of the registers.

@@ -12,7 +12,7 @@ timed := justfile_directory() / "scripts/timed.sh"
 PROJECTS := "audia imagia vidia"
 
 # Crates outside of the workspace that are checked as well.
-STANDALONE := "audia/bench imagia/bench imagia/verify vidia/player"
+STANDALONE := "audia/bench imagia/bench imagia/bench/popular imagia/verify vidia/player"
 
 default:
     @just --list --list-submodules

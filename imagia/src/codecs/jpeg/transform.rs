@@ -4,7 +4,10 @@
 //! size (otherwise the partial blocks at the edge would end up inside the picture).
 
 use super::{
-    dec::{CoefComp, Coefficients, Damage, read_coefficients, read_coefficients_with},
+    dec::{
+        CoefComp, Coefficients, Damage, read_coefficients, read_coefficients_with,
+        resume::{borrowed::borrowed, resumed},
+    },
     enc::NATURAL_ORDER,
     exif_patch::{replace_thumbnail, reset_orientation, update_dimensions},
 };
@@ -443,12 +446,25 @@ pub fn transform_jpeg(bytes: &[u8], orientation: Orientation) -> Result<Vec<u8>>
 /// Rewrites a damaged 8-bit Huffman file from the coefficients that decoded (the blocks lost to the damage are mid
 /// gray), keeping the `APPn` and COM segments; no pixel is recomputed.
 pub(crate) fn repair_jpeg(bytes: &[u8]) -> Result<Vec<u8>> {
-    let coefficients = read_coefficients_with(bytes, &Limits::default(), Damage::Keep)?;
+    let coefficients = match resumed(bytes, &Limits::default()) {
+        Some(coefficients) => coefficients,
+        None => read_coefficients_with(bytes, &Limits::default(), Damage::Keep)?,
+    };
     let edit = Edit {
         orientation_reset: false,
         thumbnail: false,
     };
     write(bytes, &coefficients, Op::of(Orientation::Normal), edit)
+}
+
+/// A file without its tables, written with those of `reference`; what is lost of its picture is mid gray.
+pub(crate) fn repair_with_reference(bytes: &[u8], reference: &[u8], limits: &Limits) -> Option<Vec<u8>> {
+    let found = borrowed(bytes, reference, limits)?;
+    let edit = Edit {
+        orientation_reset: false,
+        thumbnail: false,
+    };
+    write(&found.header, &found.coefficients, Op::of(Orientation::Normal), edit).ok()
 }
 
 /// Turns the picture upright according to its EXIF orientation and sets the tag to 1. Files without the tag are

@@ -32,7 +32,7 @@ static POWERS: LazyLock<Box<[f32]>> = LazyLock::new(|| {
 
 /// Reads the spectrum up to the bit `end` and returns the number of lines behind which all are 0.
 pub(super) fn read(
-    reader: &mut BitReader<'_>,
+    mut reader: BitReader<'_>,
     end: usize,
     granule: &Granule,
     gains: &[f32; MAX_BANDS],
@@ -56,21 +56,33 @@ pub(super) fn read(
         let part = &mut spectrum[line..last];
         match books.pairs(table)? {
             None => part.fill(0.0),
-            Some(PairTable { codes, extra_bits: 0 }) => read_pairs(part, || {
-                reader.refill();
-                let pair = codes.read(reader);
-                [small_value(reader, pair >> 4), small_value(reader, pair & 15)]
-            }),
+            Some(PairTable { codes, extra_bits: 0 }) => {
+                let pair = |reader: &mut BitReader<'_>| {
+                    let pair = codes.read(reader);
+                    [small_value(reader, pair >> 4), small_value(reader, pair & 15)]
+                };
+                // Two pairs take 2 * (19 + 2) bits at most.
+                let (twice, rest) = part.as_chunks_mut::<4>();
+                for pairs in twice {
+                    reader.refill();
+                    let ([a, b], [c, d]) = (pair(&mut reader), pair(&mut reader));
+                    *pairs = [a, b, c, d];
+                }
+                for values in rest.as_chunks_mut().0 {
+                    reader.refill();
+                    *values = pair(&mut reader);
+                }
+            }
             Some(PairTable { codes, extra_bits }) => {
                 let powers = &**POWERS;
-                read_pairs(part, || {
+                for values in part.as_chunks_mut().0 {
                     reader.refill();
-                    let pair = codes.read(reader);
-                    [
-                        value(reader, powers, pair >> 4, extra_bits),
-                        value(reader, powers, pair & 15, extra_bits),
-                    ]
-                });
+                    let pair = codes.read(&mut reader);
+                    *values = [
+                        value(&mut reader, powers, pair >> 4, extra_bits),
+                        value(&mut reader, powers, pair & 15, extra_bits),
+                    ];
+                }
             }
         }
         line = last;
@@ -78,7 +90,7 @@ pub(super) fn read(
     if reader.position() > end {
         return Err("the coded spectrum is longer than its granule says");
     }
-    line = read_quads(reader, end, books.quads(granule.second_quads), spectrum, coded)?;
+    line = read_quads(&mut reader, end, books.quads(granule.second_quads), spectrum, coded)?;
     spectrum[line..].fill(0.0);
 
     let mut start = 0;
@@ -91,13 +103,6 @@ pub(super) fn read(
         spectrum[band].iter_mut().for_each(|value| *value *= gain);
     }
     Ok(line)
-}
-
-#[inline(always)]
-fn read_pairs(part: &mut [f32], mut next: impl FnMut() -> [f32; 2]) {
-    for pair in part.as_chunks_mut().0 {
-        *pair = next();
-    }
 }
 
 /// `x ^ (4 / 3)` for values without extra bits.

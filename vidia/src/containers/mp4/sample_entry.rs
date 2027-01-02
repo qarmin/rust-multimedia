@@ -25,7 +25,7 @@ const MAX_ENTRIES: u32 = 1024;
 pub(super) const HANDLER_VIDEO: FourCc = *b"vide";
 pub(super) const HANDLER_SOUND: FourCc = *b"soun";
 
-const PIXEL_ASPECT: FourCc = *b"pasp";
+pub(super) const PIXEL_ASPECT: FourCc = *b"pasp";
 /// How many fields a picture has, and their order.
 pub(super) const FIELDS: FourCc = *b"fiel";
 pub(super) const COLOR: FourCc = *b"colr";

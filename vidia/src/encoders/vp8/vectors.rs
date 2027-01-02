@@ -6,7 +6,7 @@ use crate::{
         VECTOR_UPDATE_PROBS,
     },
     encoders::{
-        common::bool_coder::BoolEncoder,
+        common::BoolEncoder,
         vp8::{
             reference::Vector,
             residual::LUMA_BLOCKS,

@@ -53,10 +53,19 @@ impl<F: Format> Shown for ShownPicture<F> {
             }
             let (left, top) = (sequence.window.left >> size.across, sequence.window.top >> size.down);
             let (width, height) = (width >> size.across, height >> size.down);
+            // it was only checked
+            if rows.count() == 0 {
+                return F::Sample::plane(vec![F::Sample::default(); (width * height) as usize], bit_depth);
+            }
             let (left, width) = (left as usize, width as usize);
             let samples = rows.read(top as usize..(top + height) as usize);
             let shift = bit_depth - sequence.depths[usize::from(index > 0)];
             let mut result = Vec::with_capacity(width * height as usize);
+            if shift == 0 && width == rows.stride() {
+                // one long copy does without the memory behind the target being read first
+                result.extend_from_slice(samples);
+                return F::Sample::plane(result, bit_depth);
+            }
             for row in samples.chunks(rows.stride()) {
                 let row = &row[left..left + width];
                 if shift == 0 {

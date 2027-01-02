@@ -11,6 +11,9 @@ const QUANT_LAMBDA: [f64; PLANES] = [0.09, 0.07, 0.055, 0.09];
 const MAX_PRICED_LEVEL: usize = 67;
 const SIGN_BITS: f64 = 1.0;
 const CONTEXTS: usize = 3;
+/// The contexts after a token, and context 0 of the first token.
+const STATES: usize = CONTEXTS + 1;
+const FRESH: usize = CONTEXTS;
 const BANDS: usize = 8;
 const PLANES: usize = 4;
 
@@ -26,6 +29,9 @@ pub(super) struct Steps {
 pub(super) struct RateModel {
     /// `level[plane][band][context][after_zero][level]`: token, extra bits and sign.
     level: Box<[Costs; PLANES]>,
+    /// Costs of the same by `[plane][band][level][state]` as `quantise` needs them.
+    weighted: Box<[[[[f64; STATES]; MAX_PRICED_LEVEL + 1]; BANDS]; PLANES]>,
+    weighted_end: [[[f64; CONTEXTS]; BANDS]; PLANES],
     /// `end[plane][band][context]`.
     end: [[[f64; CONTEXTS]; BANDS]; PLANES],
 }
@@ -65,6 +71,8 @@ impl RateModel {
     pub(super) fn new(probs: &TokenProbTables) -> Self {
         let mut model = Self {
             level: Box::new([[[[[0.0; MAX_PRICED_LEVEL + 1]; 2]; CONTEXTS]; BANDS]; PLANES]),
+            weighted: Box::new([[[[0.0; STATES]; MAX_PRICED_LEVEL + 1]; BANDS]; PLANES]),
+            weighted_end: [[[0.0; CONTEXTS]; BANDS]; PLANES],
             end: [[[0.0; CONTEXTS]; BANDS]; PLANES],
         };
         let bits = decision_bits();
@@ -73,6 +81,7 @@ impl RateModel {
                 for ctx in 0..CONTEXTS {
                     let p = &probs[plane][band][ctx];
                     model.end[plane][band][ctx] = tree_bits(&bits, p, DCT_EOB, 0);
+                    model.weighted_end[plane][band][ctx] = QUANT_LAMBDA[plane] * model.end[plane][band][ctx];
                     for (skip, start) in [(0, 0), (1, 2)] {
                         let costs = &mut model.level[plane][band][ctx][skip];
                         // DCT_0 to DCT_4 are the levels themselves
@@ -88,21 +97,29 @@ impl RateModel {
                         }
                     }
                 }
+                let costs = &model.level[plane][band];
+                for (level, weighted) in model.weighted[plane][band].iter_mut().enumerate() {
+                    let bits = [costs[0][1][level], costs[1][0][level], costs[2][0][level], costs[0][0][level]];
+                    *weighted = bits.map(|bits| QUANT_LAMBDA[plane] * bits);
+                }
             }
         }
         model
     }
 
+    #[inline(always)]
     fn level_bits(&self, plane: usize, position: usize, ctx: usize, after_zero: bool, level: u32) -> f64 {
         let band = usize::from(COEFF_BANDS[position]);
         self.level[plane][band][ctx][usize::from(after_zero)][(level as usize).min(MAX_PRICED_LEVEL)]
     }
 
+    #[inline(always)]
     fn end_bits(&self, plane: usize, position: usize, ctx: usize) -> f64 {
         self.end[plane][usize::from(COEFF_BANDS[position])][ctx]
     }
 
     /// Bits of the levels of one block (natural order); `context` is the one of the first token.
+    #[inline(always)]
     pub(super) fn block_bits(&self, plane: Plane, levels: &[i32; 16], first: usize, context: usize) -> f64 {
         let plane = plane as usize;
         let scan = |p: usize| levels[usize::from(ZIGZAG[p])];
@@ -126,6 +143,7 @@ impl RateModel {
 
     /// Levels of a block (natural order) chosen by a search over the last non-zero level and, for every coefficient,
     /// zero, the rounded level and the one below it; scan positions below `first` stay zero.
+    #[inline(always)]
     pub(super) fn quantise(&self, plane: Plane, block: &[i32; 16], steps: Steps, first: usize, context: usize) -> [i32; 16] {
         /// Magnitudes in steps below this round to no level.
         const HALF: f64 = 0.5;
@@ -140,49 +158,50 @@ impl RateModel {
             return out;
         }
         let mut value = [0.0_f64; 16];
-        for (p, &at) in ZIGZAG.iter().enumerate().skip(first) {
-            let at = usize::from(at);
-            value[p] = f64::from(block[at].abs()) / f64::from(step(at));
+        for (at, (value, &coefficient)) in value.iter_mut().zip(block).enumerate() {
+            *value = f64::from(coefficient.abs()) / f64::from(step(at));
         }
-        let Some(last) = value.iter().rposition(|&x| x >= HALF) else {
+        let Some(last) = (first..16).rev().find(|&p| value[usize::from(ZIGZAG[p])] >= HALF) else {
             return out;
         };
 
         // Costs against a block without levels, so that coefficients left at zero add nothing. A state is the context
-        // for the next token: the class of the last level, 0 after a zero.
-        let mut cost = [f64::INFINITY; CONTEXTS];
-        cost[context] = 0.0;
+        // for the next token: the class of the last level, 0 after a zero; the first token has a state of its own
+        // for context 0, because an end of the block may still come there.
+        let mut cost = [f64::INFINITY; STATES];
+        cost[if context == 0 { FRESH } else { context }] = 0.0;
         let mut from = [[NO_STATE; CONTEXTS]; 16];
         let mut chosen = [[0_i32; CONTEXTS]; 16];
         let mut best = (lambda * self.end[plane][usize::from(COEFF_BANDS[first])][context], NO_STATE, 0);
         for p in first..=last {
-            let x = value[p];
-            let costs = &self.level[plane][usize::from(COEFF_BANDS[p])];
-            let mut next = [f64::INFINITY; CONTEXTS];
-            let rounded = (x + HALF) as i32;
-            for level in [0, rounded - 1, rounded] {
-                if level < 0 || (level == 0 && next[0].is_finite()) {
-                    continue;
-                }
+            let x = value[usize::from(ZIGZAG[p])];
+            let prices = &self.weighted[plane][usize::from(COEFF_BANDS[p])];
+            // the cheapest way to a level, the lowest state of equal ones
+            let reach = |level: i32| {
                 let gain = f64::from(level) * (f64::from(level) - 2.0 * x);
+                let price = &prices[(level as usize).min(MAX_PRICED_LEVEL)];
+                let total: [f64; STATES] = core::array::from_fn(|state| cost[state] + gain + price[state]);
+                let mut lowest = (total[0], 0);
+                for (state, &total) in total.iter().enumerate().skip(1) {
+                    lowest = if total < lowest.0 { (total, state) } else { lowest };
+                }
+                lowest
+            };
+            let mut next = [f64::INFINITY; STATES];
+            (next[0], from[p][0]) = reach(0);
+            let rounded = (x + HALF) as i32;
+            for level in (rounded - 1).max(1)..=rounded {
+                let (total, state) = reach(level);
                 let class = level.min(2) as usize;
-                for (state, &before) in cost.iter().enumerate() {
-                    if before == f64::INFINITY {
-                        continue;
-                    }
-                    let after_zero = usize::from(state == 0 && p > first);
-                    let bits = costs[state][after_zero][(level as usize).min(MAX_PRICED_LEVEL)];
-                    let total = before + gain + lambda * bits;
-                    if total < next[class] {
-                        next[class] = total;
-                        from[p][class] = state;
-                        chosen[p][class] = level;
-                    }
+                if total < next[class] {
+                    next[class] = total;
+                    from[p][class] = state;
+                    chosen[p][class] = level;
                 }
             }
             cost = next;
             for class in 1..CONTEXTS {
-                let end = if p == 15 { 0.0 } else { lambda * self.end[plane][usize::from(COEFF_BANDS[p + 1])][class] };
+                let end = if p == 15 { 0.0 } else { self.weighted_end[plane][usize::from(COEFF_BANDS[p + 1])][class] };
                 if cost[class] + end < best.0 {
                     best = (cost[class] + end, p, class);
                 }

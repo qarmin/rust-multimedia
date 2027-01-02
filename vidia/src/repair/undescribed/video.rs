@@ -156,40 +156,45 @@ fn decoded(track: &Track, packets: &[&Packet<'_>], codec: VideoCodec, options: &
     };
     let keys = packets.iter().filter(|packet| is_key(&packet.data)).take(TRIALS);
     keys.into_iter().find_map(|packet| {
-        let config = config_of(codec, &packet.data, options)?;
         let codec = match codec {
             VideoCodec::Mpeg2 if !has_extension(&packet.data) => VideoCodec::Mpeg1,
             codec => codec,
         };
-        let trial = description(track, packets, codec, config, (0, 0));
-        let opened = Track {
-            kind: trial.kind.clone(),
-            codec_config: trial.config.clone(),
-            ..track.clone()
-        };
-        let mut decoder = codecs::open(&opened, options.limits, options.control.flag()).ok()?;
-        decoder.send(packet).ok()?;
-        let frame = decoder.receive().or_else(|| {
-            decoder.flush().ok()?;
-            decoder.receive()
-        })?;
-        let is_whole = !frame.damaged && frame.width > 0 && frame.height > 0;
-        is_whole.then(|| description(track, packets, codec, trial.config, (frame.width, frame.height)))
+        configs_of(codec, &packet.data, options).into_iter().find_map(|config| {
+            let trial = description(track, packets, codec, config, (0, 0));
+            let opened = Track {
+                kind: trial.kind.clone(),
+                codec_config: trial.config.clone(),
+                ..track.clone()
+            };
+            let mut decoder = codecs::open(&opened, options.limits, options.control.flag()).ok()?;
+            decoder.send(packet).ok()?;
+            let frame = decoder.receive().or_else(|| {
+                decoder.flush().ok()?;
+                decoder.receive()
+            })?;
+            let is_whole = !frame.damaged && frame.width > 0 && frame.height > 0;
+            is_whole.then(|| description(track, packets, codec, trial.config, (frame.width, frame.height)))
+        })
     })
 }
 
-/// `CodecPrivate` for the codec from its key picture. `None` when that does not have what is needed.
-fn config_of(codec: VideoCodec, key: &[u8], options: &RepairOptions) -> Option<Vec<u8>> {
+/// What `CodecPrivate` may be for the codec, from its key picture or the references. Nothing when what is needed is nowhere.
+fn configs_of(codec: VideoCodec, key: &[u8], options: &RepairOptions) -> Vec<Vec<u8>> {
     match codec {
         #[cfg(feature = "av1")]
-        VideoCodec::Av1 => codecs::av1_sequence::record(key),
+        VideoCodec::Av1 => codecs::av1_sequence::record(key).into_iter().collect(),
         VideoCodec::Mpeg4Part2 => {
-            let own = parameters::header_finder(codec).and_then(|headers| headers(key));
-            let given = options.reference.as_ref().filter(|reference| reference.codec == codec);
-            own.map(<[u8]>::to_vec)
-                .or_else(|| given.map(|given| given.config.clone()))
+            if let Some(own) = parameters::header_finder(codec).and_then(|headers| headers(key)) {
+                return vec![own.to_vec()];
+            }
+            let given = options
+                .references
+                .iter()
+                .filter(|reference| reference.video.codec == codec);
+            given.map(|given| given.config.clone()).collect()
         }
-        _ => Some(Vec::new()),
+        _ => vec![Vec::new()],
     }
 }
 

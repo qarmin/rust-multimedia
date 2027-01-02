@@ -17,7 +17,7 @@ use super::{
 use crate::decoders::common::{bool_decoder::BoolDecoder, interrupt, parallel};
 
 /// Bytes of the size in front of all tiles but the last.
-const TILE_SIZE_BYTES: usize = 4;
+pub(super) const TILE_SIZE_BYTES: usize = 4;
 
 /// Buffers that frames use again.
 #[derive(Default)]
@@ -33,10 +33,10 @@ struct Part<S: Sample> {
 }
 
 /// The data of a tile and its number in the frame.
-type Tile<'a> = (usize, &'a [u8]);
+pub(super) type Tile<'a> = (usize, &'a [u8]);
 
 /// The part of the frame that a tile covers, in 8x8 units.
-fn tile_range(index: usize, count_log2: usize, length: usize) -> Range<usize> {
+pub(super) fn tile_range(index: usize, count_log2: usize, length: usize) -> Range<usize> {
     let superblocks = length.div_ceil(SUPERBLOCK);
     let start = |index: usize| (((index * superblocks) >> count_log2) * SUPERBLOCK).min(length);
     start(index)..start(index + 1)
@@ -91,7 +91,7 @@ pub(super) fn decode_tiles<S: Sample>(
         let mut first_fault = None;
         for &(index, data) in tiles.iter().filter(|(index, _)| index % columns == column) {
             let fault = if let Some(bits) = open_bits(data) {
-                let decoder = TileDecoder {
+                let mut decoder = TileDecoder {
                     parser: Parser {
                         frame,
                         bits,
@@ -109,8 +109,10 @@ pub(super) fn decode_tiles<S: Sample>(
                     quantizers: &quantizers,
                     has_samples,
                     buffers,
+                    known: &mut decoded.known,
                 };
-                decoder.run(tile_range(index / columns, header.tile_rows_log2, frame.rows))
+                let fault = decoder.run(tile_range(index / columns, header.tile_rows_log2, frame.rows));
+                fault.or((!decoder.parser.bits.is_at_end()).then_some("data of a VP9 tile"))
             } else {
                 Some("start of a VP9 tile")
             };

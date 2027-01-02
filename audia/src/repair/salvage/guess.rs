@@ -347,11 +347,12 @@ fn surround(start: &[u8]) -> Option<Guess> {
 
 impl Guess {
     /// From another file of the same recorder.
-    pub(super) fn of_reference(reference: &crate::repair::Reference) -> Self {
-        Self {
-            track: reference.track.clone(),
-            description: reference.description.clone(),
-            start: reference.start,
-        }
+    pub(super) fn of_reference(reference: &crate::repair::Reference) -> Option<Self> {
+        let sound = reference.of_mp4()?;
+        Some(Self {
+            track: sound.track.clone(),
+            description: sound.description.clone(),
+            start: sound.start,
+        })
     }
 }

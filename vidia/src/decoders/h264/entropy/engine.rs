@@ -12,33 +12,32 @@ const RANGE_BITS: u32 = 9;
 const SHIFT: u32 = u64::BITS - 1 - RANGE_BITS;
 const INITIAL_RANGE: u32 = 510;
 const STATES: usize = 128;
-/// Set in the index of [`NEXT_STATES`] when the bin was the less probable one.
-const WAS_LEAST: usize = STATES;
+/// Where the state behind the more probable bin begins in a number of [`STEPS`], that behind the other one is in the byte
+/// above it.
+const NEXT_SHIFT: u32 = 32;
 
-/// By state and by the two bits of the range behind its highest one. A state is `pStateIdx` with `valMPS` as the lowest
-/// bit.
-static RANGES: [u8; STATES / 2 * 4] = {
-    let mut ranges = [0; STATES / 2 * 4];
-    let mut index = 0;
-    while index < ranges.len() {
-        ranges[index] = LEAST_RANGES[index / 4][index % 4];
-        index += 1;
-    }
-    ranges
-};
-
-static NEXT_STATES: [u8; 2 * STATES] = {
-    let mut next = [0; 2 * STATES];
+/// All that a bin needs to know of its state, so that it is loaded only once: in the four lowest bytes the ranges of the
+/// less probable bin, by the two bits of the range behind its highest one, and then the states that follow. A state is
+/// `pStateIdx` with `valMPS` as the lowest bit.
+static STEPS: [u64; STATES] = {
+    let mut steps = [0; STATES];
     let mut state = 0;
     while state < STATES {
         let (probability, most) = (state / 2, state as u8 % 2);
-        next[state] = NEXT_STATE_MOST[probability] * 2 + most;
         let flipped = if probability == 0 { 1 - most } else { most };
-        next[state + WAS_LEAST] = NEXT_STATE_LEAST[probability] * 2 + flipped;
+        let after_most = NEXT_STATE_MOST[probability] * 2 + most;
+        let after_least = NEXT_STATE_LEAST[probability] * 2 + flipped;
+        let ranges = u32::from_le_bytes(LEAST_RANGES[probability]);
+        steps[state] = (after_least as u64) << (NEXT_SHIFT + 8) | (after_most as u64) << NEXT_SHIFT | ranges as u64;
         state += 1;
     }
-    next
+    steps
 };
+
+#[inline(always)]
+const fn next_state(step: u64, is_least: bool) -> u8 {
+    (step >> (NEXT_SHIFT + 8 * is_least as u32)) as u8
+}
 
 /// `pStateIdx` with `valMPS` as the lowest bit, clause 9.3.1.1.
 fn first_state((slope, offset): (i8, i8), quantiser: i32) -> u8 {
@@ -62,7 +61,7 @@ impl Context {
     pub(crate) fn code(&mut self, bin: bool) -> ([u8; 4], bool) {
         let state = usize::from(self.0);
         let is_least = bin != (state & 1 != 0);
-        self.0 = NEXT_STATES[state + usize::from(is_least) * WAS_LEAST];
+        self.0 = next_state(STEPS[state], is_least);
         (LEAST_RANGES[state / 2], is_least)
     }
 }
@@ -144,17 +143,20 @@ impl Run<'_> {
     #[inline(always)]
     pub(crate) fn decide(&mut self, context: usize) -> bool {
         let progress = &mut self.progress;
-        let state = usize::from(self.states[context % CONTEXTS]) % STATES;
-        let column = (progress.range >> 6 & 3) as usize;
-        let least = u32::from(RANGES[state / 2 * 4 + column]);
+        let state = &mut self.states[context % CONTEXTS];
+        let most_probable = *state & 1 != 0;
+        let step = STEPS[usize::from(*state) % STATES];
+        // the two bits behind the highest one, times 8
+        let column = progress.range >> 3 & 0b11000;
+        let least = u32::from((step >> column) as u8);
         let most = progress.range - least;
         let limit = u64::from(most) << SHIFT;
         let is_least = progress.value >= limit;
+        *state = next_state(step, is_least);
         progress.value -= if is_least { limit } else { 0 };
         let range = if is_least { least } else { most };
-        self.states[context % CONTEXTS] = NEXT_STATES[state + usize::from(is_least) * WAS_LEAST];
         progress.renormalise(range, self.data);
-        (state & 1 != 0) != is_least
+        most_probable != is_least
     }
 
     /// `DecodeBypass`, clause 9.3.3.2.3.

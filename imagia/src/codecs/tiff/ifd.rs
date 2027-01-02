@@ -33,14 +33,49 @@ fn type_size(kind: u16) -> Option<usize> {
     })
 }
 
+/// What the first four bytes of a file say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Variant {
+    pub little: bool,
+    /// `BigTIFF` with offsets of 64 bits.
+    pub big: bool,
+}
+
+impl Variant {
+    pub fn of(data: &[u8]) -> Option<Self> {
+        let (little, version) = match data.get(..4)? {
+            [b'I', b'I', low, high] => (true, u16::from_le_bytes([*low, *high])),
+            [b'M', b'M', high, low] => (false, u16::from_be_bytes([*high, *low])),
+            _ => return None,
+        };
+        match version {
+            42 => Some(Self { little, big: false }),
+            43 => Some(Self { little, big: true }),
+            _ => None,
+        }
+    }
+
+    /// Bytes of the number of entries of a directory and of one entry.
+    pub const fn sizes(self) -> (usize, usize) {
+        if self.big { (8, 20) } else { (2, 12) }
+    }
+}
+
 /// Offset of the first classic or `BigTIFF` directory that looks real: ascending known tags, known types,
 /// `ImageWidth` and `ImageLength` present.
 fn scan_directory(data: &[u8], from: usize, skip: &dyn Fn(usize) -> bool) -> Option<usize> {
-    let little = match data.get(..2)? {
-        b"II" => true,
-        b"MM" => false,
-        _ => return None,
-    };
+    find_directory(data, Variant::of(data)?, from.max(8), 2, skip)
+}
+
+/// `step`: the directories of a file begin at even offsets, unless bytes were lost or added in front of them.
+pub(super) fn find_directory(
+    data: &[u8],
+    variant: Variant,
+    from: usize,
+    step: usize,
+    skip: &dyn Fn(usize) -> bool,
+) -> Option<usize> {
+    let Variant { little, big } = variant;
     let u16_of = |at: usize| -> Option<u16> {
         let b = data.get(at..at + 2)?;
         Some(if little {
@@ -57,14 +92,9 @@ fn scan_directory(data: &[u8], from: usize, skip: &dyn Fn(usize) -> bool) -> Opt
             u64::from_be_bytes(b)
         })
     };
-    let big = match u16_of(2)? {
-        42 => false,
-        43 => true,
-        _ => return None,
-    };
-    let (count_size, entry_size) = if big { (8, 20) } else { (2, 12) };
-    (from.max(8)..data.len().saturating_sub(count_size))
-        .step_by(if big { 1 } else { 2 })
+    let (count_size, entry_size) = variant.sizes();
+    (from..data.len().saturating_sub(count_size))
+        .step_by(if big { 1 } else { step })
         .find(|&at| {
             if skip(at) {
                 return false;

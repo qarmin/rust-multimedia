@@ -4,8 +4,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use crate::encoders::{
     common::{
-        BT601, CodedPicture, Coding, EncoderConfig, Frame, Layer, PictureCoder,
-        bool_coder::BoolEncoder,
+        BT601, BoolEncoder, CodedPicture, Coding, EncoderConfig, Frame, Layer, PictureCoder,
         steady::{Neighbour, steadied},
     },
     vp9::{

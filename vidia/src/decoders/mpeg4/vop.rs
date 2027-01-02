@@ -4,11 +4,12 @@ use super::{
     block::{BLOCKS, BlockReader, Edge, IntraMode, IntraNeighbours, LUMA_BLOCKS, Neighbour},
     compensation::{Precision, predict},
     gmc::Warp,
-    header::{Layer, Refusal, Vop, VopKind},
+    header::{Layer, Vop, VopKind},
     motion::{Distances, Motion, MotionNeighbours, Shape, Vector, VectorReader},
     tables,
 };
 use crate::decoders::common::{
+    Shade,
     blocks::{
         bits::{BitReader, CodeTable},
         picture::{MACROBLOCK, Plane, Prediction, add_block, put_block, put_prediction},
@@ -91,16 +92,19 @@ pub(super) struct Picture {
 impl Picture {
     fn new(layer: &Layer, has_samples: bool) -> Self {
         let (columns, rows) = (layer.columns(), layer.rows());
-        let new = if has_samples {
-            Plane::new
-        } else {
-            Plane::without_samples
-        };
-        let plane = |size: usize| new(columns * size, rows * size);
         Self {
-            planes: [plane(MACROBLOCK), plane(MACROBLOCK / 2), plane(MACROBLOCK / 2)],
+            planes: Plane::of_macroblocks((columns, rows), has_samples),
             motions: vec![Motion::default(); columns * rows],
             skipped: vec![false; columns * rows],
+        }
+    }
+
+    /// One of which nothing is known.
+    pub(super) fn shaded(layer: &Layer, shade: Shade) -> Self {
+        let picture = Self::new(layer, false);
+        Self {
+            planes: picture.planes.each_ref().map(|plane| plane.shaded(shade)),
+            ..picture
         }
     }
 }
@@ -137,7 +141,7 @@ pub(super) struct Decoding<'d> {
     pub(super) tables: &'d Tables,
     pub(super) layer: &'d Layer,
     pub(super) vop: &'d Vop,
-    references: References<'d>,
+    pub(super) references: References<'d>,
     distances: Distances,
     warp: Option<Warp>,
     pub(super) bits: BitReader<'d>,
@@ -148,10 +152,16 @@ pub(super) struct Decoding<'d> {
     edges: Vec<[Edge; BLOCKS]>,
     pub(super) packet: u32,
     /// First macroblock of the packet.
-    packet_start: usize,
+    pub(super) packet_start: usize,
+    /// Its data.
+    pub(super) packet_bits: BitReader<'d>,
+    /// Nothing of a video packet with a fault counts as decoded, unless there is only one.
+    pub(super) distrusts_faults: bool,
+    /// Macroblocks that belong to a later packet than the one they were read from first.
+    pub(super) read_twice: usize,
     pub(super) quantizer: i32,
     /// Vectors of the macroblock before, for each direction and field; only bidirectional pictures use them.
-    predictors: [[Vector; 2]; 2],
+    pub(super) predictors: [[Vector; 2]; 2],
 }
 
 /// Decodes a picture as far as possible and leaves the reader there. The rest of a damaged one is taken from the past reference.
@@ -163,6 +173,7 @@ pub(super) fn decode(
     distances: Distances,
     bits: &mut BitReader<'_>,
     has_samples: bool,
+    distrusts_faults: bool,
 ) -> (Picture, Result<(), Fault>) {
     let count = layer.columns() * layer.rows();
     let sprite = layer.sprite.filter(|_| vop.kind == VopKind::Sprite);
@@ -180,6 +191,9 @@ pub(super) fn decode(
         edges: vec![[Edge::default(); BLOCKS]; if has_samples { count } else { 0 }],
         packet: 1,
         packet_start: 0,
+        packet_bits: bits.clone(),
+        distrusts_faults,
+        read_twice: 0,
         quantizer: vop.quantizer as i32,
         predictors: [[[0; 2]; 2]; 2],
     };
@@ -197,31 +211,47 @@ pub(super) fn decode(
 
 impl Decoding<'_> {
     fn run(&mut self) -> Result<(), Fault> {
-        for index in 0..self.states.len() {
-            if self.layer.has_resync_markers && index > 0 && index >= self.packet_start && self.skip_marker() {
-                self.start_packet(index)?;
-            }
-            let place = (index % self.layer.columns(), index / self.layer.columns());
-            if place.0 == 0 {
-                if interrupt::requested() {
-                    return Err(interrupt::STOPPED);
-                }
-                self.predictors = Default::default();
-            }
-            self.states[index] = Status {
-                packet: self.packet,
-                is_intra: false,
-                quantizer: 0,
+        let mut first = 0;
+        let mut first_fault = Ok(());
+        while let Err((index, what)) = self.macroblocks(first) {
+            first_fault = first_fault.and(Err(what));
+            let Some(next) = self.resume(index) else {
+                return first_fault;
             };
-            match self.vop.kind {
-                VopKind::Bidirectional => self.bidirectional(index, place)?,
-                _ => self.macroblock(index, place)?,
-            }
-            if self.bits.is_overread() {
-                return Err("end of the picture before its last macroblock");
-            }
+            first = next;
         }
-        self.finish()
+        first_fault.and(self.finish())
+    }
+
+    /// Decodes up to the end of the picture, or returns the macroblock that cannot be read and the reason.
+    fn macroblocks(&mut self, first: usize) -> Result<(), (usize, Fault)> {
+        (first..self.states.len()).try_for_each(|index| self.next_macroblock(index).map_err(|fault| (index, fault)))
+    }
+
+    fn next_macroblock(&mut self, index: usize) -> Result<(), Fault> {
+        if self.layer.has_resync_markers && index > 0 && index >= self.packet_start && self.skip_marker() {
+            self.start_packet(index)?;
+        }
+        let place = (index % self.layer.columns(), index / self.layer.columns());
+        if place.0 == 0 {
+            if interrupt::requested() {
+                return Err(interrupt::STOPPED);
+            }
+            self.predictors = Default::default();
+        }
+        self.states[index] = Status {
+            packet: self.packet,
+            is_intra: false,
+            quantizer: 0,
+        };
+        match self.vop.kind {
+            VopKind::Bidirectional => self.bidirectional(index, place)?,
+            _ => self.macroblock(index, place)?,
+        }
+        if self.bits.is_overread() {
+            return Err("end of the picture before its last macroblock");
+        }
+        Ok(())
     }
 
     pub(super) fn finish(&self) -> Result<(), Fault> {
@@ -243,38 +273,6 @@ impl Decoding<'_> {
                 }
             }
         }
-    }
-
-    /// Moves behind a resynchronization marker if one follows, stuffing included.
-    pub(super) fn skip_marker(&mut self) -> bool {
-        let stuffing = 8 - (self.bits.position() % 8) as u32;
-        if self.bits.peek(stuffing) != (1 << (stuffing - 1)) - 1 {
-            return false;
-        }
-        let mut behind = self.bits.clone();
-        behind.skip(stuffing);
-        let is_marker = behind.read(self.vop.marker_zeros() + 1) == 1;
-        if is_marker {
-            self.bits = behind;
-        }
-        is_marker
-    }
-
-    pub(super) fn start_packet(&mut self, index: usize) -> Result<(), Fault> {
-        let header = self.vop.parse_packet(&mut self.bits, self.layer);
-        let (first, quantizer) = header.map_err(|refusal| match refusal {
-            Refusal::Malformed(what) | Refusal::Unsupported(what) => what,
-        })?;
-        // macroblocks without any data, which belong to the packet before
-        let omitted = |at: usize| self.references.future.is_some_and(|future| future.skipped[at]);
-        if first < index || !(index..first).all(omitted) {
-            return Err("macroblock number of a video packet");
-        }
-        self.packet_start = first;
-        self.packet += 1;
-        self.quantizer = quantizer as i32;
-        self.predictors = Default::default();
-        Ok(())
     }
 
     fn change_quantizer(&mut self, change: i32) {

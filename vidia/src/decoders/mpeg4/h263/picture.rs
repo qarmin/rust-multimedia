@@ -70,18 +70,12 @@ pub(super) fn decode(
     has_samples: bool,
 ) -> ([Plane; 3], Result<(), Fault>) {
     let (columns, rows) = (header.columns(), header.rows());
-    let new = if has_samples {
-        Plane::new
-    } else {
-        Plane::without_samples
-    };
-    let plane = |size: usize| new(columns * size, rows * size);
     let mut decoding = Decoding {
         tables,
         header,
         past,
         bits: bits.clone(),
-        planes: [plane(MACROBLOCK), plane(MACROBLOCK / 2), plane(MACROBLOCK / 2)],
+        planes: Plane::of_macroblocks((columns, rows), has_samples),
         motions: vec![Motion::default(); columns * rows],
         first: 0,
         quantizer: header.quantizer,

@@ -20,7 +20,7 @@ mod bcn_enc_bc6h;
 #[cfg(feature = "dds")]
 mod bcn_enc_subsets;
 #[cfg(feature = "bmp")]
-mod bmp;
+pub(crate) mod bmp;
 #[cfg(any(
     feature = "jxl",
     feature = "svg",
@@ -40,7 +40,7 @@ pub(crate) use exr::attributes as exr_attributes;
 #[cfg(any(feature = "tiff", feature = "zstd"))]
 mod fail;
 #[cfg(feature = "gif")]
-mod gif;
+pub(crate) mod gif;
 #[cfg(feature = "gif")]
 mod gif_placed;
 #[cfg(any(feature = "exr", feature = "pnm"))]
@@ -101,25 +101,31 @@ mod qoi;
 mod quantize;
 #[cfg(feature = "raw")]
 pub mod raw_own;
-#[cfg(any(feature = "gif", feature = "qoi"))]
+#[cfg(any(feature = "tiff", feature = "gif", feature = "qoi"))]
 mod realign;
 #[cfg(feature = "rle")]
 pub(crate) mod rle;
+#[cfg(any(feature = "bmp", feature = "tiff"))]
+mod row_len;
 pub(crate) mod strict;
 #[cfg(feature = "htj2k")]
 mod target_size;
 #[cfg(feature = "tga")]
 mod tga;
 #[cfg(feature = "tiff")]
-mod tiff;
+pub(crate) mod tiff;
 #[cfg(feature = "webp")]
 mod vp8l;
 #[cfg(feature = "webp")]
 mod vp8l_enc;
 #[cfg(feature = "webp")]
+mod vp8l_match;
+#[cfg(feature = "webp")]
+mod vp8l_palette;
+#[cfg(feature = "webp")]
 mod vp8l_parse;
 #[cfg(feature = "webp")]
-mod webp;
+pub(crate) mod webp;
 #[cfg(feature = "webp")]
 mod webp_placed;
 #[cfg(any(feature = "tiff", feature = "zstd"))]
@@ -250,6 +256,25 @@ pub(crate) use gif::Frames as GifFrames;
 #[cfg(feature = "gif")]
 pub(crate) fn gif_frame_iter(bytes: &[u8], options: &DecodeOptions) -> Result<gif::Frames> {
     guard("gif", || gif::Frames::open(bytes, options))
+}
+
+/// The whole frames of a damaged file as they are stored and the readable parts of the others, for the formats whose container is rebuilt.
+#[allow(unused_variables, reason = "only the enabled formats read the bytes")]
+pub(crate) fn rewrite_frames(
+    format: Format,
+    bytes: &[u8],
+    fill: crate::FillMode,
+    limits: &Limits,
+) -> Option<crate::repair::RewrittenFrames> {
+    match format {
+        #[cfg(feature = "gif")]
+        Format::Gif => guard("gif", || Ok(gif::rewrite::rewrite(bytes, fill, limits))).ok()?,
+        #[cfg(feature = "png")]
+        Format::Png => guard("png", || Ok(png::rewrite::rewrite(bytes, fill, limits))).ok()?,
+        #[cfg(feature = "webp")]
+        Format::Webp => guard("webp", || Ok(webp::rewrite::rewrite(bytes, fill, limits))).ok()?,
+        _ => None,
+    }
 }
 
 #[cfg(feature = "gif")]
@@ -427,16 +452,16 @@ fn disabled<T>(format: Format, what: &'static str) -> Result<T> {
     })
 }
 
-/// The pixels of the own JPEG decoder (opaque RGBA with `rgba`) written straight into `buffer`; `None` for other
-/// formats and streams it does not handle (the caller decodes them the usual way).
+/// The pixels of a JPEG, or with `rgba` of a JPEG or GIF as RGBA, written straight into `buffer`; `None` for other
+/// formats and streams this does not handle (the caller decodes them the usual way).
 #[cfg_attr(
-    not(feature = "jpeg"),
+    not(any(feature = "jpeg", feature = "gif")),
     allow(
         unused_variables,
         clippy::unnecessary_wraps,
         clippy::ptr_arg,
         clippy::needless_pass_by_ref_mut,
-        reason = "without JPEG there is nothing to decode into the buffer"
+        reason = "without JPEG and GIF there is nothing to decode into the buffer"
     )
 )]
 pub(crate) fn decode_into(
@@ -457,6 +482,13 @@ pub(crate) fn decode_into(
             } else {
                 jpeg::decode_into(bytes, options, buffer)
             }
+        }),
+        #[cfg(feature = "gif")]
+        Format::Gif if rgba && options.scale == crate::Scale::Full => guard(format.feature(), || {
+            if options.strict {
+                strict::check(format, bytes)?;
+            }
+            gif::decode_rgba_into(bytes, options, buffer).map(Some)
         }),
         _ => Ok(None),
     }

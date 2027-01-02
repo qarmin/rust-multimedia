@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::encoders::{
-    common::bool_coder::BoolEncoder,
+    common::BoolEncoder,
     vp9::{
         bits::BitWriter,
         motion::HIGH_PRECISION,

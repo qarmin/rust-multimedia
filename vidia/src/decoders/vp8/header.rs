@@ -1,15 +1,16 @@
 //! Frame header of RFC 6386, section 9, and the state that lasts from one frame to the next.
 
 use super::{
-    bits::{BoolDecoder, HeaderBits},
+    bits::{BoolDecoder, Decisions, HeaderBits},
     tables::{
         AC_QUANT, COEFF_PROBS, COEFF_UPDATE_PROBS, DC_QUANT, DEFAULT_UV_MODE_PROBS, DEFAULT_VECTOR_PROBS,
         DEFAULT_YMODE_PROBS, TokenProbs, VECTOR_PROB_COUNT, VECTOR_UPDATE_PROBS,
     },
 };
+use crate::decoders::common::bool_encoder::BoolEncoder;
 
 pub(super) const SEGMENTS: usize = 4;
-const TAG_SIZE: usize = 3;
+pub(super) const TAG_SIZE: usize = 3;
 const KEY_HEADER_SIZE: usize = 7;
 const START_CODE: &[u8] = &[0x9D, 0x01, 0x2A];
 const DIMENSION_MASK: u16 = 0x3FFF;
@@ -27,6 +28,23 @@ pub(super) struct FrameTag {
 }
 
 impl FrameTag {
+    /// Writes the tag for a first partition of this length. `None` when it is too long.
+    pub(super) fn to_bytes(self, first_partition: usize) -> Option<Vec<u8>> {
+        const LENGTH_BITS: u32 = 19;
+        let length = u32::try_from(first_partition)
+            .ok()
+            .filter(|length| length >> LENGTH_BITS == 0)?;
+        let bits = u32::from(!self.is_key) | u32::from(self.version) << 1 | u32::from(self.is_shown) << 4 | length << 5;
+        let mut data = bits.to_le_bytes()[..TAG_SIZE].to_vec();
+        if let Some(size) = self.size {
+            data.extend(START_CODE);
+            for length in <[u32; 2]>::from(size) {
+                data.extend(u16::try_from(length).ok()?.to_le_bytes());
+            }
+        }
+        Some(data)
+    }
+
     /// Returns the tag and what follows it, or the name of what is broken.
     pub(super) fn parse(data: &[u8]) -> Result<(Self, &[u8]), &'static str> {
         let (&tag, rest) = data.split_first_chunk::<TAG_SIZE>().ok_or("VP8 frame tag")?;
@@ -97,7 +115,7 @@ pub(super) struct FilterHeader {
     pub(super) simple: bool,
     level: i32,
     pub(super) sharpness: u8,
-    deltas_enabled: bool,
+    pub(super) deltas_enabled: bool,
     reference_deltas: [i32; 4],
     mode_deltas: [i32; 4],
 }
@@ -121,7 +139,7 @@ pub(super) enum Refresh {
 }
 
 impl Refresh {
-    fn read(refresh: bool, bits: &mut BoolDecoder<'_>) -> Self {
+    fn read(refresh: bool, bits: &mut impl Decisions) -> Self {
         match if refresh { None } else { Some(bits.literal(2)) } {
             None => Self::Current,
             Some(1) => Self::FromLast,
@@ -147,7 +165,7 @@ pub(super) struct FrameHeader {
 }
 
 /// State kept between frames.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Context {
     pub(super) entropy: Entropy,
     /// Replaces `entropy` after a frame that keeps its probabilities to itself.
@@ -172,7 +190,7 @@ pub(super) fn is_isolated(data: &[u8]) -> bool {
 }
 
 impl Context {
-    pub(super) fn read_header(&mut self, bits: &mut BoolDecoder<'_>, is_key: bool) -> FrameHeader {
+    pub(super) fn read_header(&mut self, bits: &mut impl Decisions, is_key: bool) -> FrameHeader {
         if is_key {
             *self = Self::default();
             // colour space and whether samples need clamping, which changes nothing in valid streams
@@ -225,6 +243,64 @@ impl Context {
         header
     }
 
+    /// Writes the header of a predicted frame that changes nothing for those behind it.
+    pub(super) fn write_header_without_changes(&self, bits: &mut BoolEncoder) -> FrameHeader {
+        const SKIPPED: u8 = 1;
+        const PREDICTED: u8 = 1;
+        const FROM_LAST: u8 = 255;
+        const DELTAS_OF_QUANTIZERS: u32 = 5;
+        bits.flag(self.segmentation.enabled);
+        if self.segmentation.enabled {
+            // neither a new map nor new values
+            bits.literal(0, 2);
+        }
+        bits.flag(self.filter.simple);
+        // a filter of no strength
+        bits.literal(0, 6);
+        bits.literal(u32::from(self.filter.sharpness), 3);
+        bits.flag(self.filter.deltas_enabled);
+        if self.filter.deltas_enabled {
+            bits.flag(false);
+        }
+        let partitions = 1;
+        bits.literal(0, 2);
+        bits.literal(0, 7);
+        bits.literal(0, DELTAS_OF_QUANTIZERS);
+        // neither the golden nor the alternate picture changes, in any way
+        bits.literal(0, 2);
+        bits.literal(0, 2 * 2);
+        for sign in self.sign_bias {
+            bits.flag(sign);
+        }
+        let (keeps_probabilities, refresh_last) = (true, true);
+        bits.flag(keeps_probabilities);
+        bits.flag(refresh_last);
+        for &update in COEFF_UPDATE_PROBS.as_flattened().as_flattened().as_flattened() {
+            bits.put(false, update);
+        }
+        bits.flag(true);
+        for probability in [SKIPPED, PREDICTED, FROM_LAST, FROM_LAST] {
+            bits.literal(u32::from(probability), 8);
+        }
+        // probabilities of the modes of luma and chroma
+        bits.literal(0, 2);
+        for &update in VECTOR_UPDATE_PROBS.as_flattened() {
+            bits.put(false, update);
+        }
+        FrameHeader {
+            partitions,
+            quantizers: [Quantizers::default(); SEGMENTS],
+            golden: Refresh::Keep,
+            alternate: Refresh::Keep,
+            refresh_last,
+            is_isolated: false,
+            skip_probability: Some(SKIPPED),
+            inter_probability: PREDICTED,
+            last_probability: FROM_LAST,
+            golden_probability: FROM_LAST,
+        }
+    }
+
     /// Has to be called after every frame.
     pub(super) fn finish_frame(&mut self) {
         if let Some(saved) = self.saved_entropy.take() {
@@ -233,7 +309,7 @@ impl Context {
     }
 
     /// Returns whether something changed that lasts longer than this frame.
-    fn read_segmentation(&mut self, bits: &mut BoolDecoder<'_>) -> bool {
+    fn read_segmentation(&mut self, bits: &mut impl Decisions) -> bool {
         let segmentation = &mut self.segmentation;
         segmentation.enabled = bits.flag();
         segmentation.update_map = false;
@@ -254,7 +330,7 @@ impl Context {
     }
 
     /// Returns whether something changed that lasts longer than this frame.
-    fn read_filter(&mut self, bits: &mut BoolDecoder<'_>) -> bool {
+    fn read_filter(&mut self, bits: &mut impl Decisions) -> bool {
         let filter = &mut self.filter;
         filter.simple = bits.flag();
         filter.level = bits.literal(6) as i32;
@@ -271,7 +347,7 @@ impl Context {
         has_new_deltas
     }
 
-    fn read_quantizers(&self, bits: &mut BoolDecoder<'_>) -> [Quantizers; SEGMENTS] {
+    fn read_quantizers(&self, bits: &mut impl Decisions) -> [Quantizers; SEGMENTS] {
         const MIN_LUMA_DC_AC: i32 = 8;
         const MAX_CHROMA_DC: i32 = 132;
         let lookup = |table: &[i16; 128], index: i32| {
@@ -303,7 +379,7 @@ impl Context {
         })
     }
 
-    fn read_token_updates(&mut self, bits: &mut BoolDecoder<'_>) {
+    fn read_token_updates(&mut self, bits: &mut impl Decisions) {
         let probabilities = self.entropy.tokens.as_flattened_mut().as_flattened_mut();
         let updates = COEFF_UPDATE_PROBS.as_flattened().as_flattened();
         let pairs = probabilities.as_flattened_mut().iter_mut().zip(updates.as_flattened());
@@ -314,7 +390,7 @@ impl Context {
         }
     }
 
-    fn read_vector_updates(&mut self, bits: &mut BoolDecoder<'_>) {
+    fn read_vector_updates(&mut self, bits: &mut impl Decisions) {
         let probabilities = self.entropy.vectors.as_flattened_mut().iter_mut();
         for (probability, &update) in probabilities.zip(VECTOR_UPDATE_PROBS.as_flattened()) {
             if bits.bool(update) {

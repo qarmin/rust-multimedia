@@ -437,7 +437,8 @@ impl<F: Format> SliceDecoder<'_, F> {
             .sum();
         let (bytes, end) = self.arithmetic.raw_bytes(bits)?;
         let mut reader = BitReader::new(bytes);
-        for plane in 0..used {
+        let written = if self.work.has_samples { used } else { 0 };
+        for plane in 0..written {
             let (width, height) = places(plane);
             let depth = depths[usize::from(plane > 0)];
             let shift = self.slice.sequence.depths[usize::from(plane > 0)] - depth;

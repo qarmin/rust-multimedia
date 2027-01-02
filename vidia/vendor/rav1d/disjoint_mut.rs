@@ -790,7 +790,6 @@ mod release {
 
 #[cfg(debug_assertions)]
 mod debug {
-    use std::backtrace::{Backtrace, BacktraceStatus};
     use std::fmt::Debug;
     use std::panic::Location;
     use std::thread;
@@ -805,7 +804,6 @@ mod debug {
         bounds: Bounds,
         mutable: bool,
         location: &'static Location<'static>,
-        backtrace: Backtrace,
         thread: ThreadId,
     }
 
@@ -815,7 +813,6 @@ mod debug {
                 bounds: Default::default(),
                 mutable: Default::default(),
                 location: Location::caller(),
-                backtrace: Backtrace::disabled(),
                 thread: thread::current().id(),
             }
         }
@@ -837,7 +834,6 @@ mod debug {
                 bounds,
                 mutable,
                 location: Location::caller(),
-                backtrace: Backtrace::capture(),
                 thread: thread::current().id(),
             }
         }
@@ -861,15 +857,10 @@ mod debug {
                 bounds,
                 mutable,
                 location,
-                backtrace,
                 thread,
             } = self;
             let mutable = if *mutable { "&mut" } else { "   &" };
-            write!(f, "{mutable} _[{bounds}] on {thread:?} at {location}")?;
-            if backtrace.status() == BacktraceStatus::Captured {
-                write!(f, ":\nstack backtrace:\n{backtrace}")?;
-            }
-            Ok(())
+            write!(f, "{mutable} _[{bounds}] on {thread:?} at {location}")
         }
     }
 
@@ -909,9 +900,8 @@ mod debug {
             }
             mut_bounds.push(current);
             // Return a fresh, equal instance for the guard, since `current`
-            // was moved into the `Vec`. `PartialEq` intentionally ignores the
-            // (differently captured) backtrace, and the `Location` and thread
-            // are the same, so removal at `Drop` still finds it.
+            // was moved into the `Vec`. The `Location` and thread are the same,
+            // so removal at `Drop` still finds it.
             DisjointMutBounds::new(bounds, true)
         }
 

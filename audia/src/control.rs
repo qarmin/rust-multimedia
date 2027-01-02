@@ -112,7 +112,13 @@ impl Cancel {
         feature = "tags",
         all(
             feature = "repair",
-            any(feature = "ape", feature = "avi", feature = "musepack", feature = "tta")
+            any(
+                feature = "ape",
+                feature = "mp4",
+                feature = "musepack",
+                feature = "tta",
+                feature = "wav"
+            )
         )
     ))]
     pub(crate) fn copy_of(&self, data: &[u8]) -> Result<Vec<u8>> {

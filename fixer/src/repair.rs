@@ -2,7 +2,7 @@
 //! it, so a hang, a crash or an out of memory kill of a library costs one row of the table and nothing more.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError},
@@ -10,8 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use audia::repair::{Outcome as AudioOutcome, RepairOptions as AudioOptions, repair_file};
-use imagia::{Decode, FillMode, Verdict as ImageVerdict};
+use audia::{
+    containers::ContainerFormat,
+    repair::{Outcome as AudioOutcome, RepairOptions as AudioOptions, repair_file},
+};
+use imagia::{
+    Decode, Description, Error as ImageError, FillMode, Format, RepairOptions as PictureOptions,
+    Verdict as ImageVerdict,
+};
 use serde::{Deserialize, Serialize};
 use vidia::{
     Control, Existing, MappedFile,
@@ -20,6 +26,7 @@ use vidia::{
 
 use crate::{
     health::{Health, measure},
+    how::How,
     kind::Kind,
     pictures::Originals,
 };
@@ -88,6 +95,7 @@ pub fn repair_and_measure(
     input: &Path,
     directory: &Path,
     originals: Option<&Originals>,
+    how: &How,
     on_before: impl FnOnce(&Health),
 ) -> std::io::Result<CopyResult> {
     let started = Instant::now();
@@ -99,7 +107,7 @@ pub fn repair_and_measure(
     let target = repaired_path(input, directory);
     let _stale = fs::remove_file(&target);
     step("repairing");
-    let attempt = attempt(kind, input, &target);
+    let attempt = attempt(kind, input, &target, how);
     step(&format!(
         "repair: {} ({}) after {} ms",
         attempt.status.name(),
@@ -120,11 +128,11 @@ pub fn repair_and_measure(
     })
 }
 
-fn attempt(kind: Kind, input: &Path, target: &Path) -> Attempt {
+fn attempt(kind: Kind, input: &Path, target: &Path, how: &How) -> Attempt {
     let result = match kind {
-        Kind::Video => repair_video(input, target),
-        Kind::Audio => repair_audio(input, target),
-        Kind::Image => repair_image(input, target),
+        Kind::Video => repair_video(input, target, how),
+        Kind::Audio => repair_audio(input, target, how),
+        Kind::Image => repair_image(input, target, how),
     };
     result.unwrap_or_else(|error| Attempt {
         status: Status::Failed,
@@ -173,9 +181,14 @@ fn with_progress<T>(control: &Control, work: impl FnOnce() -> T) -> T {
     })
 }
 
-fn repair_video(input: &Path, target: &Path) -> Result<Attempt, String> {
+fn repair_video(input: &Path, target: &Path, how: &How) -> Result<Attempt, String> {
     let file = MappedFile::open(input).map_err(|error| error.to_string())?;
-    let options = VideoOptions::default();
+    let options = VideoOptions {
+        only_whole: how.only_whole,
+        keep_gaps: how.keep_gaps,
+        references: how.of_videos()?,
+        ..VideoOptions::default()
+    };
     let outcome = with_progress(&options.control, || repair(&file, &options)).map_err(|error| error.to_string())?;
     Ok(match outcome {
         VideoOutcome::Intact => none(Status::Healthy, "intact"),
@@ -196,6 +209,12 @@ fn repair_video(input: &Path, target: &Path) -> Result<Attempt, String> {
                 repaired.other_packets,
                 repaired.sound_lost
             ));
+            if repaired.has_lost_presentation() {
+                step("rotation of the pictures and colours that the stream does not tell are lost");
+            }
+            if let Some(path) = repaired.reference.and_then(|place| how.reference.get(place)) {
+                step(&format!("described like {}", path.display()));
+            }
             let status = if repaired.verified {
                 Status::Repaired
             } else {
@@ -206,8 +225,14 @@ fn repair_video(input: &Path, target: &Path) -> Result<Attempt, String> {
     })
 }
 
-fn repair_audio(input: &Path, target: &Path) -> Result<Attempt, String> {
-    let repair = repair_file(input, target, &AudioOptions::default()).map_err(|error| error.to_string())?;
+fn repair_audio(input: &Path, target: &Path, how: &How) -> Result<Attempt, String> {
+    let extension = input.extension().and_then(OsStr::to_str);
+    let options = AudioOptions {
+        expected_format: extension.and_then(ContainerFormat::of_extension),
+        references: how.of_sound(),
+        ..AudioOptions::default()
+    };
+    let repair = repair_file(input, target, &options).map_err(|error| error.to_string())?;
     for change in repair.changes.listed() {
         step(&format!("change: {change}"));
     }
@@ -220,9 +245,24 @@ fn repair_audio(input: &Path, target: &Path) -> Result<Attempt, String> {
     })
 }
 
-fn repair_image(input: &Path, target: &Path) -> Result<Attempt, String> {
+fn repair_image(input: &Path, target: &Path, how: &How) -> Result<Attempt, String> {
     let bytes = fs::read(input).map_err(|error| error.to_string())?;
-    let fixed = match Decode::new(&bytes).repair(FillMode::Gray) {
+    let extension = input.extension().and_then(OsStr::to_str);
+    let decode = Decode::new(&bytes);
+    let references = how.of_pictures()?;
+    let references: Vec<&[u8]> = references.iter().map(Vec::as_slice).collect();
+    let options = PictureOptions {
+        fill: FillMode::Gray,
+        references: &references,
+    };
+    let fixed = match (
+        decode.clone().repair_with(&options),
+        extension.and_then(Format::from_extension),
+    ) {
+        (Err(ImageError::UnknownFormat), Some(expected)) => decode.format(expected).repair_with(&options),
+        (repaired, _) => repaired,
+    };
+    let fixed = match fixed {
         Ok(fixed) => fixed,
         Err(error) => return Ok(none(Status::Unrecoverable, error.to_string())),
     };
@@ -230,10 +270,17 @@ fn repair_image(input: &Path, target: &Path) -> Result<Attempt, String> {
         return Ok(none(Status::Healthy, "intact"));
     }
     fs::write(target, &fixed.bytes).map_err(|error| error.to_string())?;
-    let how = if fixed.lossless {
-        "lossless rewrite"
-    } else {
-        "lossy rewrite"
+    if let Some(frames) = fixed.frames {
+        step(&format!(
+            "frames: {} whole, {} damaged, {} lost",
+            frames.whole, frames.damaged, frames.lost
+        ));
+    }
+    let how = match (fixed.lossless, fixed.description) {
+        (true, Description::Stored) => "lossless rewrite",
+        (true, Description::Guessed) => "lossless rewrite, size and form of the picture are guessed",
+        (true, Description::Reference) => "lossless rewrite with the tables of a reference",
+        (false, _) => "lossy rewrite",
     };
     let status = if fixed.verdict == ImageVerdict::Tolerated {
         Status::Repaired

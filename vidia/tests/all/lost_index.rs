@@ -38,7 +38,7 @@ fn without_settings(name: &str) -> Vec<u8> {
     data
 }
 
-fn without_index(name: &str) -> Vec<u8> {
+pub(crate) fn without_index(name: &str) -> Vec<u8> {
     const INDEX: &[u8] = b"moov";
     let mut data = read(name);
     let index = find(&data, INDEX).unwrap() - size_of::<u32>();
@@ -82,6 +82,21 @@ fn settings_of_h264_are_found_by_decoding() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn matrices_of_h264_are_found_by_the_samples() {
+    const NAME: &str = "h264/scaling_matrix_groups.mp4";
+    let data = without_settings(NAME);
+    let result = rebuilt(NAME, &data);
+    let (found, expected) = (frames(&result.output.to_bytes()), frames(&read(NAME)));
+    assert_eq!(found.len(), expected.len());
+    assert!(
+        found
+            .iter()
+            .zip(&expected)
+            .all(|(found, expected)| found.planes == expected.planes)
+    );
 }
 
 #[test]
@@ -167,6 +182,12 @@ fn sound_comes_back_with_the_pictures() {
 #[test]
 fn old_codecs_of_phones_come_back() {
     const WITH_SOUND: &str = "h263/phone_sound.3gp";
+    /// The size of the pictures stands in the headers, which are lost with the index.
+    const WITH_HEADERS: [&str; 3] = [
+        "mpeg4/video_packets.mp4",
+        "mpeg4/partitioned.mp4",
+        "mpeg4/four_vectors.mp4",
+    ];
     for name in [
         WITH_SOUND,
         "h263/four_vectors.mov",
@@ -178,10 +199,15 @@ fn old_codecs_of_phones_come_back() {
         "mpeg4/video_packets.mp4",
     ] {
         let original = read(name);
-        let reference = name
-            .starts_with("mpeg4")
-            .then(|| Reference::new(&original, Limits::default()).unwrap());
-        let options = RepairOptions { reference, ..options() };
+        let references = if name.starts_with("mpeg4") {
+            WITH_HEADERS.map(reference_of).to_vec()
+        } else {
+            Vec::new()
+        };
+        let options = RepairOptions {
+            references,
+            ..options()
+        };
         let data = without_index(name);
         let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {
             panic!("{name} is not repaired");
@@ -358,6 +384,10 @@ fn swapped_parts_of_a_file_are_found_at_their_new_places() {
     assert_faithful(NAME, &original, &result);
 }
 
+fn reference_of(name: &str) -> Reference {
+    Reference::new(&read(name), Limits::default()).unwrap()
+}
+
 #[test]
 fn a_lost_index_is_rebuilt() {
     // parameter sets in the stream, guessed from the settings of the encoder, and taken from another file
@@ -375,7 +405,7 @@ fn a_lost_index_is_rebuilt() {
         let original = read(name);
         let data = &original[..original.len() * 3 / 4];
         let options = RepairOptions {
-            reference: reference.map(|name| Reference::new(&read(name), Limits::default()).unwrap()),
+            references: reference.map_or_else(Vec::new, |name| vec![reference_of(name)]),
             threads: Threads::new(4),
             ..RepairOptions::default()
         };
@@ -435,7 +465,7 @@ fn pictures_behind_a_long_loss_do_not_go_on_from_those_before_it() {
     let left = pictures.iter().enumerate().filter(|(place, _)| !LOST.contains(place));
     let data = scattered(left.map(|(_, picture)| picture.clone()));
     let options = RepairOptions {
-        reference: Some(Reference::new(&original, Limits::default()).unwrap()),
+        references: vec![Reference::new(&original, Limits::default()).unwrap()],
         ..options()
     };
     let Outcome::Repaired(result) = repair(&data, &options).unwrap() else {

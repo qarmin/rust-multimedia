@@ -92,6 +92,7 @@ pub(crate) fn idct4x4_scalar(block: &mut [i32]) {
 }
 
 // 14.3 inverse walsh-hadamard transform, used in decoding
+#[inline(always)]
 pub(crate) fn iwht4x4(block: &mut [i32]) {
     // Perform one length check up front to avoid subsequent bounds checks in this function
     assert!(block.len() >= 16);
@@ -126,6 +127,7 @@ pub(crate) fn iwht4x4(block: &mut [i32]) {
     }
 }
 
+#[inline(always)]
 pub(crate) fn wht4x4(block: &mut [i32; 16]) {
     // The intermediate results may overflow the types, so we stretch the type.
     fn fetch(block: &[i32], idx: usize) -> i64 {
@@ -169,6 +171,22 @@ pub(crate) fn wht4x4(block: &mut [i32; 16]) {
     }
 }
 
+/// The forward transform of differences of 8-bit samples, for an even number of blocks.
+pub(crate) fn dct4x4_blocks(blocks: &mut [[i32; 16]]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::cpu::cpu_has!("avx2") {
+        for pair in blocks.as_chunks_mut::<2>().0 {
+            // SAFETY: AVX2 was just checked.
+            unsafe { super::transform_avx2::dct4x4_pair(pair) };
+        }
+        return;
+    }
+    for block in blocks {
+        dct4x4(block);
+    }
+}
+
+#[inline(always)]
 pub(crate) fn dct4x4(block: &mut [i32; 16]) {
     // differences of 8-bit samples stay below 2^28 here
     for row in block.as_chunks_mut::<4>().0 {
@@ -200,6 +218,27 @@ pub(crate) fn dct4x4(block: &mut [i32; 16]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_forward_transforms_are_equal() {
+        let mut seed = 1u32;
+        let mut difference = |most: i32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 16) as i32 % (2 * most + 1)) - most
+        };
+        for most in [1, 2, 20, 255] {
+            for round in 0..2000 {
+                let mut blocks: [[i32; 16]; 2] = core::array::from_fn(|_| core::array::from_fn(|_| difference(most)));
+                if round % 8 == 0 {
+                    blocks = blocks.map(|block| block.map(|v| if v < 0 { -most } else { most }));
+                }
+                let mut expected = blocks;
+                expected.iter_mut().for_each(super::dct4x4);
+                super::dct4x4_blocks(&mut blocks);
+                assert_eq!(blocks, expected);
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

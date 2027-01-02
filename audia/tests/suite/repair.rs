@@ -64,6 +64,71 @@ fn unknown_files_are_left_alone() {
     assert!(matches!(report.outcome, Outcome::Unrecoverable(_)));
 }
 
+const JUNK: [u8; 4096] = [0x5a; 4096];
+
+#[test]
+fn a_file_behind_foreign_bytes_is_taken_out() {
+    let mut count = 0;
+    for sample in ["wav", "aiff", "vorbis", "opus", "mp4", "matroska"]
+        .into_iter()
+        .flat_map(samples)
+    {
+        if sample.number("problems") > 0 || sample.name == UNFINISHED {
+            continue;
+        }
+        count += 1;
+        let (file, report) = repaired(&[&JUNK, &sample.data[..]].concat(), &RepairOptions::default());
+        assert_eq!(report.outcome, Outcome::Repaired, "{}", sample.name);
+        assert_eq!(kinds(&report), [ChangeKind::ForeignBytesRemoved], "{}", sample.name);
+        assert!(file == sample.data, "{}", sample.name);
+    }
+    assert!(count > 20, "{count} files");
+}
+
+#[test]
+fn a_file_in_an_archive_is_left_there() {
+    for sample in ["wav", "aiff", "vorbis", "opus", "mp4"].into_iter().flat_map(samples) {
+        let archive = [b"PK\x03\x04", &JUNK[..], &sample.data].concat();
+        let (_, report) = repaired(&archive, &RepairOptions::default());
+        assert!(matches!(report.outcome, Outcome::Unsupported(_)), "{}", sample.name);
+    }
+}
+
+#[test]
+fn a_damaged_file_behind_foreign_bytes_is_repaired() {
+    let sample = samples("wav").into_iter().find(|sample| sample.number("problems") > 0);
+    let sample = sample.unwrap();
+    let (expected, _) = repaired(&sample.data, &RepairOptions::default());
+    let (file, report) = repaired(&[&JUNK, &sample.data[..]].concat(), &RepairOptions::default());
+    assert_eq!(report.outcome, Outcome::Repaired);
+    assert_eq!(
+        kinds(&report),
+        [ChangeKind::ForeignBytesRemoved, ChangeKind::SizesCorrected]
+    );
+    assert!(file == expected);
+}
+
+#[test]
+fn an_mp4_with_a_destroyed_start_keeps_its_sound() {
+    const DESTROYED: usize = 32;
+    let mut count = 0;
+    for sample in ["mp4", "m4a"].into_iter().flat_map(samples) {
+        let tables = sample.data.windows(4).position(|bytes| bytes == b"moov").unwrap_or(0);
+        let sound = sample.data.windows(4).position(|bytes| bytes == b"mdat");
+        if sample.number("problems") > 0 || sound.is_none_or(|sound| sound > tables || sound < DESTROYED) {
+            continue;
+        }
+        let mut damaged = sample.data.clone();
+        damaged[..DESTROYED].copy_from_slice(&JUNK[..DESTROYED]);
+        let (file, report) = repaired(&damaged, &RepairOptions::default());
+        if report.outcome == Outcome::Repaired {
+            count += 1;
+            assert_eq!(decoded(&file).0, decoded(&sample.data).0, "{}", sample.name);
+        }
+    }
+    assert!(count > 0);
+}
+
 #[test]
 fn files_get_the_right_sizes() {
     let mut count = 0;

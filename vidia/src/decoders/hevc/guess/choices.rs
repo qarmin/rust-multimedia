@@ -1,6 +1,6 @@
 //! What encoders for HEVC choose, the likely first.
 
-use super::settings::{Blocks, HeaderFields, Prediction, StoredReferences};
+use super::settings::{Blocks, HeaderFields, Prediction, StoredReferences, Tiles, USUAL_QP};
 use crate::decoders::common::guessing::COMMON_SIZES;
 
 pub(super) const WIDTH_STEP: u32 = 8;
@@ -34,6 +34,41 @@ pub(super) const USUAL_BLOCKS: Blocks = Blocks {
     qp_depth: None,
     skips_transforms: false,
 };
+
+/// How the arithmetic coding of a slice begins and how the slice is cut, where a wrong form makes everything unreadable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Forms {
+    /// Those of nearly all encoders.
+    Usual,
+    /// All others that known encoders write.
+    Rare,
+}
+
+impl Forms {
+    /// Quantisers of the picture set and tiles.
+    pub(super) fn all(self, depth: u32, has_parts: bool) -> Vec<Rated<(i32, Option<Tiles>)>> {
+        const USUAL: (i32, Option<Tiles>) = (USUAL_QP, None);
+        /// `VideoToolbox` writes the first one.
+        const QPS_OF_10_BITS: [Rated<i32>; 4] = [(0, 14), (0, USUAL_QP), (1, 20), (1, 32)];
+        const QPS_OF_8_BITS: [Rated<i32>; 3] = [(0, USUAL_QP), (0, 32), (0, 20)];
+        /// Encoders of Qualcomm make tiles of 768 samples.
+        const TILES: [Rated<Option<Tiles>>; 5] = [
+            (0, None),
+            (0, Some(Tiles::Wide(768))),
+            (1, Some(Tiles::Even(2))),
+            (1, Some(Tiles::Even(3))),
+            (1, Some(Tiles::Even(4))),
+        ];
+        if self == Self::Usual {
+            return vec![(0, USUAL)];
+        }
+        let qps: &[_] = if depth > 8 { &QPS_OF_10_BITS } else { &QPS_OF_8_BITS };
+        let tiles = TILES.iter().filter(|(_, tiles)| has_parts || tiles.is_none());
+        let pairs =
+            tiles.flat_map(|&(of_tiles, tiles)| qps.iter().map(move |&(of_qp, qp)| (of_tiles + of_qp, (qp, tiles))));
+        pairs.filter(|&(_, form)| form != USUAL).collect()
+    }
+}
 
 /// Settings that encoders use.
 pub(super) fn block_settings() -> Vec<Rated<Blocks>> {
@@ -125,7 +160,7 @@ pub(super) fn too_tall(width: u32) -> u32 {
 /// All widths, with a height that is not known.
 pub(super) fn any_sizes() -> impl Iterator<Item = Rated<((u32, u32), u32)>> {
     const USUAL_WIDTH: u32 = 4096;
-    const UNCOMMON: u32 = 2;
+    const UNCOMMON: u32 = 3;
     let of_width = |count: u32| {
         let width = count * WIDTH_STEP;
         let rating = UNCOMMON + u32::from(!count.is_multiple_of(2)) + u32::from(width > USUAL_WIDTH);
@@ -141,7 +176,7 @@ pub(super) fn header_fields() -> Vec<HeaderFields> {
             let differs = |bit: u32| choice >> bit & 1 != 0;
             HeaderFields {
                 has_offsets: !differs(0),
-                has_wavefronts: differs(1),
+                has_parts: differs(1),
                 filters_across: !differs(2),
                 overrides_deblocking: differs(3),
                 has_chroma_offsets: differs(4),
@@ -171,7 +206,12 @@ pub(super) fn predictions() -> Vec<Prediction> {
     ];
     let mut found = Vec::new();
     for order_bits in ORDER_BITS {
-        for references in [StoredReferences::None, StoredReferences::Previous] {
+        for references in [
+            StoredReferences::None,
+            StoredReferences::Previous,
+            StoredReferences::PreviousOrNone,
+            StoredReferences::UpToFour,
+        ] {
             for active in ACTIVE {
                 for choice in 0..1_u32 << 6 {
                     let differs = |bit: u32| choice >> bit & 1 != 0;

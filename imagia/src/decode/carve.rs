@@ -1,5 +1,7 @@
 //! Where pictures may start inside a file whose own start is unknown or damaged.
 
+use alloc::borrow::Cow;
+
 use crate::{Format, prelude::*};
 
 const MOST: usize = 8;
@@ -10,6 +12,34 @@ pub(super) fn offsets(bytes: &[u8]) -> Vec<usize> {
         .filter(|&at| is_signature(bytes, at))
         .take(MOST)
         .collect()
+}
+
+/// The file from its picture on, when something else is in front of it: the largest one that can be read.
+pub(crate) fn from_picture<'a>(decode: &super::Decode<'_>, bytes: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+    let later = offsets(bytes).into_iter().map(|at| Cow::Borrowed(&bytes[at..]));
+    #[cfg(feature = "jpeg")]
+    let later = later.chain(
+        crate::codecs::jpeg::headless::headless(bytes)
+            .into_iter()
+            .map(Cow::Owned),
+    );
+    #[cfg(feature = "gif")]
+    let later = later.chain(crate::codecs::gif::headless::headless(bytes).map(Cow::Owned));
+    #[cfg(feature = "webp")]
+    let later = later.chain(crate::codecs::webp::rewrite::headless(bytes).map(Cow::Owned));
+    #[cfg(feature = "tiff")]
+    let later = later.chain(crate::codecs::tiff::rebase::rebased(bytes).map(Cow::Owned));
+    let mut best = None;
+    for file in later {
+        let attempt = decode.with_input(&file).partial(true);
+        let (image, _) = crate::report::separately(|| attempt.run_at_start());
+        let Ok(image) = image else { continue };
+        let area = u64::from(image.width()) * u64::from(image.height());
+        if best.as_ref().is_none_or(|&(most, _)| area > most) {
+            best = Some((area, file));
+        }
+    }
+    best.map(|(_, file)| file)
 }
 
 fn is_signature(bytes: &[u8], at: usize) -> bool {

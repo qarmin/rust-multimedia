@@ -10,7 +10,7 @@ use crate::decoders::{
         layout::Layout,
         output::Stage,
         picture::{ListEntry, Output, Reference},
-        picture_buffer::{Candidate, NewPicture, PictureBuffer, References},
+        picture_buffer::{Candidate, KnownPicture, NewPicture, PictureBuffer, References},
         picture_decoder::{PictureJob, Report, Slice, SliceSegment, Workspace},
         picture_set::PictureSet,
         planner::{Planned, PlannedSegment, PlannedSlice, RawSegment},
@@ -68,6 +68,7 @@ pub trait SequenceDecoder: Send {
     fn finish(&mut self, stage: &mut Stage);
     /// Numbers of the pictures that later ones may refer to.
     fn references(&self) -> Vec<u64>;
+    fn candidates(&self) -> Vec<KnownPicture>;
     /// Numbers of the pictures that are not done with, as later ones may refer to them or they wait to be shown.
     fn held(&self) -> Vec<u64>;
 }
@@ -151,6 +152,7 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
                 self.buffer.clear(|picture| stage.show(picture));
             }
         }
+        self.buffer.has_samples = !stage.only_checks;
         let mut references = self.buffer.find_references(header, start.order, start.is_left_out);
         let has_two_versions = set.extension(&self.sequence)?.has_two_versions(set, &self.sequence);
         self.buffer.make_room(has_two_versions, |picture| stage.show(picture));
@@ -303,7 +305,8 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
         let (workspaces, own_report) = (Arc::clone(&self.workspaces), Arc::clone(&report));
         let decode = move || {
             let pop = || workspaces.lock().unwrap_or_else(PoisonError::into_inner).pop();
-            let mut workspace = pop().unwrap_or_else(|| Workspace::new(&job.sequence));
+            let workspace = pop().filter(|workspace| workspace.work.fits(job.has_samples));
+            let mut workspace = workspace.unwrap_or_else(|| Workspace::new(&job.sequence, job.has_samples));
             job.run(&mut workspace, &own_report);
             workspaces
                 .lock()
@@ -321,6 +324,10 @@ impl<F: Format> SequenceDecoder for Pictures<F> {
 
     fn references(&self) -> Vec<u64> {
         self.buffer.references().collect()
+    }
+
+    fn candidates(&self) -> Vec<KnownPicture> {
+        self.buffer.candidates()
     }
 
     fn held(&self) -> Vec<u64> {

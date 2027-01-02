@@ -62,6 +62,8 @@ pub(super) struct Settings {
     pub(super) rows: u32,
     pub(super) adaptive_fields: bool,
     pub(super) transform_8x8: bool,
+    /// Coefficients are scaled by the matrices of the standard.
+    pub(super) has_matrices: bool,
     pub(super) direct_8x8: bool,
     pub(super) constrained_intra: bool,
     pub(super) implicit_weights: bool,
@@ -122,7 +124,7 @@ impl Settings {
     }
 
     const fn is_high(&self) -> bool {
-        self.transform_8x8 || self.format.chroma != YUV_420 || self.format.depth > 8
+        self.transform_8x8 || self.has_matrices || self.format.chroma != YUV_420 || self.format.depth > 8
     }
 
     const fn profile(&self) -> u32 {
@@ -153,8 +155,13 @@ impl Settings {
                 // no separate planes
                 bits.u(1, 0);
             }
-            // neither lossless blocks nor matrices
-            bits.ue(self.format.depth - 8).ue(self.format.depth - 8).u(2, 0);
+            // no lossless blocks
+            bits.ue(self.format.depth - 8).ue(self.format.depth - 8).u(1, 0);
+            bits.u(1, self.has_matrices.into());
+            if self.has_matrices {
+                // lists that are left out are those of the standard
+                bits.u(if self.format.chroma == YUV_444 { 12 } else { 8 }, 0);
+            }
         }
         bits.ue(header.frame_num_bits - MIN_LOG2_BITS);
         match header.order {

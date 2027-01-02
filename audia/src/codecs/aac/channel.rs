@@ -10,7 +10,7 @@ use core::ops::Range;
 use super::{
     Fault,
     bands::Bands,
-    huffman::{Codebook, Codebooks},
+    huffman::{Codebook, Codebooks, QUADS},
     prediction::{Prediction, Predictor},
     shaping::Shaping,
 };
@@ -278,7 +278,8 @@ impl Channel {
         /// Difference between the gain of a frame and the usual strength of noise.
         const NOISE_OFFSET: i32 = 90;
         const FIRST_NOISE_BITS: u32 = 9;
-        let codes = &Codebooks::get().scale;
+        let codebooks = Codebooks::get();
+        let codes = &codebooks.scale;
         let (mut scale, mut noise, mut position) = (gain, gain - NOISE_OFFSET, 0);
         let mut is_first_noise = true;
         for band in &mut self.bands[..self.windows.band_count()] {
@@ -304,7 +305,7 @@ impl Channel {
                     -position
                 }
             };
-            band.factor = (exponent as f32 / 4.0).exp2();
+            band.factor = codebooks.factor(exponent);
         }
         Ok(())
     }
@@ -339,28 +340,35 @@ impl Channel {
         let books = Codebooks::get();
         let powers = &**POWERS;
         self.spectrum.fill(0.0);
-        for (band, lines) in self.windows.coded_bands(bands) {
-            let Band { content, factor } = self.bands[band];
-            let Content::Coded(book) = content else {
-                continue;
-            };
-            let lines = &mut self.spectrum[lines];
-            read_band(
-                reader,
-                (book, &books.spectrum[usize::from(book)]),
-                powers,
-                factor,
-                lines,
-            );
-            if reader.is_overrun() {
-                return Err("a frame is cut off");
-            }
-            for Pulse { line, amount } in pulses.iter().flatten() {
-                let start = usize::from(self.windows.borders(bands)[band]);
-                if let Some(value) = line.checked_sub(start).and_then(|place| lines.get_mut(place)) {
-                    *value = with_pulse(*value, *amount, factor);
+        let borders = self.windows.borders(bands);
+        let mut contents = self.bands.iter();
+        let mut first_line = 0;
+        // Written out, because the iterator of `coded_bands` is slower where nearly every band has lines.
+        for &windows in &self.windows.groups[..self.windows.group_count] {
+            let windows = usize::from(windows);
+            for border in borders[..=self.windows.bands].windows(2) {
+                let (start, end) = (usize::from(border[0]), usize::from(border[1]));
+                let Some(&Band { content, factor }) = contents.next() else {
+                    break;
+                };
+                let Content::Coded(book) = content else {
+                    continue;
+                };
+                for window in 0..windows {
+                    let window = first_line + window * SHORT_LINES;
+                    let lines = &mut self.spectrum[window + start..window + end];
+                    read_band(reader, (book, books), powers, factor, lines);
+                    if reader.is_overrun() {
+                        return Err("a frame is cut off");
+                    }
+                    for Pulse { line, amount } in pulses.iter().flatten() {
+                        if let Some(value) = line.checked_sub(start).and_then(|place| lines.get_mut(place)) {
+                            *value = with_pulse(*value, *amount, factor);
+                        }
+                    }
                 }
             }
+            first_line += windows * SHORT_LINES;
         }
         *shared = local;
         Ok(())
@@ -379,37 +387,80 @@ pub(super) fn read_difference(reader: &mut BitReader<'_>, codes: &Codebook) -> i
 #[inline(always)]
 fn read_band(
     reader: &mut BitReader<'_>,
-    (book, codes): (u8, &Codebook),
+    (book, books): (u8, &Codebooks),
     powers: &[f32; VALUES],
     factor: f32,
     lines: &mut [f32],
 ) {
+    let codes = &books.spectrum[usize::from(book)];
     match book {
-        0 | 1 => read_quads(reader, codes, lines, |_, value| (value as f32 - 1.0) * factor),
-        2 | 3 => read_quads(reader, codes, lines, |reader, value| {
-            signed(reader, powers[value] * factor, value != 0)
+        0 | 1 => read_quads(reader, codes, lines, |_, quad| {
+            books.quads.centered[quad].map(|value| value * factor)
         }),
-        4 | 5 => read_pairs(reader, codes, lines, |_, [a, b]| {
-            [a, b].map(|value| {
+        2 | 3 => read_quads(reader, codes, lines, |ahead, quad| {
+            let (powers, ones) = (&books.quads.powers[quad], &books.quads.ones_before[quad]);
+            let signs = ahead.signs(books.quads.ones[quad]);
+            let mut values = [0.0; 4];
+            for (place, value) in values.iter_mut().enumerate() {
+                *value = signed(powers[place] * factor, signs << (ones[place] & 3));
+            }
+            values
+        }),
+        4 | 5 => read_pairs(reader, codes, lines, |_, pair| {
+            pair.map(|value| {
                 let value = value as i32 - 4;
                 powers[value.unsigned_abs() as usize].copysign(value as f32) * factor
             })
         }),
-        6..=9 => read_pairs(reader, codes, lines, |reader, [a, b]| {
-            let first = signed(reader, powers[a] * factor, a != 0);
-            [first, signed(reader, powers[b] * factor, b != 0)]
+        6..=9 => read_pairs(reader, codes, lines, |ahead, pair| {
+            let signs = ahead.pair_signs(pair);
+            [
+                signed(powers[pair[0]] * factor, signs[0]),
+                signed(powers[pair[1]] * factor, signs[1]),
+            ]
         }),
         _ => {
             for lines in lines.as_chunks_mut::<2>().0 {
                 reader.refill();
-                let pair = usize::from(codes.read(reader));
-                let (a, b) = (pair >> 5, pair & 31);
-                let first = signed(reader, 1.0, a != 0);
-                let second = signed(reader, 1.0, b != 0);
-                let first = first * powers[long_value(reader, a)] * factor;
-                *lines = [first, second * powers[long_value(reader, b)] * factor];
+                let (ahead, pair) = Ahead::read(reader, codes);
+                let pair = [pair >> 5, pair & 31];
+                let signs = ahead.pair_signs(pair);
+                let first = powers[long_value(reader, pair[0])] * factor;
+                let second = powers[long_value(reader, pair[1])] * factor;
+                *lines = [signed(first, signs[0]), signed(second, signs[1])];
             }
         }
+    }
+}
+
+/// The bits of a code together with the signs at its end.
+#[derive(Clone, Copy)]
+struct Ahead {
+    bits: u32,
+    len: u32,
+}
+
+impl Ahead {
+    /// Reads a code and returns its value, too.
+    #[inline(always)]
+    fn read(reader: &mut BitReader<'_>, codes: &Codebook) -> (Self, usize) {
+        let bits = reader.peek(u32::BITS) as u32;
+        let (value, len) = codes.read_with_len(reader);
+        (Self { bits, len }, usize::from(value))
+    }
+
+    /// The last `count` bits on top, with others behind them.
+    #[inline(always)]
+    const fn signs(self, count: u32) -> u32 {
+        self.bits << (self.len - count)
+    }
+
+    /// The signs of two values in the highest bits. Only values that are not 0 have one.
+    #[inline(always)]
+    fn pair_signs(self, [first, second]: [usize; 2]) -> [u32; 2] {
+        let first_bits = u32::from(first != 0);
+        let signs = self.signs(first_bits + u32::from(second != 0));
+        [signs, signs << first_bits]
     }
 }
 
@@ -455,15 +506,13 @@ fn read_quads(
     reader: &mut BitReader<'_>,
     codes: &Codebook,
     lines: &mut [f32],
-    value: impl Fn(&mut BitReader<'_>, usize) -> f32,
+    values: impl Fn(Ahead, usize) -> [f32; 4],
 ) {
     for lines in lines.chunks_mut(4 * CODES_AT_ONCE) {
         reader.refill();
         for lines in lines.as_chunks_mut::<4>().0 {
-            let quad = usize::from(codes.read(reader));
-            for (line, shift) in lines.iter_mut().zip([6, 4, 2, 0]) {
-                *line = value(reader, quad >> shift & 3);
-            }
+            let (ahead, quad) = Ahead::read(reader, codes);
+            *lines = values(ahead, quad & (QUADS - 1));
         }
     }
 }
@@ -473,22 +522,22 @@ fn read_pairs(
     reader: &mut BitReader<'_>,
     codes: &Codebook,
     lines: &mut [f32],
-    values: impl Fn(&mut BitReader<'_>, [usize; 2]) -> [f32; 2],
+    values: impl Fn(Ahead, [usize; 2]) -> [f32; 2],
 ) {
     for lines in lines.chunks_mut(2 * CODES_AT_ONCE) {
         reader.refill();
         for lines in lines.as_chunks_mut::<2>().0 {
-            let pair = usize::from(codes.read(reader));
-            *lines = values(reader, [pair >> 5, pair & 31]);
+            let (ahead, pair) = Ahead::read(reader, codes);
+            *lines = values(ahead, [pair >> 5, pair & 31]);
         }
     }
 }
 
+/// Gives a number the sign in the highest bit, if it is not 0.
 #[inline(always)]
-fn signed(reader: &mut BitReader<'_>, magnitude: f32, has_sign: bool) -> f32 {
-    let sign = (reader.peek(1) as u32) << 31;
-    reader.skip(u32::from(has_sign));
-    f32::from_bits(magnitude.to_bits() | if has_sign { sign } else { 0 })
+fn signed(magnitude: f32, sign: u32) -> f32 {
+    // Without a branch, because nobody can guess which numbers are 0.
+    f32::from_bits(magnitude.to_bits() | sign & u32::from(magnitude != 0.0) << 31)
 }
 
 /// A value of 16 is followed by a longer one, whose length is coded in ones.

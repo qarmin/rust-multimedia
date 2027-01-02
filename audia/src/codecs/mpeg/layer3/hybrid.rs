@@ -11,8 +11,8 @@ use super::{
 };
 use crate::{
     codecs::synthesis::{BANDS, BandSamples},
-    lanes::{LANES, Lanes},
     math::{cos, sin},
+    simd::{self, Vectors},
 };
 
 /// Lines of the spectrum in a band, and samples that come out of it.
@@ -20,16 +20,17 @@ const LINES: usize = 18;
 const HALF: usize = LINES / 2;
 const SHORT_LINES: usize = LINES / WINDOWS;
 const SHORT_SAMPLES: usize = 2 * SHORT_LINES;
-const GROUPS: usize = BANDS / LANES;
+/// Bands that are brought from one order into the other at once.
+const COLUMNS: usize = 8;
 const MIXED_BANDS: usize = MIXED_LINES / LINES;
 
-/// Second halves of the transforms of the last granule, which are added to the next one.
+/// Second halves of the transforms of the last granule, which are added to the next one, by sample and band.
 #[derive(Debug, Clone)]
-pub(super) struct Overlap([[Lanes; LINES]; GROUPS]);
+pub(super) struct Overlap([[f32; BANDS]; LINES]);
 
 impl Default for Overlap {
     fn default() -> Self {
-        Self([[Lanes::ZERO; LINES]; GROUPS])
+        Self([[0.0; BANDS]; LINES])
     }
 }
 
@@ -102,79 +103,147 @@ const fn square_root(value: f64) -> f64 {
 pub(super) fn transform(
     spectrum: &Spectrum,
     used: usize,
+    window: (Window, bool),
+    overlap: &mut Overlap,
+    out: &mut BandSamples,
+) {
+    simd::dispatch!(
+        transform_with,
+        vectors,
+        (spectrum: &Spectrum, used: usize, window: (Window, bool), overlap: &mut Overlap, out: &mut BandSamples)
+    );
+}
+
+#[inline(always)]
+fn transform_with<V: Vectors>(
+    vectors: V,
+    spectrum: &Spectrum,
+    used: usize,
     (window, is_mixed): (Window, bool),
     overlap: &mut Overlap,
     out: &mut BandSamples,
 ) {
-    let used_groups = used.div_ceil(LINES * LANES);
-    for (group, overlap) in overlap.0.iter_mut().enumerate() {
-        let samples = if group < used_groups {
-            let input = core::array::from_fn(|line| {
-                Lanes(core::array::from_fn(|lane| {
-                    spectrum[(group * LANES + lane) * LINES + line]
-                }))
-            });
-            let (mut first, mut second) = match window {
-                Window::Short => short_blocks(&input),
-                Window::Normal | Window::Start | Window::Stop => long_block(&input, window),
-            };
-            if is_mixed && group == 0 {
-                let normal = long_block(&input, Window::Normal);
-                (first, second) = (blend(&normal.0, &first), blend(&normal.1, &second));
-            }
-            let mut samples = first;
-            for (sample, end) in samples.iter_mut().zip(core::mem::replace(overlap, second)) {
-                *sample = *sample + end;
-            }
-            samples
-        } else {
-            core::mem::replace(overlap, [Lanes::ZERO; LINES])
+    let used_bands = used.div_ceil(LINES).next_multiple_of(COLUMNS);
+    let mut samples = [[0.0; BANDS]; LINES];
+    let lines = by_line(vectors, spectrum, used_bands);
+    for first_band in (0..used_bands).step_by(V::COUNT) {
+        let mut input = [vectors.splat(0.0); LINES];
+        for (input, line) in input.iter_mut().zip(&lines) {
+            *input = vectors.load_at(line, first_band);
+        }
+        let (first, mut second) = match window {
+            Window::Short => short_blocks(vectors, &input),
+            Window::Normal | Window::Start | Window::Stop => long_block(vectors, &input, window),
         };
-        let bands = &mut out[group * LANES..][..LANES];
-        for (lane, band) in bands.iter_mut().enumerate() {
-            // Every other band runs backwards in frequency.
-            let odd_sign = if lane % 2 == 0 { 1.0 } else { -1.0 };
-            for (time, pair) in band[..LINES].as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                *pair = [samples[2 * time].0[lane], samples[2 * time + 1].0[lane] * odd_sign];
+        for ((sample, first), end) in samples.iter_mut().zip(first).zip(&overlap.0) {
+            vectors.store_at(first + vectors.load_at(end, first_band), sample, first_band);
+        }
+        if is_mixed && first_band == 0 {
+            let (first, normal) = long_block(vectors, &input, Window::Normal);
+            for (index, sample) in samples.iter_mut().enumerate() {
+                let mut mixed = [0.0; COLUMNS];
+                vectors.store(first[index] + vectors.load(&overlap.0[index]), &mut mixed);
+                sample[..MIXED_BANDS].copy_from_slice(&mixed[..MIXED_BANDS]);
+                let mut lanes = [0.0; COLUMNS];
+                vectors.store(second[index], &mut mixed);
+                vectors.store(normal[index], &mut lanes);
+                mixed[..MIXED_BANDS].copy_from_slice(&lanes[..MIXED_BANDS]);
+                second[index] = vectors.load(&mixed);
             }
+        }
+        for (end, second) in overlap.0.iter_mut().zip(second) {
+            vectors.store_at(second, end, first_band);
+        }
+    }
+    for (sample, end) in samples.iter_mut().zip(&mut overlap.0) {
+        sample[used_bands..].copy_from_slice(&end[used_bands..]);
+        end[used_bands..].fill(0.0);
+    }
+    by_band(vectors, &samples, out);
+}
+
+/// The lines of the spectrum in the order line, band.
+#[inline(always)]
+fn by_line<V: Vectors>(vectors: V, spectrum: &Spectrum, bands: usize) -> [[f32; BANDS]; LINES] {
+    const WHOLE: usize = LINES / COLUMNS * COLUMNS;
+    let mut lines = [[0.0; BANDS]; LINES];
+    for first_band in (0..bands).step_by(COLUMNS) {
+        let bands = &spectrum[first_band * LINES..][..COLUMNS * LINES];
+        for start in (0..WHOLE).step_by(V::COUNT) {
+            let mut columns = [vectors.splat(0.0); COLUMNS];
+            for (column, band) in columns.iter_mut().zip(bands.as_chunks::<LINES>().0) {
+                *column = vectors.load_at(band, start);
+            }
+            let mut rows = [[0.0; COLUMNS]; COLUMNS];
+            vectors.store_columns(columns, &mut rows);
+            for (line, row) in lines[start..start + V::COUNT].iter_mut().zip(rows) {
+                line[first_band..first_band + COLUMNS].copy_from_slice(&row);
+            }
+        }
+        for (rest, line) in lines[WHOLE..].iter_mut().enumerate() {
+            for (band, to) in line[first_band..first_band + COLUMNS].iter_mut().enumerate() {
+                *to = bands[band * LINES + WHOLE + rest];
+            }
+        }
+    }
+    lines
+}
+
+/// Samples in the order band, time. Every other band runs backwards in frequency.
+#[inline(always)]
+fn by_band<V: Vectors>(vectors: V, samples: &[[f32; BANDS]; LINES], out: &mut BandSamples) {
+    const WHOLE: usize = LINES / COLUMNS * COLUMNS;
+    for first_band in (0..BANDS).step_by(V::COUNT) {
+        for start in (0..WHOLE).step_by(COLUMNS) {
+            let mut columns = [vectors.splat(0.0); COLUMNS];
+            for (column, sample) in columns.iter_mut().zip(&samples[start..]) {
+                *column = vectors.load_at(sample, first_band);
+            }
+            let mut rows = [[0.0; COLUMNS]; COLUMNS];
+            vectors.store_columns(columns, &mut rows);
+            for (band, row) in out[first_band..first_band + V::COUNT].iter_mut().zip(rows) {
+                band[start..start + COLUMNS].copy_from_slice(&row);
+            }
+        }
+    }
+    for (index, band) in out.iter_mut().enumerate() {
+        for (time, sample) in band[..LINES].iter_mut().enumerate().skip(WHOLE) {
+            *sample = samples[time][index];
+        }
+    }
+    for band in out.iter_mut().skip(1).step_by(2) {
+        for sample in band[..LINES].iter_mut().skip(1).step_by(2) {
+            *sample = -*sample;
         }
     }
 }
 
-type Block = [Lanes; LINES];
-
-/// The first bands of one block and the rest of another.
-fn blend(first: &Block, others: &Block) -> Block {
-    core::array::from_fn(|index| {
-        let mut lanes = others[index];
-        lanes.0[..MIXED_BANDS].copy_from_slice(&first[index].0[..MIXED_BANDS]);
-        lanes
-    })
-}
+type Block<V> = [<V as Vectors>::Vector; LINES];
 
 /// Both halves of a windowed transform of 18 lines.
 #[inline(always)]
-fn long_block(input: &Block, window: Window) -> (Block, Block) {
-    let lines = dct_iv_18(input);
-    let weights = &LONG_WINDOWS[window as usize];
-    let mut halves = ([Lanes::ZERO; LINES], [Lanes::ZERO; LINES]);
+fn long_block<V: Vectors>(vectors: V, input: &Block<V>, window: Window) -> (Block<V>, Block<V>) {
+    let lines = dct_iv_18(vectors, input);
+    let weight = |index: usize| vectors.splat(LONG_WINDOWS[window as usize][index]);
+    let mut halves = (lines, lines);
     for index in 0..HALF {
-        halves.0[index] = lines[HALF + index] * weights[index];
-        halves.0[HALF + index] = -lines[LINES - 1 - index] * weights[HALF + index];
-        halves.1[index] = -lines[HALF - 1 - index] * weights[LINES + index];
-        halves.1[HALF + index] = -lines[index] * weights[LINES + HALF + index];
+        halves.0[index] = lines[HALF + index] * weight(index);
+        halves.0[HALF + index] = -lines[LINES - 1 - index] * weight(HALF + index);
+        halves.1[index] = -lines[HALF - 1 - index] * weight(LINES + index);
+        halves.1[HALF + index] = -lines[index] * weight(LINES + HALF + index);
     }
     halves
 }
 
 /// Three transforms of 6 lines, one after the other in the middle of the time of a long one.
 #[inline(always)]
-fn short_blocks(input: &Block) -> (Block, Block) {
-    let mut samples = [Lanes::ZERO; 2 * LINES];
+fn short_blocks<V: Vectors>(vectors: V, input: &Block<V>) -> (Block<V>, Block<V>) {
+    let zero = vectors.splat(0.0);
+    let mut samples = [zero; 2 * LINES];
     for window in 0..WINDOWS {
-        let lines: [Lanes; SHORT_LINES] = core::array::from_fn(|index| {
+        let lines: [V::Vector; SHORT_LINES] = core::array::from_fn(|index| {
             let row = &SHORT_COSINES[index];
-            let term = |line: usize| input[WINDOWS * line + window] * row[line];
+            let term = |line: usize| input[WINDOWS * line + window] * vectors.splat(row[line]);
             (term(0) + term(1)) + (term(2) + term(3)) + (term(4) + term(5))
         });
         let out = &mut samples[SHORT_LINES * (window + 1)..][..SHORT_SAMPLES];
@@ -184,21 +253,21 @@ fn short_blocks(input: &Block) -> (Block, Block) {
                 3..9 => -lines[8 - index],
                 _ => -lines[index - 9],
             };
-            *out = *out + value * SHORT_WINDOW[index];
+            *out = *out + value * vectors.splat(SHORT_WINDOW[index]);
         }
     }
     let [first, second] = samples.as_chunks().0 else {
-        return ([Lanes::ZERO; LINES], [Lanes::ZERO; LINES]);
+        return ([zero; LINES], [zero; LINES]);
     };
     (*first, *second)
 }
 
 /// Cosine transform of type IV, `X[n]` is the sum of `x[k] * cos(pi / 72 * (2 * n + 1) * (2 * k + 1))`.
 #[inline(always)]
-fn dct_iv_18(input: &Block) -> Block {
-    let weighted = core::array::from_fn(|line| input[line] * PRE_TWIDDLES[line]);
-    let mut output = dct_18(&weighted);
-    output[0] = output[0] * 0.5;
+fn dct_iv_18<V: Vectors>(vectors: V, input: &Block<V>) -> Block<V> {
+    let weighted = core::array::from_fn(|line| input[line] * vectors.splat(PRE_TWIDDLES[line]));
+    let mut output = dct_18(vectors, &weighted);
+    output[0] = output[0] * vectors.splat(0.5);
     for index in 1..LINES {
         output[index] = output[index] - output[index - 1];
     }
@@ -207,16 +276,16 @@ fn dct_iv_18(input: &Block) -> Block {
 
 /// Cosine transform of type II, made of two of half the length.
 #[inline(always)]
-fn dct_18(input: &Block) -> Block {
-    let mut sums = [Lanes::ZERO; HALF];
-    let mut differences = [Lanes::ZERO; HALF];
+fn dct_18<V: Vectors>(vectors: V, input: &Block<V>) -> Block<V> {
+    let mut sums = [input[0]; HALF];
+    let mut differences = sums;
     for index in 0..HALF {
         let (first, last) = (input[index], input[LINES - 1 - index]);
         sums[index] = first + last;
-        differences[index] = (first - last) * HALF_SECANTS[index];
+        differences[index] = (first - last) * vectors.splat(HALF_SECANTS[index]);
     }
-    let (even, odd) = (dct_9(&sums), dct_9(&differences));
-    let mut output = [Lanes::ZERO; LINES];
+    let (even, odd) = (dct_9(vectors, &sums), dct_9(vectors, &differences));
+    let mut output = *input;
     for index in 0..HALF - 1 {
         output[2 * index] = even[index];
         output[2 * index + 1] = odd[index] + odd[index + 1];
@@ -228,7 +297,7 @@ fn dct_18(input: &Block) -> Block {
 
 /// Cosine transform of type II of 9 values: `X[n]` is the sum of `x[k] * cos(pi / 18 * n * (2 * k + 1))`.
 #[inline(always)]
-fn dct_9(x: &[Lanes; HALF]) -> [Lanes; HALF] {
+fn dct_9<V: Vectors>(vectors: V, x: &[V::Vector; HALF]) -> [V::Vector; HALF] {
     const fn cosine(tens_of_degrees: u32) -> f32 {
         cos(PI / 18.0 * tens_of_degrees as f64) as f32
     }
@@ -240,23 +309,30 @@ fn dct_9(x: &[Lanes; HALF]) -> [Lanes; HALF] {
     const C7: f32 = cosine(7);
     const C8: f32 = cosine(8);
 
+    let (c1, c2, c3, c4) = (
+        vectors.splat(C1),
+        vectors.splat(C2),
+        vectors.splat(C3),
+        vectors.splat(C4),
+    );
+    let (c5, c7, c8) = (vectors.splat(C5), vectors.splat(C7), vectors.splat(C8));
     let middle = x[4];
-    let [a0, a1, a2, a3]: [Lanes; 4] = core::array::from_fn(|k| x[k] + x[8 - k]);
-    let [b0, b1, b2, b3]: [Lanes; 4] = core::array::from_fn(|k| x[k] - x[8 - k]);
+    let [a0, a1, a2, a3]: [V::Vector; 4] = core::array::from_fn(|k| x[k] + x[8 - k]);
+    let [b0, b1, b2, b3]: [V::Vector; 4] = core::array::from_fn(|k| x[k] - x[8 - k]);
     let outer = a0 + a2 + a3;
     let inner = a1 + middle;
-    let half = a1 * 0.5;
-    let b1 = b1 * C3;
+    let half = a1 * vectors.splat(0.5);
+    let b1 = b1 * c3;
     [
         outer + inner,
-        b0 * C1 + b1 + b2 * C5 + b3 * C7,
-        a0 * C2 + half - a2 * C8 - a3 * C4 - middle,
-        (b0 - b2 - b3) * C3,
-        a0 * C4 - half - a2 * C2 + a3 * C8 + middle,
-        b0 * C5 - b1 - b2 * C7 + b3 * C1,
-        outer * 0.5 - inner,
-        b0 * C7 - b1 + b2 * C1 - b3 * C5,
-        a0 * C8 - half + a2 * C4 - a3 * C2 + middle,
+        b0 * c1 + b1 + b2 * c5 + b3 * c7,
+        a0 * c2 + half - a2 * c8 - a3 * c4 - middle,
+        (b0 - b2 - b3) * c3,
+        a0 * c4 - half - a2 * c2 + a3 * c8 + middle,
+        b0 * c5 - b1 - b2 * c7 + b3 * c1,
+        outer * vectors.splat(0.5) - inner,
+        b0 * c7 - b1 + b2 * c1 - b3 * c5,
+        a0 * c8 - half + a2 * c4 - a3 * c2 + middle,
     ]
 }
 

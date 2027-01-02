@@ -13,7 +13,7 @@ use crate::decoders::{
         sequence::Sequence,
         sequence_decoder::{self, PictureStart, SegmentData, SequenceDecoder},
         slice_header::{Segment, SliceHeader, SliceStart},
-        stand_in::{DamagedSlice, stand_in},
+        stand_in::{DamagedSlice, Demand, Moment, demand, stand_in},
         unit::{Fields, UnitHeader, kind, part_ends, payload, payload_and_preventions},
     },
 };
@@ -118,9 +118,14 @@ impl StreamDecoder {
 
     /// See [`VideoDecoder::stand_in`](crate::decoders::common::VideoDecoder::stand_in); the picture of these units has to be the last
     /// one that was checked.
-    pub fn stand_in<'a>(&self, units: impl Iterator<Item = (u64, &'a [u8])>) -> Option<(Vec<Vec<u8>>, StandIn)> {
+    pub fn stand_in<'a>(&'a self, units: impl Iterator<Item = (u64, &'a [u8])>) -> Option<(Vec<Vec<u8>>, StandIn)> {
+        stand_in(&self.slices(units))
+    }
+
+    /// Those of these units that can be read.
+    fn slices<'a>(&'a self, units: impl Iterator<Item = (u64, &'a [u8])>) -> Vec<DamagedSlice<'a>> {
         let read = |(offset, unit): (u64, &'a [u8])| {
-            let header = UnitHeader::parse(unit).filter(|header| header.layer == 0 && header.kind <= kind::RASL_R)?;
+            let header = UnitHeader::parse(unit).filter(|header| header.layer == 0 && header.is_slice())?;
             let payload = payload(unit);
             let start = SliceStart::parse(&payload, header).ok()?;
             let set = find(&self.picture_sets, start.picture_set).ok()?;
@@ -128,6 +133,7 @@ impl StreamDecoder {
             let segment = Segment::parse(&payload, header, &sequence, &set).ok()?;
             Some(DamagedSlice {
                 unit,
+                header,
                 payload,
                 segment,
                 sequence,
@@ -135,8 +141,44 @@ impl StreamDecoder {
                 trace: self.stage.traces().iter().find(|trace| trace.offset == offset),
             })
         };
-        let slices: Vec<_> = units.filter_map(read).collect();
-        stand_in(&slices)
+        units.filter_map(read).collect()
+    }
+
+    /// See [`VideoDecoder::references`](crate::decoders::common::VideoDecoder::references). Units that have other references are told with
+    /// their number.
+    pub fn demand<'a>(&'a self, units: &[(u64, &'a [u8])], pts: Option<i64>) -> (Demand, Vec<(usize, Vec<u8>)>) {
+        let slices = self.slices(units.iter().copied());
+        let first = slices
+            .iter()
+            .find_map(|slice| Some((slice, slice.segment.header.as_ref()?)));
+        // nothing of it can be read
+        let Some((slice, header)) = first else {
+            return (Demand::Unmet, Vec::new());
+        };
+        let unit = slice.header;
+        let is_restart = unit.is_random_access() && (self.is_start || unit.is_idr() || unit.is_bla());
+        if is_restart || unit.is_skipped_leading() && self.skips_leading && !self.is_start {
+            return (Demand::Met, Vec::new());
+        }
+        let known = self
+            .pictures
+            .as_ref()
+            .map_or(Vec::new(), |(_, pictures)| pictures.candidates());
+        let moment = Moment {
+            order: next_order(self.previous_order, header.order_lsb, slice.sequence.log2_order_modulus),
+            pts,
+            is_random_access: unit.is_random_access(),
+        };
+        let demand = demand(&slices, &known, moment);
+        let Demand::With(references) = &demand else {
+            return (demand, Vec::new());
+        };
+        let place = |slice: &DamagedSlice<'_>| units.iter().position(|(_, unit)| std::ptr::eq(*unit, slice.unit));
+        let changed = slices
+            .iter()
+            .filter_map(|slice| Some((place(slice)?, slice.with_references(references))));
+        let changed = changed.collect();
+        (demand, changed)
     }
 
     pub const fn leave_out_samples(&mut self) {

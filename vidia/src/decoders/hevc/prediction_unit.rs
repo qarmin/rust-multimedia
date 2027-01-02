@@ -2,7 +2,7 @@
 //! 8.5.3.3.
 
 use crate::decoders::hevc::{
-    blend::{Target, average, store_mean, store_one, store_weighted, store_weighted_pair},
+    blend::{Target, average, copy, store_mean, store_one, store_weighted, store_weighted_pair},
     coding_unit::CodingUnit,
     context_tables::context,
     current_picture::gather,
@@ -29,16 +29,18 @@ impl<F: Format> SliceDecoder<'_, F> {
             part,
         };
         let is_merged = is_skipped || self.arithmetic.bin(context::MERGE);
-        let mut motion = if is_merged {
+        let mut motion;
+        if is_merged {
             let index = self.parse_merge_index();
-            if self.work.has_motion {
+            motion = if self.work.has_motion {
                 self.merge(unit, &block, index)
             } else {
                 Motion::UNKNOWN
-            }
+            };
         } else {
-            self.parse_motion(unit, &block)?
-        };
+            motion = Motion::NONE;
+            self.parse_motion(unit, &block, &mut motion)?;
+        }
         if self.work.has_motion {
             self.limit_references(&block, &mut motion);
         }
@@ -55,7 +57,9 @@ impl<F: Format> SliceDecoder<'_, F> {
         (1..last).find(|_| !self.arithmetic.bypass()).unwrap_or(last)
     }
 
-    fn parse_motion(&mut self, unit: &CodingUnit, block: &PredictionBlock) -> Outcome<Motion> {
+    /// Fills `motion`, which is that of no prediction before. It is not returned in an [`Outcome`], because the processor
+    /// would have to wait until the small writes to it are done before it could copy it as a whole.
+    fn parse_motion(&mut self, unit: &CodingUnit, block: &PredictionBlock, motion: &mut Motion) -> Outcome<()> {
         const LAST_DIRECTION_CONTEXT: usize = 4;
         let header = self.slice.header;
         let mut uses = [true, false];
@@ -67,7 +71,6 @@ impl<F: Format> SliceDecoder<'_, F> {
                 uses = [false, true];
             }
         }
-        let mut motion = Motion::NONE;
         let mut differences = [(0, 0); 2];
         let mut uses_second = [false; 2];
         for list in 0..2 {
@@ -81,7 +84,8 @@ impl<F: Format> SliceDecoder<'_, F> {
             uses_second[list] = self.arithmetic.bin(context::PREDICTOR);
         }
         if !self.work.has_motion {
-            return Ok(Motion::UNKNOWN);
+            *motion = Motion::UNKNOWN;
+            return Ok(());
         }
         for list in 0..2 {
             if uses[list] {
@@ -96,7 +100,7 @@ impl<F: Format> SliceDecoder<'_, F> {
                 motion.slots[list] = self.slot(list, reference);
             }
         }
-        Ok(motion)
+        Ok(())
     }
 
     /// `ref_idx_l0` and `ref_idx_l1`
@@ -173,10 +177,12 @@ impl<F: Format> SliceDecoder<'_, F> {
             };
             let depth = sequence.depths[usize::from(plane > 0)];
             let weights = self.slice.header.weights.as_ref();
-            let places = [0, 1].map(|list| {
+            let place = |list: usize| {
                 let place = || Place::new(block, motion.vectors[list], plane, (size.across, size.down));
                 motion.uses(list).then(place)
-            });
+            };
+            // `map` of an array moves the values as a whole, for which the processor has to wait for the writes before
+            let places = [place(0), place(1)];
             // the samples themselves are the prediction, or their mean
             let is_direct = weights.is_none() && places.iter().flatten().all(|place| place.fraction.is_none());
             for (list, place) in places.iter().enumerate() {
@@ -201,10 +207,11 @@ impl<F: Format> SliceDecoder<'_, F> {
                     };
                     if is_direct {
                         let target = target(&mut self.work.planes[plane], block, depth);
+                        let samples = &source.samples[source.start..];
                         if list == 1 && motion.uses(0) {
-                            average(target, block_size, &source.samples[source.start..], source.stride);
+                            average(target, block_size, samples, source.stride);
                         } else {
-                            copy(source, block_size, target);
+                            copy(target, block_size, samples, source.stride);
                         }
                         continue;
                     }
@@ -287,14 +294,6 @@ impl Place {
                 y: fraction_y,
             },
         }
-    }
-}
-
-/// Copies a block whose vector has no fraction.
-fn copy<S: Sample>(source: Source<'_, S>, size: BlockSize, Target { samples, stride, .. }: Target<'_, S>) {
-    let from = source.samples[source.start..].chunks(source.stride);
-    for (from, to) in from.zip(samples.chunks_mut(stride)).take(size.height) {
-        to[..size.width].copy_from_slice(&from[..size.width]);
     }
 }
 

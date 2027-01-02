@@ -16,7 +16,7 @@ use picture::decode;
 
 use super::{TABLES, header::Refusal, vop::end_of_picture};
 use crate::decoders::common::{
-    VideoDecoder,
+    Shade, VideoDecoder,
     blocks::{
         bits::BitReader,
         picture::{Plane, to_frame},
@@ -58,6 +58,8 @@ pub struct H263Decoder {
     end: Option<u64>,
     /// See [`VideoDecoder::only_check`].
     only_checks: bool,
+    /// See [`VideoDecoder::shade_unknown`].
+    unknown: Option<Shade>,
 }
 
 impl H263Decoder {
@@ -70,6 +72,7 @@ impl H263Decoder {
             ready: VecDeque::new(),
             end: None,
             only_checks: false,
+            unknown: None,
         }
     }
 
@@ -96,13 +99,17 @@ impl VideoDecoder for H263Decoder {
         let size = (header.width, header.height);
         self.limits.check_frame_size(size.0, size.1)?;
         let past = self.reference.as_ref().filter(|reference| reference.size == size);
+        let shaded = self.unknown.filter(|_| past.is_none()).map(|shade| {
+            let planes = Plane::of_macroblocks((header.columns(), header.rows()), false);
+            planes.map(|plane| plane.shaded(shade))
+        });
+        let past = past.map(|reference| &reference.planes).or(shaded.as_ref());
         if past.is_none() && !header.is_intra {
             return Err(Error::Malformed {
                 what: "H.263 picture without the one it is predicted from",
                 offset,
             });
         }
-        let past = past.map(|reference| &reference.planes);
         let (planes, result) = decode(&TABLES, &header, self.dialect, past, &mut bits, !self.only_checks);
         self.end = end_of_picture(result, &bits).map(|bits| offset + bits.div_ceil(8) as u64);
         let mut frame = to_frame(&planes, size, Chroma::Yuv420, ColorInfo::default());
@@ -121,6 +128,10 @@ impl VideoDecoder for H263Decoder {
 
     fn only_check(&mut self) {
         self.only_checks = true;
+    }
+
+    fn shade_unknown(&mut self, shade: Shade) {
+        self.unknown = Some(shade);
     }
 
     fn flush(&mut self) -> Result<()> {

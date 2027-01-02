@@ -1,7 +1,7 @@
 //! The uncompressed header, VP9 bitstream specification, sections 6.2 and 7.2.
 
 use super::{block::Interpolation, segmentation::Segmentation};
-use crate::decoders::common::bit_reader::BitReader;
+use crate::decoders::common::{bit_reader::BitReader, bit_writer::BitWriter};
 
 const FRAME_MARKER: u32 = 2;
 const SYNC_CODE: u32 = 0x49_83_42;
@@ -10,6 +10,7 @@ const COLOR_SPACE_BT601: u8 = 1;
 const MIN_TILE_SUPERBLOCKS: usize = 4;
 const MAX_TILE_SUPERBLOCKS: usize = 64;
 const SUPERBLOCK_LOG2: usize = 6;
+const COMPRESSED_SIZE_BITS: u32 = 16;
 /// Interpolation filters in the order of their numbers in the header.
 const INTERPOLATIONS: [Interpolation; 4] = [
     Interpolation::Smooth,
@@ -140,6 +141,8 @@ pub(super) struct FrameHeader {
     pub(super) tile_rows_log2: usize,
     /// Bytes of the compressed header.
     pub(super) compressed_size: usize,
+    /// The byte and the bit in it from which on that number is written.
+    pub(super) compressed_size_place: [usize; 2],
 }
 
 impl FrameHeader {
@@ -149,6 +152,11 @@ impl FrameHeader {
 
     pub(super) fn is_independent(&self) -> bool {
         self.is_intra() || self.is_resilient
+    }
+
+    /// Number of the kept probabilities that the frame starts with and may replace.
+    pub(super) fn used_context(&self) -> usize {
+        if self.is_independent() { 0 } else { self.context }
     }
 }
 
@@ -360,6 +368,23 @@ impl Dependence {
 }
 
 impl Persistent {
+    /// The header that shows a stored frame and nothing else.
+    pub(super) fn show(&self, slot: usize) -> Vec<u8> {
+        let Format {
+            bit_depth, subsampling, ..
+        } = self.format;
+        let has_other_subsampling = subsampling != [1, 1];
+        let mut bits = BitWriter::default();
+        bits.u(2, FRAME_MARKER);
+        bits.u(1, has_other_subsampling.into());
+        bits.u(1, (bit_depth > 8).into());
+        if has_other_subsampling && bit_depth > 8 {
+            bits.u(1, 0);
+        }
+        bits.u(1, 1).u(3, slot as u32);
+        bits.align(false).take()
+    }
+
     /// Reads the header of a frame and changes what it passes on to later frames.
     pub(super) fn read_header(&mut self, data: &[u8], stored: &StoredSizes) -> Result<(Header, usize), &'static str> {
         let bits = &mut BitReader::new(data);
@@ -412,7 +437,8 @@ impl Persistent {
         self.segmentation.read(bits);
         let tile_columns_log2 = read_tile_columns_log2(bits, dependence.size.columns());
         let tile_rows_log2 = if bits.flag() { 1 + bits.read(1) as usize } else { 0 };
-        let compressed_size = bits.read(16) as usize;
+        let compressed_size_place = [bits.position() / 8, bits.position() % 8];
+        let compressed_size = bits.read(COMPRESSED_SIZE_BITS) as usize;
         if bits.is_overread() {
             return Err(TRUNCATED);
         }
@@ -448,6 +474,7 @@ impl Persistent {
             tile_columns_log2,
             tile_rows_log2,
             compressed_size,
+            compressed_size_place,
         };
         Ok((Header::Frame(Box::new(header)), end / 8))
     }

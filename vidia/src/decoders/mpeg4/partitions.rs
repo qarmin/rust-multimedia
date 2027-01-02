@@ -41,25 +41,34 @@ struct Macroblock {
 
 impl Decoding<'_> {
     pub(super) fn run_partitioned(&mut self) -> Result<(), Fault> {
-        let mut start = 0;
+        let mut first = 0;
+        let mut first_fault = Ok(());
+        while let Err((index, what)) = self.packets(first) {
+            first_fault = first_fault.and(Err(what));
+            let Some(next) = self.resume(index) else {
+                return first_fault;
+            };
+            first = next;
+        }
+        first_fault.and(self.finish())
+    }
+
+    /// Decodes up to the end of the picture, or returns the macroblock that cannot be read and the reason.
+    fn packets(&mut self, mut start: usize) -> Result<(), (usize, Fault)> {
         loop {
             if interrupt::requested() {
-                return Err(interrupt::STOPPED);
+                return Err((start, interrupt::STOPPED));
             }
-            let result = self.partitioned_packet(start);
-            // neighbours count as decoded from the first part on, but only the last one brings their samples
-            let end = match &result {
-                Ok(end) | Err((end, _)) => *end,
-            };
-            self.states[end..].fill(Status::default());
-            result.map_err(|(_, fault)| fault)?;
+            let end = self.partitioned_packet(start)?;
             if end == self.states.len() {
-                return self.finish();
+                return Ok(());
             }
+            // neighbours count as decoded from the first part on, but only the last one brings their samples
+            self.states[end..].fill(Status::default());
             if !self.skip_marker() {
-                return Err("video packet without a marker behind it");
+                return Err((end, "video packet without a marker behind it"));
             }
-            self.start_packet(end)?;
+            self.start_packet(end).map_err(|fault| (end, fault))?;
             start = end;
         }
     }

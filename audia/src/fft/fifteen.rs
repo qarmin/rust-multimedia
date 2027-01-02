@@ -81,8 +81,8 @@ fn all_columns<V: Vectors>(vectors: V, columns: usize, re: &mut [f32], im: &mut 
         }
         let x = fifteen(vectors, x);
         for (row, [real, imaginary]) in x.into_iter().enumerate() {
-            vectors.store(real, &mut re[row * columns + at..]);
-            vectors.store(imaginary, &mut im[row * columns + at..]);
+            vectors.store_at(real, re, row * columns + at);
+            vectors.store_at(imaginary, im, row * columns + at);
         }
     }
 }

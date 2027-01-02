@@ -1,6 +1,8 @@
 //! Pictures of whole macroblocks in 8 bits, and copying blocks out of them for motion compensation.
 
 use super::Block;
+#[cfg(any(feature = "mpeg2", feature = "mpeg4"))]
+use crate::decoders::common::Shade;
 use crate::decoders::common::{
     bytes::{Bytes, add_row, put_row},
     media::{self, Chroma, ColorInfo, Frame},
@@ -22,6 +24,22 @@ impl Plane {
             samples: vec![0; width * height],
             width,
             height,
+        }
+    }
+
+    /// Luma and both planes of chroma, which is half as wide and high, for this many macroblocks.
+    #[cfg(feature = "mpeg4")]
+    pub fn of_macroblocks((columns, rows): (usize, usize), has_samples: bool) -> [Self; 3] {
+        let new = if has_samples { Self::new } else { Self::without_samples };
+        [MACROBLOCK, MACROBLOCK / 2, MACROBLOCK / 2].map(|size| new(columns * size, rows * size))
+    }
+
+    /// Of a picture of which nothing is known.
+    #[cfg(any(feature = "mpeg2", feature = "mpeg4"))]
+    pub fn shaded(&self, shade: Shade) -> Self {
+        Self {
+            samples: vec![shade.sample(u8::BITS) as u8; self.width * self.height],
+            ..*self
         }
     }
 

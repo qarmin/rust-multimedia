@@ -1,9 +1,12 @@
 //! Settings of an encoder for HEVC as far as the parameter sets tell them, and writing these sets.
 
-use crate::decoders::common::bit_writer::{BitWriter, escape};
+use crate::decoders::{
+    common::bit_writer::{BitWriter, escape},
+    hevc::reference_set::{Entry, ReferenceSet},
+};
 
-/// Quantiser in the picture parameter set that encoders write without thinking about it.
-const USUAL_QP: i32 = 26;
+/// Quantiser in the picture parameter set that takes no bits, which most encoders write.
+pub(super) const USUAL_QP: i32 = 26;
 /// Added to the quantiser of chroma in 4:4:4 by x265, the encoder of nearly all such files.
 const CHROMA_OFFSET_OF_444: i32 = 6;
 /// Among the formats of chroma.
@@ -29,7 +32,8 @@ pub(super) struct Blocks {
 #[expect(clippy::struct_excessive_bools, reason = "independent flags of the format")]
 pub(super) struct HeaderFields {
     pub(super) has_offsets: bool,
-    pub(super) has_wavefronts: bool,
+    /// The places of parts that can be decoded side by side: rows of tree blocks, or tiles.
+    pub(super) has_parts: bool,
     pub(super) filters_across: bool,
     pub(super) overrides_deblocking: bool,
     pub(super) has_chroma_offsets: bool,
@@ -38,7 +42,7 @@ pub(super) struct HeaderFields {
 impl HeaderFields {
     pub(super) const USUAL: Self = Self {
         has_offsets: true,
-        has_wavefronts: false,
+        has_parts: false,
         filters_across: true,
         overrides_deblocking: false,
         has_chroma_offsets: false,
@@ -51,6 +55,40 @@ pub(super) enum StoredReferences {
     /// Every slice describes them itself.
     None,
     Previous,
+    /// Encoders of Qualcomm have a second choice with none at all.
+    PreviousOrNone,
+    /// The four before in the first choice and one more in each behind it, as `VideoToolbox` writes without reordering.
+    UpToFour,
+}
+
+impl StoredReferences {
+    /// How many pictures right before each choice has.
+    const fn counts(self) -> &'static [i32] {
+        match self {
+            Self::None => &[],
+            Self::Previous => &[1],
+            Self::PreviousOrNone => &[1, 0],
+            Self::UpToFour => &[4, 1, 2, 3],
+        }
+    }
+}
+
+/// How the picture is cut into tiles, which is all in columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tiles {
+    /// So many samples wide, the last one takes the rest.
+    Wide(u32),
+    /// So many of about the same width.
+    Even(u32),
+}
+
+impl Tiles {
+    const fn columns(self, picture_width: u32) -> u32 {
+        match self {
+            Self::Wide(width) => picture_width.div_ceil(width),
+            Self::Even(count) => count,
+        }
+    }
 }
 
 /// What only slices need that are predicted from other pictures.
@@ -111,6 +149,17 @@ impl Samples {
         filter_offsets: [0; 2],
     };
 
+    /// What `VideoToolbox` writes, the encoder of iPhones and Macs.
+    const fn of_apple(depth: u32) -> Self {
+        const CR_OFFSET_OF_10_BITS: i32 = -12;
+        Self {
+            has_matrices: true,
+            smooths_strongly: false,
+            chroma_offsets: [0, if depth > 8 { CR_OFFSET_OF_10_BITS } else { 0 }],
+            ..Self::USUAL
+        }
+    }
+
     pub(super) const fn of_format(chroma_format: u32) -> Self {
         let offset = if chroma_format == 3 { CHROMA_OFFSET_OF_444 } else { 0 };
         Self {
@@ -131,6 +180,9 @@ pub(super) struct Settings {
     pub(super) chroma_format: u32,
     pub(super) depth: u32,
     pub(super) blocks: Blocks,
+    pub(super) initial_qp: i32,
+    /// Without them the parts of a slice are its rows.
+    pub(super) tiles: Option<Tiles>,
     pub(super) header: HeaderFields,
     pub(super) prediction: Prediction,
     pub(super) samples: Samples,
@@ -143,6 +195,40 @@ impl Settings {
     pub(super) fn coded_size(&self) -> (u32, u32) {
         let step = self.alignment.max(1 << self.blocks.smallest_coding);
         (self.size.0.next_multiple_of(step), self.size.1.next_multiple_of(step))
+    }
+
+    /// Whether the headers are those that `VideoToolbox` writes. Together no other known encoder has these.
+    const fn is_of_apple(&self) -> bool {
+        const ORDER_BITS: u32 = 11;
+        const TREE: u32 = 5;
+        self.prediction.order_bits == ORDER_BITS
+            && self.blocks.tree == TREE
+            && self.chroma_format == 1
+            && self.has_wavefronts()
+            && !self.header.filters_across
+            && !self.blocks.hides_signs
+    }
+
+    /// With the samples to begin with that the encoder mostly writes.
+    pub(super) const fn with_usual_samples(self) -> Self {
+        let samples = if self.is_of_apple() {
+            Samples::of_apple(self.depth)
+        } else {
+            self.samples
+        };
+        Self { samples, ..self }
+    }
+
+    /// Every row of tree blocks is a part of its own.
+    pub(super) const fn has_wavefronts(&self) -> bool {
+        self.header.has_parts && self.tiles.is_none()
+    }
+
+    pub(super) const fn tile_columns(&self) -> Option<u32> {
+        match self.tiles {
+            Some(tiles) => Some(tiles.columns(self.size.0)),
+            None => None,
+        }
     }
 
     /// Profile, compatibility and level.
@@ -237,10 +323,7 @@ impl Settings {
         bits.u(1, u32::from(self.prediction.has_asymmetric))
             .u(1, u32::from(self.header.has_offsets))
             .u(1, 0);
-        match self.prediction.references {
-            StoredReferences::None => bits.ue(0),
-            StoredReferences::Previous => bits.ue(1).ue(1).ue(0).ue(0).u(1, 1),
-        };
+        self.write_stored_references(&mut bits);
         bits.u(1, u32::from(self.prediction.has_long_term));
         if self.prediction.has_long_term {
             bits.ue(0);
@@ -249,6 +332,42 @@ impl Settings {
         // no additional information and no extension
         bits.u(1, u32::from(self.samples.smooths_strongly)).u(1, 0).u(1, 0);
         unit(0x42, &mut bits)
+    }
+
+    fn write_stored_references(&self, bits: &mut BitWriter) {
+        let counts = self.prediction.references.counts();
+        bits.ue(counts.len() as u32);
+        for (index, &count) in counts.iter().enumerate() {
+            let entry = |distance: i32| Entry {
+                distance: -distance,
+                is_used: true,
+            };
+            let set = ReferenceSet {
+                before: (1..=count).map(entry).collect(),
+                ..ReferenceSet::default()
+            };
+            set.write(bits, index > 0);
+        }
+    }
+
+    fn write_tiles(&self, bits: &mut BitWriter) {
+        let (Some(tiles), Some(columns)) = (self.tiles, self.tile_columns()) else {
+            return;
+        };
+        bits.ue(columns - 1).ue(0);
+        match tiles {
+            Tiles::Even(_) => {
+                bits.u(1, 1);
+            }
+            Tiles::Wide(width) => {
+                bits.u(1, 0);
+                for _ in 1..columns {
+                    bits.ue((width >> self.blocks.tree) - 1);
+                }
+            }
+        }
+        // the filter goes over their edges
+        bits.u(1, 1);
     }
 
     fn picture_set(&self) -> Vec<u8> {
@@ -260,7 +379,7 @@ impl Settings {
             .u(1, u32::from(prediction.has_context_choice))
             .ue(prediction.active[0] - 1)
             .ue(prediction.active[1] - 1)
-            .se(USUAL_QP - 26)
+            .se(self.initial_qp - USUAL_QP)
             .u(1, u32::from(samples.constrains_intra))
             .u(1, u32::from(blocks.skips_transforms))
             .u(1, u32::from(blocks.qp_depth.is_some()));
@@ -272,10 +391,15 @@ impl Settings {
             .u(1, u32::from(header.has_chroma_offsets))
             .u(1, u32::from(prediction.weights[0]))
             .u(1, u32::from(prediction.weights[1]));
-        // blocks without loss, tiles
-        bits.u(1, 0).u(1, 0);
-        bits.u(1, u32::from(header.has_wavefronts))
-            .u(1, u32::from(header.filters_across));
+        // no blocks without loss; a single tile is none
+        let has_tiles = self.tile_columns().is_some_and(|columns| columns > 1);
+        bits.u(1, 0)
+            .u(1, u32::from(has_tiles))
+            .u(1, u32::from(self.has_wavefronts()));
+        if has_tiles {
+            self.write_tiles(&mut bits);
+        }
+        bits.u(1, u32::from(header.filters_across));
         let is_unusual = samples.leaves_edges || samples.filter_offsets != [0; 2];
         bits.u(1, u32::from(header.overrides_deblocking || is_unusual));
         if header.overrides_deblocking || is_unusual {
@@ -306,69 +430,4 @@ fn unit(header: u8, bits: &mut BitWriter) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::decoders::hevc::{picture_set::PictureSet, sequence::Sequence, unit::payload};
-
-    #[test]
-    fn sets_say_what_the_settings_do() {
-        let settings = Settings {
-            size: (1920, 1080),
-            is_height_known: true,
-            alignment: 16,
-            chroma_format: 1,
-            depth: 10,
-            blocks: Blocks {
-                tree: 5,
-                smallest_coding: 3,
-                largest_transform: 5,
-                depth_intra: 1,
-                hides_signs: true,
-                qp_depth: Some(1),
-                skips_transforms: false,
-            },
-            header: HeaderFields {
-                has_offsets: true,
-                has_wavefronts: true,
-                filters_across: true,
-                overrides_deblocking: true,
-                has_chroma_offsets: false,
-            },
-            prediction: Prediction {
-                references: StoredReferences::Previous,
-                active: [3, 2],
-                ..Prediction::USUAL
-            },
-            samples: Samples {
-                has_matrices: true,
-                smooths_strongly: false,
-                constrains_intra: true,
-                chroma_offsets: [2, -3],
-                log2_parallel_merge: 4,
-                leaves_edges: false,
-                filter_offsets: [-2, 5],
-            },
-            reordered: 2,
-            temporal_layers: 3,
-        };
-        let [_, sequence, picture] = settings.sets();
-        let sequence = Sequence::parse(&payload(&sequence)).unwrap();
-        assert_eq!((sequence.width, sequence.height), (1920, 1088));
-        assert_eq!(sequence.shown_size(), (1920, 1080));
-        assert_eq!((sequence.depths, sequence.temporal_layers), ([10, 10], 3));
-        assert_eq!((sequence.log2_ctb, sequence.log2_smallest_coding), (5, 3));
-        assert_eq!((sequence.max_depth_inter, sequence.max_depth_intra), (0, 1));
-        assert_eq!(sequence.reference_sets.len(), 1);
-        assert_eq!(sequence.reference_sets[0].before[0].distance, -1);
-        assert_eq!(sequence.buffering.reordered, 2);
-        assert!(sequence.has_temporal_motion && !sequence.has_strong_smoothing);
-        assert!(sequence.scaling.is_some());
-        let picture = PictureSet::parse(&payload(&picture)).unwrap();
-        assert_eq!((picture.default_active, picture.initial_qp), ([3, 2], 26));
-        assert_eq!(picture.qp_depth, Some(1));
-        assert_eq!((picture.chroma_qp_offsets, picture.log2_parallel_merge), ([2, -3], 4));
-        assert_eq!((picture.deblocking.beta, picture.deblocking.tc), (-4, 10));
-        assert!(picture.is_intra_constrained && !picture.deblocking.is_disabled);
-        assert!(picture.has_wavefronts && picture.overrides_deblocking && picture.hides_signs);
-    }
-}
+mod tests;

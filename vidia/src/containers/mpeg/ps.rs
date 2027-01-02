@@ -375,6 +375,15 @@ mod tests {
         assert!(has_lost_first_pack(&data));
     }
 
+    #[test]
+    fn a_stream_with_few_packs_begins_at_its_first_packet() {
+        const JUNK: usize = 40;
+        let packet = [0, 0, 1, 0xE0, 0, 3, 0x80, 0, 0];
+        let data = |count: usize| [&[9; JUNK][..], &packet.repeat(count)].concat();
+        assert_eq!(program_stream_start(&data(100)), Some(JUNK));
+        assert_eq!(program_stream_start(&data(20)), None, "too few to be sure");
+    }
+
     const MAP_OF_MPEG4: [u8; 24] = [
         0, 0, 1, 0xBC, 0, 0x12, 0xE0, 0xFF, 0, 0, 0, 8, 0x10, 0xE0, 0, 0, 3, 0xC0, 0, 0, 0xF7, 0x34, 0xAB, 0x67,
     ];

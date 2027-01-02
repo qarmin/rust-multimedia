@@ -18,6 +18,23 @@ pub(super) fn decode(data: &[u8], expected: usize) -> Result<Vec<u8>> {
 
 /// What the stream gives before its first bad code, and the error of that code.
 pub(super) fn decode_partial(data: &[u8], expected: usize) -> (Vec<u8>, Option<Error>) {
+    let (out, end) = decode_to_end(data, expected);
+    (out, (end == End::BadCode).then(bad))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    /// The code for the end, and the bytes up to it.
+    Code {
+        used: usize,
+    },
+    BadCode,
+    NoMoreData,
+    /// As many bytes as were expected.
+    Full,
+}
+
+pub(super) fn decode_to_end(data: &[u8], expected: usize) -> (Vec<u8>, End) {
     const MAX_STRING: usize = 4096;
     let mut out = vec![0u8; expected + MAX_STRING];
     let mut pos = 0usize;
@@ -33,7 +50,7 @@ pub(super) fn decode_partial(data: &[u8], expected: usize) -> (Vec<u8>, Option<E
         while count < width {
             let Some(&b) = data.get(at) else {
                 out.truncate(pos);
-                return (out, None);
+                return (out, End::NoMoreData);
             };
             bits = if old {
                 bits | u32::from(b) << count
@@ -53,7 +70,10 @@ pub(super) fn decode_partial(data: &[u8], expected: usize) -> (Vec<u8>, Option<E
             ((bits >> count) & ((1 << width) - 1)) as usize
         };
         match code {
-            257 => break,
+            257 => {
+                out.truncate(pos);
+                return (out, End::Code { used: at });
+            }
             256 => {
                 (width, next, previous) = (9, 258, None);
                 continue;
@@ -63,7 +83,7 @@ pub(super) fn decode_partial(data: &[u8], expected: usize) -> (Vec<u8>, Option<E
         let Some((prev, prev_start)) = previous else {
             if code > 255 {
                 out.truncate(pos.min(expected));
-                return (out, Some(bad()));
+                return (out, End::BadCode);
             }
             out[pos] = code as u8;
             previous = Some((code, pos));
@@ -86,7 +106,7 @@ pub(super) fn decode_partial(data: &[u8], expected: usize) -> (Vec<u8>, Option<E
             pos += l + 1;
         } else {
             out.truncate(pos.min(expected));
-            return (out, Some(bad()));
+            return (out, End::BadCode);
         }
         if next < 4096 {
             offsets[next] = prev_start;
@@ -103,7 +123,7 @@ pub(super) fn decode_partial(data: &[u8], expected: usize) -> (Vec<u8>, Option<E
         previous = Some((code, start));
     }
     out.truncate(expected);
-    (out, None)
+    (out, End::Full)
 }
 
 #[cfg(test)]

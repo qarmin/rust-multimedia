@@ -17,7 +17,7 @@ Part of the rust-multimedia workspace: manifests, lints, `justfile`, CI and targ
 - `docs/SOURCES.md` what each container and codec was written from; add a line with every new format.
 - `docs/COMPARISONS.md` feature matrix next to other crates.
 - `docs/MIGRATION.md` which calls of symphonia, lofty and rusty-chromaprint become which of audia; update it when the public API of checking, tags or fingerprints changes.
-- `docs/results/` generated: `FORMATS.md` how every format compares with ffmpeg (`just corpus`), `DAMAGE.md` how much damage is found and repaired (`just damage`), `SPEED.md` how fast every codec is next to Symphonia (`just benchmark`), `SIMILAR.md` how well fingerprints tell the same sound from another one (`just similar`), `CANCEL.md` how fast every operation stops in files of 800 MB (`just cancel`); look here for weak spots of a format.
+- `docs/results/` generated: `FORMATS.md` how every format compares with ffmpeg (`just corpus`), `DAMAGE.md` how much damage is found and repaired (`just damage`), `SPEED.md` how fast every codec is next to Symphonia and ffmpeg (`just benchmark`), `SIMILAR.md` how well fingerprints tell the same sound from another one (`just similar`), `CANCEL.md` how fast every operation stops in files of 800 MB (`just cancel`); look here for weak spots of a format.
 - `docs/EXTERNAL_DEPS.md` problems in external projects and their workarounds.
 
 ## Traps

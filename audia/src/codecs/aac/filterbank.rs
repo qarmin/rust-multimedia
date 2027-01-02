@@ -166,6 +166,10 @@ impl Filterbank {
             }
         } else {
             long.run(spectrum);
+            if windows.sequence == Sequence::Long {
+                join_long(spectrum, [&before.long, &slopes.long], &mut overlap.last, out);
+                return;
+            }
             Dct4::unfold(spectrum, left, right);
             if windows.sequence == Sequence::Stop {
                 left[..FLAT].fill(0.0);
@@ -184,6 +188,34 @@ impl Filterbank {
             *out = left + last;
         }
         core::mem::swap(right, &mut overlap.last);
+    }
+}
+
+/// What [`Dct4::unfold`], [`rise`], [`fall`] and the sum with the last block make for two long windows, without the steps in between.
+#[inline(always)]
+fn join_long(values: &[f32; LINES], [rising, falling]: [&[f32]; 2], last: &mut [f32], out: &mut [f32]) {
+    const HALF: usize = LINES / 2;
+    let (low, high) = values.split_at(HALF);
+    let (first_rising, second_rising) = rising.split_at(HALF);
+    let (first_last, second_last) = last.split_at_mut(HALF);
+    let (first_out, second_out) = out.split_at_mut(HALF);
+    for (((out, value), slope), last) in first_out.iter_mut().zip(high).zip(first_rising).zip(&*first_last) {
+        *out = value * slope + last;
+    }
+    let values = high.iter().rev();
+    for (((out, value), slope), last) in second_out.iter_mut().zip(values).zip(second_rising).zip(&*second_last) {
+        *out = -value * slope + last;
+    }
+    let (second_falling, first_falling) = falling.split_at(HALF);
+    for ((last, value), slope) in first_last
+        .iter_mut()
+        .zip(low.iter().rev())
+        .zip(first_falling.iter().rev())
+    {
+        *last = -value * slope;
+    }
+    for ((last, value), slope) in second_last.iter_mut().zip(low).zip(second_falling.iter().rev()) {
+        *last = -value * slope;
     }
 }
 

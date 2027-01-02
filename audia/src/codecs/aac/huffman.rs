@@ -1,26 +1,89 @@
 //! Huffman codes of AAC.
 
+#![expect(
+    clippy::indexing_slicing,
+    reason = "all indexes are numbers of books below the length of their array"
+)]
+
+#[cfg(not(feature = "std"))]
+use crate::float::Float as _;
 use crate::lazy::LazyLock;
 
 /// The value of a pair is two of five bits, that of a quad four of two bits; those of codes with a sign count from the lowest one.
 pub(super) type Codebook = crate::huffman::Codebook<10>;
 
+/// Values of a quad.
+pub(super) const QUADS: usize = 1 << 8;
+/// Scale factors from `-FACTORS / 2` on are found in a table.
+const FACTORS: i32 = 512;
+
+/// What the values of a quad mean, which are numbers from 0 to 2.
+#[derive(Debug)]
+pub(super) struct Quads {
+    /// In books whose values have a sign: 1 less.
+    pub(super) centered: [[f32; 4]; QUADS],
+    /// To the power of 4/3.
+    pub(super) powers: [[f32; 4]; QUADS],
+    /// How many of them are not 0, and how many of those in front of each.
+    pub(super) ones: [u32; QUADS],
+    pub(super) ones_before: [[u32; 4]; QUADS],
+}
+
+impl Quads {
+    fn new() -> Self {
+        let value = |quad: usize, place: usize| quad >> (6 - 2 * place) & 3;
+        let ones_before = |quad: usize, place: usize| (0..place).map(|place| u32::from(value(quad, place) != 0)).sum();
+        let table = |number: fn(usize) -> f32| {
+            core::array::from_fn(|quad| core::array::from_fn(|place| number(value(quad, place))))
+        };
+        Self {
+            centered: table(|value| value as f32 - 1.0),
+            powers: table(|value| (value as f64).powf(4.0 / 3.0) as f32),
+            ones: core::array::from_fn(|quad| ones_before(quad, 4)),
+            ones_before: core::array::from_fn(|quad| core::array::from_fn(|place| ones_before(quad, place))),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Codebooks {
-    /// The spectral ones, from number 1 on.
+    /// The spectral ones, from number 1 on. Where values have signs behind their code, these count as part of it.
     pub(super) spectrum: [Codebook; 11],
     /// Differences of scale factors, 60 more than they are.
     pub(super) scale: Codebook,
+    pub(super) quads: Quads,
+    factors: [f32; FACTORS as usize],
 }
 
 impl Codebooks {
     pub(super) fn get() -> &'static Self {
         static CODEBOOKS: LazyLock<Codebooks> = LazyLock::new(|| Codebooks {
-            spectrum: SPECTRUM.map(Codebook::new),
+            spectrum: core::array::from_fn(|book| match book {
+                2 | 3 => Codebook::with_more(SPECTRUM[book], |quad| {
+                    (0..4).map(|place| u32::from(quad >> (2 * place) & 3 != 0)).sum()
+                }),
+                6.. => Codebook::with_more(SPECTRUM[book], |pair| {
+                    u32::from(pair >> 5 != 0) + u32::from(pair & 31 != 0)
+                }),
+                _ => Codebook::new(SPECTRUM[book]),
+            }),
             scale: Codebook::new(&SCALE),
+            quads: Quads::new(),
+            factors: core::array::from_fn(|index| factor(index as i32 - FACTORS / 2)),
         });
         &CODEBOOKS
     }
+
+    /// `2 ^ (exponent / 4)`
+    pub(super) fn factor(&self, exponent: i32) -> f32 {
+        let place = usize::try_from(exponent + FACTORS / 2).ok();
+        let found = place.and_then(|place| self.factors.get(place)).copied();
+        found.unwrap_or_else(|| factor(exponent))
+    }
+}
+
+fn factor(exponent: i32) -> f32 {
+    (exponent as f32 / 4.0).exp2()
 }
 
 const SPECTRUM: [&[u16]; 11] = [

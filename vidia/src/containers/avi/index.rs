@@ -6,6 +6,7 @@ use super::chunk::{Chunk, FourCc};
 
 const ENTRY: usize = 16;
 const OFFSET_AT: usize = 8;
+const SIZE_AT: usize = 12;
 const FLAG_KEY: u32 = 0x10;
 /// Head of an `OpenDML` index before its entries.
 const HEAD: usize = 24;
@@ -120,12 +121,34 @@ impl IndexReader {
         } else {
             told
         };
+        self.read_entries(entries, base);
+    }
+
+    /// The same for a list whose place is not known: a row of chunks that was found tells it.
+    #[cfg(feature = "repair")]
+    pub(super) fn read_idx1_of_row(&mut self, data: &[u8], index: &Chunk, row: &[Chunk]) {
+        let entries = index.payload(data).as_chunks::<ENTRY>().0;
+        let is_of = |(entry, chunk): (&[u8; ENTRY], &Chunk)| {
+            entry.first_chunk() == Some(&chunk.id)
+                && u32_at(entry, SIZE_AT).map(|size| size as usize) == Some(chunk.len())
+        };
+        let mut places = entries.windows(row.len().max(1));
+        let first = places
+            .find(|entries| entries.iter().zip(row).all(is_of))
+            .and_then(|entries| u32_at(entries.first()?, OFFSET_AT));
+        let base = first.and_then(|first| (row.first()?.offset as u64).checked_sub(first.into()));
+        if let Some(base) = base {
+            self.read_entries(entries, base);
+        }
+    }
+
+    fn read_entries(&mut self, entries: &[[u8; ENTRY]], base: u64) {
         for entry in entries {
             let (Some(id), Some(flags), Some(offset), Some(size)) = (
                 entry.first_chunk::<4>(),
                 u32_at(entry, 4),
                 u32_at(entry, OFFSET_AT),
-                u32_at(entry, 12),
+                u32_at(entry, SIZE_AT),
             ) else {
                 return;
             };

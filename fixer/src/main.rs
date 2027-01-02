@@ -7,6 +7,7 @@
 mod all;
 mod damage;
 mod health;
+mod how;
 mod kind;
 mod logging;
 mod manifest;
@@ -26,7 +27,7 @@ use std::{
 
 use clap::{Parser, Subcommand};
 
-use crate::{health::measure, kind::Kind, pictures::Originals};
+use crate::{health::measure, how::How, kind::Kind, manifest::Manifest, pictures::Originals};
 
 const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 const CORES_OF_JOB: usize = 4;
@@ -84,6 +85,11 @@ enum Command {
         /// Seconds after which a repair is stopped and counted as a hang
         #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECONDS)]
         timeout: u64,
+        /// The healthy file is a reference of every copy, to see how much one helps at best
+        #[arg(long)]
+        reference_original: bool,
+        #[command(flatten)]
+        how: How,
     },
     /// The whole flow in one command: make healthy samples of many formats (needs ffmpeg), damage each in every way, repair the copies,
     /// print a table for each sample and a summary of all. Everything lands in `./mmfix_all` with a log of every copy
@@ -118,6 +124,8 @@ enum Command {
         output_dir: Option<PathBuf>,
         #[arg(long)]
         kind: Option<Kind>,
+        #[command(flatten)]
+        how: How,
     },
     /// Say how much of every file can be read and how many problems it has
     Health {
@@ -137,6 +145,8 @@ enum Command {
         /// Digests of the pictures of the original
         #[arg(long)]
         pictures: Option<PathBuf>,
+        #[command(flatten)]
+        how: How,
     },
 }
 
@@ -196,7 +206,22 @@ fn run(command: Command) -> Result<ExitCode, String> {
             kind,
             jobs,
             timeout,
-        } => check(&path, output_dir, seed, &only, kind, jobs, timeout),
+            reference_original,
+            how,
+        } => {
+            let (directory, mut manifest) = copies(&path, output_dir, seed, &only, kind)?;
+            stress::only_names(&mut manifest, &only)?;
+            logging::init(
+                Some(&directory.join(stress::LOG_NAME)),
+                handsome_logger::LevelFilter::Info,
+            );
+            let mut options = check_options(jobs, timeout, how);
+            if reference_original {
+                options.how.reference.push(manifest.original.clone());
+            }
+            let summary = stress::check(&directory, &manifest, &options)?;
+            Ok(exit(summary.bad.is_empty()))
+        }
         Command::All {
             output_dir,
             kinds,
@@ -214,7 +239,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 from,
                 only,
                 seed,
-                check: check_options(jobs, timeout),
+                check: check_options(jobs, timeout, How::default()),
             };
             Ok(exit(all::run(&options)?))
         }
@@ -222,7 +247,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
             files,
             output_dir,
             kind,
-        } => repair_files(&files, output_dir.as_deref(), kind),
+            how,
+        } => repair_files(&files, output_dir.as_deref(), kind, &how),
         Command::Health { files, kind } => {
             let mut all_clean = true;
             for file in &files {
@@ -237,9 +263,10 @@ fn run(command: Command) -> Result<ExitCode, String> {
             kind,
             output_dir,
             pictures,
+            how,
         } => {
             let originals = pictures.as_deref().map(Originals::load).transpose()?;
-            let result = repair::repair_and_measure(kind, &file, &output_dir, originals.as_ref(), |before| {
+            let result = repair::repair_and_measure(kind, &file, &output_dir, originals.as_ref(), &how, |before| {
                 if let Ok(json) = serde_json::to_string(before) {
                     println!("{json}");
                 }
@@ -268,32 +295,24 @@ fn default_directory(file: &Path) -> PathBuf {
     file.with_file_name(format!("{stem}_mmfix"))
 }
 
-fn check(
+/// The damaged copies and their directory, made first when `path` is a healthy file.
+fn copies(
     path: &Path,
     output_dir: Option<PathBuf>,
     seed: u64,
     only: &[String],
     kind: Option<Kind>,
-    jobs: Option<usize>,
-    timeout: u64,
-) -> Result<ExitCode, String> {
-    let (directory, mut manifest) = if path.is_dir() {
-        (output_dir.unwrap_or_else(|| path.to_path_buf()), manifest::read(path)?)
-    } else {
-        let kind = stress::kind_of(path, kind)?;
-        let directory = output_dir.unwrap_or_else(|| default_directory(path));
-        (directory.clone(), manifest::write(path, kind, &directory, seed, only)?)
-    };
-    stress::only_names(&mut manifest, only)?;
-    logging::init(
-        Some(&directory.join(stress::LOG_NAME)),
-        handsome_logger::LevelFilter::Info,
-    );
-    let summary = stress::check(&directory, &manifest, &check_options(jobs, timeout))?;
-    Ok(exit(summary.bad.is_empty()))
+) -> Result<(PathBuf, Manifest), String> {
+    if path.is_dir() {
+        return Ok((output_dir.unwrap_or_else(|| path.to_path_buf()), manifest::read(path)?));
+    }
+    let kind = stress::kind_of(path, kind)?;
+    let directory = output_dir.unwrap_or_else(|| default_directory(path));
+    let manifest = manifest::write(path, kind, &directory, seed, only)?;
+    Ok((directory, manifest))
 }
 
-fn check_options(jobs: Option<usize>, timeout: u64) -> stress::CheckOptions {
+fn check_options(jobs: Option<usize>, timeout: u64, how: How) -> stress::CheckOptions {
     stress::CheckOptions {
         jobs: jobs.unwrap_or_else(|| {
             std::thread::available_parallelism()
@@ -301,10 +320,16 @@ fn check_options(jobs: Option<usize>, timeout: u64) -> stress::CheckOptions {
                 .div_ceil(CORES_OF_JOB)
         }),
         timeout: Duration::from_secs(timeout),
+        how,
     }
 }
 
-fn repair_files(files: &[PathBuf], output_dir: Option<&Path>, kind: Option<Kind>) -> Result<ExitCode, String> {
+fn repair_files(
+    files: &[PathBuf],
+    output_dir: Option<&Path>,
+    kind: Option<Kind>,
+    how: &How,
+) -> Result<ExitCode, String> {
     let mut all_good = true;
     for file in files {
         let kind = stress::kind_of(file, kind)?;
@@ -313,7 +338,7 @@ fn repair_files(files: &[PathBuf], output_dir: Option<&Path>, kind: Option<Kind>
             Path::to_path_buf,
         );
         let result =
-            repair::repair_and_measure(kind, file, &directory, None, |_| {}).map_err(|error| error.to_string())?;
+            repair::repair_and_measure(kind, file, &directory, None, how, |_| {}).map_err(|error| error.to_string())?;
         let verdict = verdict::judge(&result);
         all_good &= !verdict.is_bad();
         println!(

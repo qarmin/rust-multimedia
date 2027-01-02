@@ -64,6 +64,12 @@ impl RawPng {
     /// The same picture with all rows in the order of the picture, so that [`RawPng::encode`] can write all of it. What a cut
     /// interlaced file lacks of its rows is as coarse as the passes that are there, rows without anything are filled.
     pub fn completed(&self, fill: FillMode) -> Self {
+        let valid = self.readable_rows() as usize;
+        self.completed_where(fill, |row| row < valid)
+    }
+
+    /// [`RawPng::completed`] where rows can be missing anywhere.
+    pub(crate) fn completed_where(&self, fill: FillMode, is_there: impl Fn(usize) -> bool) -> Self {
         let (width, height) = (self.width as usize, self.height as usize);
         let bits = self.bits_per_pixel();
         let stride = self.row_bytes();
@@ -78,18 +84,13 @@ impl RawPng {
             let known = self.rows.len().min(canvas.rows.len());
             canvas.rows[..known].copy_from_slice(&self.rows[..known]);
         }
-        let valid = self.readable_rows() as usize;
-        if valid < height {
-            if fill == FillMode::PreviousRow && valid > 0 {
-                for y in valid..height {
-                    canvas
-                        .rows
-                        .copy_within((valid - 1) * stride..valid * stride, y * stride);
-                }
+        let pixel = self.fill_pixel(fill);
+        for y in (0..height).filter(|&y| !is_there(y)) {
+            if fill == FillMode::PreviousRow && y > 0 {
+                canvas.rows.copy_within((y - 1) * stride..y * stride, y * stride);
             } else {
-                let pixel = self.fill_pixel(fill);
-                canvas.rows[valid * stride..].fill(0);
-                for (x, y) in (valid..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+                canvas.rows[y * stride..][..stride].fill(0);
+                for x in 0..width {
                     canvas.put(x, y, pixel);
                 }
             }

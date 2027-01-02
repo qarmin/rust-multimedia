@@ -230,6 +230,12 @@ pub(crate) fn tags_behind(input: &mut Input<'_>) -> Result<core::ops::Range<u64>
     Ok(foreign_tags::trailing_start(input)?..input.size())
 }
 
+/// Whether a file begins like one of a known kind that is not read here.
+#[cfg(feature = "repair")]
+pub(crate) fn is_other_file(start: &[u8]) -> bool {
+    format::name_of_other(start).is_some()
+}
+
 /// Recognizes the container of a source and reads its description.
 pub fn open<'a>(source: impl Source + 'a, control: &Control) -> Result<Box<dyn Demuxer + 'a>> {
     open_input(Input::new(Box::new(source), control.clone()))

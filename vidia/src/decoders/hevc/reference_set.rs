@@ -1,9 +1,12 @@
 //! Sets of short-term reference pictures, ITU-T H.265 clauses 7.3.7 and 7.4.8.
 
-use crate::decoders::hevc::{
-    fault::{Outcome, ensure},
-    sequence::MAX_STORED_PICTURES,
-    unit::Fields,
+use crate::decoders::{
+    common::bit_writer::BitWriter,
+    hevc::{
+        fault::{Outcome, ensure},
+        sequence::MAX_STORED_PICTURES,
+        unit::Fields,
+    },
 };
 
 const WHAT: &str = "HEVC reference picture set";
@@ -29,6 +32,23 @@ pub struct ReferenceSet {
 impl ReferenceSet {
     pub const fn count(&self) -> usize {
         self.before.len() + self.after.len()
+    }
+
+    /// As an explicit set in the header of a slice, `follows_others` when the sequence has sets.
+    pub fn write(&self, writer: &mut BitWriter, follows_others: bool) {
+        if follows_others {
+            writer.u(1, 0);
+        }
+        writer.ue(self.before.len() as u32).ue(self.after.len() as u32);
+        for side in [&self.before, &self.after] {
+            let mut last = 0;
+            for entry in side {
+                writer
+                    .ue(entry.distance.abs_diff(last).saturating_sub(1))
+                    .u(1, entry.is_used.into());
+                last = entry.distance;
+            }
+        }
     }
 
     fn entry(&self, index: usize) -> Entry {
@@ -127,6 +147,20 @@ mod tests {
 
     const fn entry(distance: i32, is_used: bool) -> Entry {
         Entry { distance, is_used }
+    }
+
+    #[test]
+    fn a_written_set_is_read_again() {
+        let set = ReferenceSet {
+            before: vec![entry(-2, true), entry(-9, false)],
+            after: vec![entry(1, true), entry(300, true)],
+            source_count: 0,
+        };
+        let mut writer = BitWriter::default();
+        set.write(&mut writer, true);
+        let data = writer.finish();
+        let read = parse_reference_set(&mut Fields::new(&data), &[ReferenceSet::default()], true);
+        assert_eq!(read, Ok(set));
     }
 
     #[test]

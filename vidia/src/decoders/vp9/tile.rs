@@ -11,6 +11,7 @@ use super::{
     reconstruction::Output,
     residual::{Coefficients, Target, TransformType},
     segmentation::{SEGMENTS, Segmentation},
+    tile_bits::TileBits,
 };
 use crate::decoders::common::interrupt;
 
@@ -44,8 +45,8 @@ pub(super) struct Buffers<S: Sample> {
     scratch: Scratch<S>,
 }
 
-pub(super) struct TileDecoder<'a, S: Sample> {
-    pub(super) parser: Parser<'a>,
+pub(super) struct TileDecoder<'a, S: Sample, B> {
+    pub(super) parser: Parser<'a, B>,
     pub(super) format: Format,
     pub(super) planes: &'a mut Planes<S>,
     /// The three references. `None` if they are missing or of another format or size.
@@ -54,6 +55,8 @@ pub(super) struct TileDecoder<'a, S: Sample> {
     /// Whether samples are needed and not only what the data says.
     pub(super) has_samples: bool,
     pub(super) buffers: &'a mut Buffers<S>,
+    /// Of the whole frame, see [`Knowledge`](super::knowledge::Knowledge). Empty when nobody wants to know.
+    pub(super) known: &'a mut [bool],
 }
 
 /// A block in one plane, in 4x4 units.
@@ -69,9 +72,9 @@ struct PlaneBlock {
     plane_height: usize,
 }
 
-impl<S: Sample> TileDecoder<'_, S> {
-    /// Decodes the superblocks in some rows of the tile and returns what is wrong with its data.
-    pub(super) fn run(mut self, rows: std::ops::Range<usize>) -> Option<&'static str> {
+impl<S: Sample, B: TileBits> TileDecoder<'_, S, B> {
+    /// Decodes the superblocks in some rows of the tile and returns what is wrong with them.
+    pub(super) fn run(&mut self, rows: std::ops::Range<usize>) -> Option<&'static str> {
         for row in rows.step_by(SUPERBLOCK) {
             if interrupt::requested() {
                 return Some(interrupt::STOPPED);
@@ -81,8 +84,7 @@ impl<S: Sample> TileDecoder<'_, S> {
                 self.decode_partition(Place { row, column }, BlockSize::B64x64);
             }
         }
-        let is_complete = self.parser.bits.is_at_end();
-        self.parser.fault.or((!is_complete).then_some("data of a VP9 tile"))
+        self.parser.fault
     }
 
     fn decode_partition(&mut self, place: Place, size: BlockSize) {
@@ -134,7 +136,7 @@ impl<S: Sample> TileDecoder<'_, S> {
         }
     }
 
-    fn decode_block(&mut self, place: Place, size: BlockSize) {
+    pub(super) fn decode_block(&mut self, place: Place, size: BlockSize) {
         let mut info = self.parser.read_block(place, size);
         let mut has_coefficients = false;
         let lacks = |reference: usize| self.parser.frame.lacks_references[reference];
@@ -153,6 +155,10 @@ impl<S: Sample> TileDecoder<'_, S> {
             info.skip = true;
         }
         self.parser.store(place, &info);
+        if let Some(knowledge) = &self.parser.frame.knowledge {
+            knowledge.pass_on(self.known, place, &info, has_coefficients);
+        }
+        self.parser.bits.end_block(place, size, self.parser.fault.is_some());
     }
 
     fn plane_block(&self, plane: usize, place: Place, size: BlockSize) -> PlaneBlock {
@@ -240,7 +246,7 @@ impl<S: Sample> TileDecoder<'_, S> {
         let units = transform.units();
         let visible_width = block.width.min(block.plane_width - block.x);
         let visible_height = block.height.min(block.plane_height - block.y);
-        let has_above = Parser::has_above(place);
+        let has_above = Parser::<B>::has_above(place);
         let has_left = self.parser.has_left(place);
         let mut has_coefficients = false;
         for y in (0..visible_height).step_by(units) {
@@ -309,8 +315,8 @@ impl<S: Sample> TileDecoder<'_, S> {
         };
         let probabilities = &self.parser.frame.probabilities.coefficients[transform as usize][usize::from(is_chroma)]
             [usize::from(info.is_inter())];
-        let extent = self.buffers.coefficients.read(
-            &mut self.parser.bits,
+        let extent = self.parser.bits.coefficients(
+            &mut self.buffers.coefficients,
             probabilities,
             self.parser.counts,
             &target,

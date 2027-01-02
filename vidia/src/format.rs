@@ -263,7 +263,7 @@ pub(crate) fn program_unit_size(data: &[u8]) -> Option<usize> {
 /// have to follow, some of them packs.
 pub(crate) fn program_stream_start(data: &[u8]) -> Option<usize> {
     const UNITS_REQUIRED: usize = 4;
-    /// How many packets may lie in front of the first pack.
+    /// Packets that nothing but a program stream has one behind the other. Some have a pack only every few hundred.
     const MAX_UNITS: usize = 64;
     let is_followed = |start: usize| {
         let (mut position, mut has_pack) = (start, false);
@@ -278,7 +278,7 @@ pub(crate) fn program_stream_start(data: &[u8]) -> Option<usize> {
             has_pack |= rest.starts_with(PACK_START_CODE);
             position += size;
         }
-        false
+        true
     };
     if data.starts_with(PACK_START_CODE) {
         return Some(0);

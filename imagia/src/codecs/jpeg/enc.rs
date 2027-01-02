@@ -9,6 +9,9 @@
 use super::arith_enc::{Cond, TableCond};
 use crate::{ColorType, Error, Image, Result, Subsampling, prelude::*};
 
+#[cfg(target_arch = "x86_64")]
+mod scan_x86;
+
 const CODEC: &str = "jpeg";
 
 pub(super) const LUMA_QUANT: [u16; 64] = [
@@ -56,6 +59,19 @@ pub(super) const AC_CHROMA_VALUES: [u8; 162] = [
     0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9,
     0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa,
 ];
+
+/// The quality whose scaled Annex K table `table` is, for chroma or luma.
+pub(super) fn quality_of(table: &[u16; 64]) -> Option<u8> {
+    (1..=100).rev().find(|&quality| {
+        [false, true]
+            .iter()
+            .any(|&chroma| quant_table(chroma, quality) == *table)
+    })
+}
+
+pub(super) fn quant_table(chroma: bool, quality: u8) -> [u16; 64] {
+    scaled_table(if chroma { &CHROMA_QUANT } else { &LUMA_QUANT }, quality)
+}
 
 /// `jpeg_quality_scaling` + `jpeg_add_quant_table` with `force_baseline`.
 #[inline(always)]
@@ -166,13 +182,20 @@ impl BitWriter {
             self.out[self.len..self.len + 8].copy_from_slice(&bytes);
             self.len += 8;
         } else {
-            for b in bytes {
-                self.out[self.len] = b;
+            self.stuff(bytes);
+        }
+    }
+
+    /// Writes bytes with 0xFF among them; rare, and out of line to leave the registers to the loop around `put`.
+    #[cold]
+    #[inline(never)]
+    fn stuff(&mut self, bytes: [u8; 8]) {
+        for b in bytes {
+            self.out[self.len] = b;
+            self.len += 1;
+            if b == 0xFF {
+                self.out[self.len] = 0;
                 self.len += 1;
-                if b == 0xFF {
-                    self.out[self.len] = 0;
-                    self.len += 1;
-                }
             }
         }
     }
@@ -187,12 +210,7 @@ impl BitWriter {
             *acc = (*acc << len) | value;
         } else {
             let fits = (len as i32 + *free) as u32;
-            let word = if fits == 0 {
-                *acc
-            } else {
-                (*acc << fits) | (value >> (-*free) as u32)
-            };
-            self.flush_word(word);
+            self.flush_word((*acc << fits) | (value >> (-*free) as u32));
             *free += 64;
             *acc = value;
         }
@@ -1037,7 +1055,7 @@ fn encode_impl<const AVX2: bool>(
     let mcus_x = w.div_ceil(mcu_w);
     let mcus_y = h.div_ceil(mcu_h);
     for c in &mut comps {
-        c.plane = vec![0; c.stride * 8 * c.v];
+        c.plane = vec![0; c.stride * 8 * c.v + 8];
     }
     let pad_w = comps.iter().map(|c| c.stride * ymh / c.h).max().unwrap_or(w).max(w);
     let mut chroma_rows = [vec![0_u8; pad_w * ymv], vec![0_u8; pad_w * ymv]];
@@ -1121,6 +1139,26 @@ fn encode_impl<const AVX2: bool>(
     let (dc, ac) = codes_of(&standard_dc, &standard_ac);
     let mut stash: Vec<Stored> = Vec::new();
     let mut writer = BitWriter::new(out);
+    #[cfg(target_arch = "x86_64")]
+    if AVX2 && !optimize {
+        let scan = scan_x86::Scan {
+            samples,
+            geometry: &geometry,
+            mcus: (mcus_x, mcus_y),
+            divs: &divs,
+            dc: &dc,
+            ac: &ac,
+            restart,
+        };
+        // SAFETY: `AVX2` is only true inside `encode_avx2`, which runs after the CPU check.
+        #[expect(unsafe_code)]
+        unsafe {
+            scan_x86::encode_scan(&mut writer, &scan, &mut comps, &mut chroma_rows);
+        };
+        let mut out = writer.finish();
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        return Ok(out);
+    }
     let mut last_dc = [0_i32; 3];
     // All DCTs of a batch (an MCU, or a run of blocks of a gray image) come before their Huffman coding, so the
     // independent DCTs overlap in the CPU instead of each waiting behind the serial bit writer.
@@ -1707,6 +1745,7 @@ mod tests {
             (64, 48, ColorType::Rgba, Subsampling::S444),
             (129, 67, ColorType::Gray, Subsampling::S420),
             (250, 131, ColorType::Rgb, Subsampling::S420),
+            (266, 40, ColorType::Rgba, Subsampling::S422),
         ] {
             let mut samples = noise(w as usize * h as usize * color.channels(), w * h);
             // Constant blocks (each of a few levels) take the DC-only shortcut of the vector path.
@@ -1715,11 +1754,11 @@ mod tests {
                 *v = [0, 1, 127, 128, 254, 255][i / (w as usize * color.channels() * 8) % 6];
             }
             let img = Image::from_u8(w, h, color, samples).unwrap();
-            for q in [1, 10, 75, 90, 100] {
+            for (q, restart) in [(1, 0), (10, 1), (75, 0), (75, 5), (90, 9), (100, 0)] {
                 assert_eq!(
-                    encode(&img, q, sub).unwrap(),
-                    encode_portable(&img, q, sub).unwrap(),
-                    "{w}x{h} {color:?} {sub:?} q{q}"
+                    encode_with(&img, q, sub, Entropy::Standard, restart).unwrap(),
+                    encode_impl::<false>(&img, q, sub, Entropy::Standard, restart, Cond::DEFAULT).unwrap(),
+                    "{w}x{h} {color:?} {sub:?} q{q} restart {restart}"
                 );
             }
         }

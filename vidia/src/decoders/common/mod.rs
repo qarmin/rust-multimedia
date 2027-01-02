@@ -13,10 +13,16 @@ pub mod bit_reader;
 pub(crate) mod bit_writer;
 pub mod blocks;
 pub mod bool_decoder;
+#[cfg(any(feature = "encoding", feature = "vp8", feature = "vp9"))]
+pub mod bool_encoder;
 pub mod bytes;
 pub mod checksum;
 mod colors;
+#[cfg(all(test, feature = "containers", any(feature = "vp8", feature = "vp9")))]
+pub mod damaging;
 mod decoder;
+#[cfg(any(feature = "vp8", feature = "vp9"))]
+pub mod desync;
 pub mod dv;
 pub mod error;
 pub mod float_transform;
@@ -36,11 +42,18 @@ pub mod rgb;
 pub mod roughness;
 mod scale;
 mod scanning;
+pub mod searches;
 pub mod simd;
 pub mod stream_units;
+#[cfg(any(feature = "vp8", feature = "vp9"))]
+pub mod tally;
 pub mod windows_media;
+#[cfg(any(feature = "vp8", feature = "vp9"))]
+pub mod wrong_bit;
 
 pub use colors::ColorChange;
-pub use decoder::{Shade, StandIn, VideoDecoder};
+#[cfg(any(feature = "h264", feature = "hevc"))]
+pub(crate) use decoder::unknown_sample;
+pub use decoder::{References, Shade, StandIn, VideoDecoder};
 pub use resize::Scaler;
 pub(crate) use simd::with_avx2;

@@ -19,6 +19,7 @@ pub enum Scale {
 
 const FULL_EIGHTHS: u32 = 8;
 mod carve;
+pub(crate) use carve::from_picture;
 #[cfg(feature = "svg")]
 mod svg_frames;
 #[cfg(feature = "svg")]
@@ -359,6 +360,20 @@ impl<'a> Decode<'a> {
         (self.bytes, self.format)
     }
 
+    /// The same settings for another file.
+    pub(crate) fn with_input<'b>(&self, bytes: &'b [u8]) -> Decode<'b>
+    where
+        'a: 'b,
+    {
+        let mut other: Decode<'b> = self.clone();
+        other.bytes = bytes;
+        other
+    }
+
+    pub(crate) const fn current_limits(&self) -> Limits {
+        self.limits
+    }
+
     /// Skips detection; needed for `Format::Raw`.
     pub fn format(mut self, format: Format) -> Self {
         self.format = Some(format);
@@ -375,7 +390,7 @@ impl<'a> Decode<'a> {
         self
     }
 
-    /// Upper bound on the threads one picture may use (TIFF strips and tiles, HEIF grids and colour conversion, JPEG 2000 tiles and code-blocks, JPEG progressive output and restart intervals, PNG sample conversion, EXR blocks, AV1 when 2 or more); 0 picks the number of CPUs, 1 decodes on the calling thread without spawning anything. To decode many files at once use [`crate::Batch`], which splits a thread budget between files and the threads inside each.
+    /// Upper bound on the threads one picture may use (TIFF strips and tiles, HEIF grids and colour conversion, JPEG 2000 tiles and code-blocks, JPEG progressive output and restart intervals, EXR blocks, AV1 when 2 or more); 0 picks the number of CPUs, 1 decodes on the calling thread without spawning anything. To decode many files at once use [`crate::Batch`], which splits a thread budget between files and the threads inside each.
     pub fn threads(mut self, threads: usize) -> Self {
         self.threads = threads;
         self
@@ -477,7 +492,7 @@ impl<'a> Decode<'a> {
         self.run().map(drop)
     }
 
-    /// For tools that look for damaged files: also fails on what the decoders tolerate by default. PNG: a bad CRC in any chunk, missing IEND, data after IEND other than zero padding. JPEG: a missing EOI, a cut segment, unknown data after EOI (padding, further pictures such as gain maps, the film of a motion photo and the blocks of Samsung and Canon belong to the file; one of these pictures that is cut does not pass), a restart marker out of order or count, a scan, or an interval between restart markers, that runs out of data before its last block or has data left over after it (lossless and hierarchical files excepted; an arithmetic coder may leave out its last bytes, so there only data left over counts). GIF: a missing trailer, a cut block, data after the trailer other than zero padding. WebP: a RIFF size that differs from the file size, except for zero padding, data left over behind the last pixel of a picture or its alpha plane. BMP: a file size field that differs from the file size, unless it is too small for the pixels, as some programs write it. DPX: a file size field beyond the end of the file. HDR: data after the last scanline. EXR: a chunk outside the file, also of the parts that are not decoded, or data after the last one. JPEG XL: a frame outside the file, also after the first picture of an animation, or data after the last one. HEIC: a picture that does not match the hash (MD5, CRC or checksum) in its stream, when there is one. ICNS: a length field or chunk that disagrees with the file size. ICO/CUR: an image outside the file. TIFF: an IFD chain that loops or leaves the file, an entry value outside the file. HEIF, AVIF, JPEG XL and JPEG 2000: a box that is cut or leaves the file; HEIF and AVIF: an item outside the file, item ids that do not match, a decoded size other than the declared one; JPEG 2000 and HTJ2K, bare or in a JP2 file: a tile or tile-part that is missing or cut, a missing end of the codestream or data after it, an image header that differs from it, data left over behind the last packet of a tile, code-block data that does not end where its coding passes end. QOI: a missing end marker, data between the last pixel and the marker. PNM, DDS, PSD and TGA: pixel data of another length than the header asks for. Other formats are as strict as the default decode. Unknown data behind a complete picture has the kind [`crate::ErrorKind::TrailingData`]: the picture itself is not damaged. Not combined with [`Decode::partial`], which wins when both are set.
+    /// For tools that look for damaged files: also fails on what the decoders tolerate by default. PNG: a bad CRC in any chunk, missing IEND, data after IEND other than zero padding. JPEG: a missing EOI, a cut segment, unknown data after EOI (padding, further pictures such as gain maps, the film of a motion photo and the blocks of Samsung and Canon belong to the file; one of these pictures that is cut does not pass), a restart marker out of order or count, a scan, or an interval between restart markers, that runs out of data before its last block or has data left over after it, a progressive scan with coefficients outside of its band or more empty blocks than the picture has (lossless and hierarchical files excepted; an arithmetic coder may leave out its last bytes, so there only data left over counts). GIF: a missing trailer, a cut block, data after the trailer other than zero padding. WebP: a RIFF size that differs from the file size, except for zero padding, data left over behind the last pixel of a picture or its alpha plane. BMP: a file size field that differs from the file size, unless it is too small for the pixels, as some programs write it. DPX: a file size field beyond the end of the file. HDR: data after the last scanline. EXR: a chunk outside the file, also of the parts that are not decoded, or data after the last one. JPEG XL: a frame outside the file, also after the first picture of an animation, or data after the last one. HEIC: a picture that does not match the hash (MD5, CRC or checksum) in its stream, when there is one. ICNS: a length field or chunk that disagrees with the file size. ICO/CUR: an image outside the file. TIFF: an IFD chain that loops or leaves the file, an entry value outside the file. HEIF, AVIF, JPEG XL and JPEG 2000: a box that is cut or leaves the file; HEIF and AVIF: an item outside the file, item ids that do not match, a decoded size other than the declared one; JPEG 2000 and HTJ2K, bare or in a JP2 file: a tile or tile-part that is missing or cut, a missing end of the codestream or data after it, an image header that differs from it, data left over behind the last packet of a tile, code-block data that does not end where its coding passes end. QOI: a missing end marker, data between the last pixel and the marker. PNM, DDS, PSD and TGA: pixel data of another length than the header asks for. Other formats are as strict as the default decode. Unknown data behind a complete picture has the kind [`crate::ErrorKind::TrailingData`]: the picture itself is not damaged. Not combined with [`Decode::partial`], which wins when both are set.
     pub fn strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self

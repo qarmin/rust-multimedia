@@ -115,15 +115,17 @@ impl Celt {
         self.has_two = false;
     }
 
-    /// Runs `step` on every voice that needs it and adds what it makes to both channels of `out`.
-    fn hand_out(&mut self, out: &mut [Vec<f32>; 2], mut step: impl FnMut(&mut Voice, &Window, &mut Vec<f32>)) {
+    /// Runs `step` on every voice that is needed and adds the samples of the frame to both channels of `out`.
+    fn hand_out(&mut self, samples: usize, out: &mut [Vec<f32>; 2], mut step: impl FnMut(&mut Voice, &Window)) {
         let [first_voice, second_voice] = &mut self.voices;
         let [first, second] = out;
-        let start = first.len();
-        step(first_voice, &self.window, first);
+        step(first_voice, &self.window);
         if self.has_two {
-            step(second_voice, &self.window, second);
+            step(second_voice, &self.window);
+            Voice::finish([first_voice, second_voice], samples, [first, second]);
         } else {
+            let start = first.len();
+            Voice::finish([first_voice], samples, [first]);
             second.extend_from_slice(first.get(start..).unwrap_or_default());
         }
     }
@@ -240,10 +242,9 @@ impl Celt {
     /// Lets the last frame end, followed by silence.
     pub(super) fn fade_out(&mut self, samples: usize, out: &mut [Vec<f32>; 2]) {
         let [filter, _] = self.filters;
-        self.hand_out(out, |voice, window, out| {
+        self.hand_out(samples, out, |voice, window| {
             voice.add_silence(samples);
             voice.filter(0, samples.min(BLOCK), filter, ToneFilter::default(), window);
-            voice.finish(samples, out);
         });
         self.filters = [ToneFilter::default(); 2];
     }
@@ -323,10 +324,9 @@ impl Celt {
                 channel.resize(channel.len() + samples, 0.0);
             }
         } else {
-            self.hand_out(out, |voice, window, out| {
+            self.hand_out(samples, out, |voice, window| {
                 voice.filter(0, BLOCK, before_last, last, window);
                 voice.filter(BLOCK, samples - BLOCK, last, filter, window);
-                voice.finish(samples, out);
             });
         }
         self.filters = [filter, if shape.doublings > 0 { filter } else { last }];

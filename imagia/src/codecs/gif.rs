@@ -4,6 +4,8 @@
 
 use alloc::sync::Arc;
 
+pub(super) use encode_lzw::lzw_encode;
+use lzw::{LzwEnd, lzw_fill};
 use repair::{Control, Frame};
 
 use super::{
@@ -12,7 +14,12 @@ use super::{
 };
 use crate::{ColorType, Error, Image, Pixels, Quantizer, Result, collections::HashMap, prelude::*};
 
+mod draw;
+mod encode_lzw;
+pub(crate) mod headless;
+mod lzw;
 mod repair;
+pub(crate) mod rewrite;
 
 const CODEC: &str = "gif";
 const SIGNATURE_LEN: usize = 6;
@@ -132,109 +139,9 @@ fn conceal_missing_rows(indices: &mut Indices, w: usize, h: usize, interlaced: b
     (read_rows * PASSES[0].1).min(h)
 }
 
-/// How the image data ended.
-enum LzwEnd {
-    /// With as many pixels as asked for.
-    Full,
-    /// With an end code, before the last `unread` bytes.
-    Code { unread: usize },
-}
-
-/// Appends at most `pixels` pixels. With `lenient`, a code that cannot be right repeats the one before it: the codes after it are read correctly again from the next clear code on.
-fn lzw_fill(data: &[u8], min_code: u8, pixels: usize, out: &mut Vec<u8>, lenient: bool) -> Result<LzwEnd> {
-    if !(1..=11).contains(&min_code) {
-        return Err(corrupt("bad LZW code size"));
-    }
-    let clear = 1u16 << min_code;
-    let end = clear + 1;
-    let mut prefix = vec![0u16; 4096];
-    let mut suffix = vec![0u8; 4096];
-    let mut length = vec![0u16; 4096];
-    for i in 0..clear {
-        suffix[usize::from(i)] = i as u8;
-        length[usize::from(i)] = 1;
-    }
-    let (mut width, mut next, mut previous) = (u32::from(min_code) + 1, end + 1, None::<u16>);
-    let (mut bits, mut nbits) = (0u32, 0u32);
-    let mut bytes = data.iter();
-    while out.len() < pixels {
-        while nbits < width {
-            let Some(&b) = bytes.next() else {
-                return Err(corrupt("truncated LZW data").with_kind(crate::ErrorKind::Truncated));
-            };
-            bits |= u32::from(b) << nbits;
-            nbits += 8;
-        }
-        let mut code = (bits & ((1 << width) - 1)) as u16;
-        bits >>= width;
-        nbits -= width;
-        if code == clear {
-            width = u32::from(min_code) + 1;
-            next = end + 1;
-            previous = None;
-            continue;
-        }
-        if code == end {
-            if !lenient || bytes.len() <= 1 {
-                return Ok(LzwEnd::Code { unread: bytes.len() });
-            }
-            code = previous.unwrap_or(0);
-        }
-        let first_of = |mut c: u16, prefix: &[u16]| {
-            while c >= clear {
-                c = prefix[usize::from(c)];
-            }
-            c as u8
-        };
-        let Some(prev) = previous else {
-            if code >= clear {
-                if !lenient {
-                    return Err(corrupt("bad first LZW code"));
-                }
-                code = 0;
-            }
-            out.push(code as u8);
-            previous = Some(code);
-            continue;
-        };
-        let start = match code.cmp(&next) {
-            core::cmp::Ordering::Less => code,
-            core::cmp::Ordering::Equal => prev,
-            core::cmp::Ordering::Greater if lenient => {
-                code = prev;
-                prev
-            }
-            core::cmp::Ordering::Greater => return Err(corrupt("LZW code out of range")),
-        };
-        let first = first_of(start, &prefix);
-        if next < 4096 {
-            prefix[usize::from(next)] = prev;
-            suffix[usize::from(next)] = first;
-            length[usize::from(next)] = length[usize::from(prev)] + 1;
-        }
-        let len = usize::from(length[usize::from(code)]);
-        let base = out.len();
-        out.resize(base + len, 0);
-        let mut c = code;
-        for slot in out[base..].iter_mut().rev() {
-            *slot = suffix[usize::from(c)];
-            c = prefix[usize::from(c)];
-        }
-        if next < 4096 {
-            next += 1;
-            if next == 1 << width && width < 12 {
-                width += 1;
-            }
-        }
-        previous = Some(code);
-    }
-    out.truncate(pixels);
-    Ok(LzwEnd::Full)
-}
-
 /// The pixels of an undamaged image.
 fn lzw_decode(data: &[u8], min_code: u8, pixels: usize) -> Result<Indices> {
-    let mut values = Vec::with_capacity(pixels);
+    let mut values = Vec::new();
     lzw_fill(data, min_code, pixels, &mut values, false)?;
     if values.len() < pixels {
         return Err(corrupt("LZW data ends early").with_kind(crate::ErrorKind::Truncated));
@@ -418,6 +325,27 @@ pub(crate) fn info(bytes: &[u8]) -> Option<crate::Info> {
 }
 
 pub(crate) fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Image> {
+    decode_as(bytes, options, None, &mut Vec::new())
+}
+
+/// The first frame as RGBA in `buffer`, whose allocation is used when it is large enough.
+pub(crate) fn decode_rgba_into(bytes: &[u8], options: &DecodeOptions, buffer: &mut Vec<u8>) -> Result<crate::Info> {
+    let image = decode_as(bytes, options, Some(ColorType::Rgba), buffer)?;
+    let (width, height) = (image.width(), image.height());
+    if let Pixels::U8(pixels) = image.into_pixels() {
+        *buffer = pixels;
+    }
+    Ok(crate::Info {
+        format: crate::Format::Gif,
+        width,
+        height,
+        bits: 8,
+        channels: ColorType::Rgba.channels(),
+    })
+}
+
+/// Decodes into the allocation of `buffer`, in `color` or else in the one that suits the picture.
+fn decode_as(bytes: &[u8], options: &DecodeOptions, color: Option<ColorType>, buffer: &mut Vec<u8>) -> Result<Image> {
     if !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
         return Err(corrupt("missing header").with_kind(crate::ErrorKind::BadHeader));
     }
@@ -458,40 +386,44 @@ pub(crate) fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Image> {
         interlaced,
     } = header.frame;
     let transparent = control.transparent;
-    let channels = first_frame_channels((screen_w, screen_h), (left, top, w, h), &palette, transparent);
-    let mut out = vec![0u8; screen_w * screen_h * channels];
+    let color = color.unwrap_or_else(|| {
+        match first_frame_channels((screen_w, screen_h), (left, top, w, h), &palette, transparent) {
+            1 => ColorType::Gray,
+            3 => ColorType::Rgb,
+            _ => ColorType::Rgba,
+        }
+    });
+    let mut out = zeroed(core::mem::take(buffer), screen_w * screen_h * color.channels());
     if indices.read < w * h {
         let rows = conceal_missing_rows(&mut indices, w, h, interlaced);
         crate::report::record_rows((top + rows).min(screen_h), screen_h);
     } else if indices.repaired {
         crate::report::record_rows(screen_h, screen_h);
     }
-    let rows = stored_rows(h, interlaced);
-    for (stored, &y) in rows.iter().enumerate() {
+    let brush = draw::Brush::new(&palette, transparent);
+    for (stored, &y) in stored_rows(h, interlaced).iter().enumerate() {
         let (dy, src) = (y + top, &indices.values[stored * w..][..w]);
-        if dy >= screen_h {
+        if dy >= screen_h || left >= screen_w {
             continue;
         }
-        for (x, &i) in src.iter().enumerate() {
-            let dx = x + left;
-            if dx >= screen_w {
-                break;
-            }
-            let c = palette.get(usize::from(i)).copied().unwrap_or([0; 3]);
-            let dst = &mut out[(dy * screen_w + dx) * channels..][..channels];
-            match channels {
-                1 => dst[0] = c[0],
-                3 => dst.copy_from_slice(&c),
-                _ => dst.copy_from_slice(&[c[0], c[1], c[2], if transparent == Some(i) { 0 } else { 255 }]),
-            }
+        let row = &mut out[dy * screen_w * color.channels()..][..screen_w * color.channels()];
+        match color {
+            ColorType::Gray => brush.gray(src, &mut row[left..]),
+            ColorType::Rgb => brush.rgb(src, &mut row[left * 3..]),
+            _ => brush.rgba(src, &mut row[left * 4..]),
         }
     }
-    let color = match channels {
-        1 => ColorType::Gray,
-        3 => ColorType::Rgb,
-        _ => ColorType::Rgba,
-    };
     Image::from_u8(screen_w as u32, screen_h as u32, color, out)
+}
+
+/// `len` zeros in the allocation of `buffer` when it is large enough.
+fn zeroed(mut buffer: Vec<u8>, len: usize) -> Vec<u8> {
+    if buffer.capacity() < len {
+        return vec![0; len];
+    }
+    buffer.clear();
+    buffer.resize(len, 0);
+    buffer
 }
 
 /// Frames composed onto an RGBA screen one at a time (disposal methods 0-3, transparency keeps the pixels below), with
@@ -592,23 +524,15 @@ impl Frames {
         } else {
             indices.read
         };
+        let brush = draw::Brush::new(&palette, transparent);
         for (stored, &y) in stored_rows(h, interlaced).iter().enumerate() {
             let dy = y + top;
-            if dy >= screen_h {
+            if dy >= screen_h || left >= screen_w {
                 continue;
             }
             let row = stored * w..(stored * w + w).min(shown).max(stored * w);
-            for (x, &i) in indices.values[row].iter().enumerate() {
-                let dx = x + left;
-                if dx >= screen_w {
-                    break;
-                }
-                if transparent == Some(i) {
-                    continue;
-                }
-                let c = palette.get(usize::from(i)).copied().unwrap_or([0; 3]);
-                self.canvas[(dy * screen_w + dx) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-            }
+            let below = &mut self.canvas[(dy * screen_w + left) * 4..(dy + 1) * screen_w * 4];
+            brush.over(&indices.values[row], below);
         }
         let frame = (
             Image::from_u8(screen_w as u32, screen_h as u32, ColorType::Rgba, self.canvas.clone())?,
@@ -675,64 +599,6 @@ pub(crate) fn decode_frames(bytes: &[u8], options: &DecodeOptions) -> Result<Vec
         }
     }
     Ok(out)
-}
-
-struct BitWriter {
-    out: Vec<u8>,
-    bits: u32,
-    count: u32,
-}
-
-impl BitWriter {
-    fn put(&mut self, code: u16, width: u32) {
-        self.bits |= u32::from(code) << self.count;
-        self.count += width;
-        while self.count >= 8 {
-            self.out.push(self.bits as u8);
-            self.bits >>= 8;
-            self.count -= 8;
-        }
-    }
-}
-
-pub(super) fn lzw_encode(indices: &[u8], min_code: u8) -> Vec<u8> {
-    let clear = 1u16 << min_code;
-    let end = clear + 1;
-    let mut w = BitWriter {
-        out: Vec::new(),
-        bits: 0,
-        count: 0,
-    };
-    let mut dict: HashMap<(u16, u8), u16> = HashMap::new();
-    let (mut width, mut next) = (u32::from(min_code) + 1, end + 1);
-    w.put(clear, width);
-    let mut prefix = u16::from(indices[0]);
-    for &c in &indices[1..] {
-        if let Some(&code) = dict.get(&(prefix, c)) {
-            prefix = code;
-            continue;
-        }
-        w.put(prefix, width);
-        if next < 4096 {
-            dict.insert((prefix, c), next);
-            if u32::from(next) == 1 << width {
-                width += 1;
-            }
-            next += 1;
-        } else {
-            w.put(clear, width);
-            dict.clear();
-            width = u32::from(min_code) + 1;
-            next = end + 1;
-        }
-        prefix = u16::from(c);
-    }
-    w.put(prefix, width);
-    w.put(end, width);
-    if w.count > 0 {
-        w.out.push(w.bits as u8);
-    }
-    w.out
 }
 
 /// Alpha below this is transparent in a GIF, which has no partial transparency.

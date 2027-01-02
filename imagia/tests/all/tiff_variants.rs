@@ -2,7 +2,7 @@
 #![cfg(feature = "tiff")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use imagia::{ColorType, Decode};
+use imagia::{ColorType, Decode, Encode, Image, TiffCompression};
 
 /// Little-endian TIFF with one strip. `entries` are (tag, type, value) with SHORT/LONG values stored inline.
 fn tiff(entries: &[(u16, u16, u32)], strip: &[u8], extra: &[u8]) -> Vec<u8> {
@@ -304,4 +304,18 @@ fn lab_keeps_its_alpha() {
         assert_eq!(image.color(), ColorType::Rgba);
         assert_eq!(image.as_u8().unwrap(), expected);
     }
+}
+
+#[test]
+fn packbits_packs_every_row_on_its_own() {
+    /// Two full runs and a shorter one of two bytes each.
+    const ROW: usize = 6;
+    let encode = Encode::TiffWith {
+        compression: TiffCompression::PackBits,
+    };
+    let len = |height: usize| {
+        let image = Image::from_u8(300, height as u32, ColorType::Gray, vec![9; 300 * height]).unwrap();
+        image.encode(encode).unwrap().len()
+    };
+    assert_eq!(len(5) - len(1), 4 * ROW);
 }

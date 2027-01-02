@@ -8,7 +8,7 @@ use super::{
     boxes::{Boxes, FourCc, Mp4Box, kind},
     chapters, light,
     movie::Mp4Track,
-    sample_entry::{COLOR, COLOR_BY_CODES, FIELDS, FULL_RANGE, has_color_codes, packing_of_pcm},
+    sample_entry::{COLOR, COLOR_BY_CODES, FIELDS, FULL_RANGE, PIXEL_ASPECT, has_color_codes, packing_of_pcm},
     tables::SoundPacking,
 };
 #[cfg(feature = "repair")]
@@ -19,7 +19,7 @@ use crate::{
         rewrite::{BoxedWriter, Changes, Details, Grain, NewPacket, NewVideo, Rewrite, Writer},
     },
     error::{Error, Result},
-    media::{PixelAspect, Scanning, TrackKind},
+    media::{ColorInfo, PixelAspect, Scanning, TrackKind},
 };
 
 /// What `moov` has besides the tracks and is still true for the new file.
@@ -69,6 +69,26 @@ pub(super) const fn fields_of(scanning: Scanning) -> [u8; 2] {
     }
 }
 
+pub(super) fn write_color(out: &mut Vec<u8>, color: ColorInfo) {
+    write_box(out, COLOR, |out| {
+        out.extend_from_slice(&COLOR_BY_CODES);
+        for code in color.codes() {
+            out.extend_from_slice(&u16::from(code).to_be_bytes());
+        }
+        out.push(if color.full_range { FULL_RANGE } else { 0 });
+    });
+}
+
+/// The shape of samples, where they are not square.
+pub(super) fn write_shape(out: &mut Vec<u8>, shape: PixelAspect) {
+    if shape != PixelAspect::SQUARE {
+        write_box(out, PIXEL_ASPECT, |out| {
+            put(out, shape.width());
+            put(out, shape.height());
+        });
+    }
+}
+
 /// The new `stsd` and the size on the screen. Boxes about the look of the pictures come from the old description.
 fn describe(trak: Mp4Box<'_>, video: &NewVideo) -> Option<Described> {
     let path = [kind::MDIA, kind::MINF, kind::STBL, kind::STSD];
@@ -85,23 +105,12 @@ fn describe(trak: Mp4Box<'_>, video: &NewVideo) -> Option<Described> {
         }
     }
     if let Some(color) = video.color {
-        write_box(&mut extras, COLOR, |out| {
-            out.extend_from_slice(&COLOR_BY_CODES);
-            for code in color.codes() {
-                out.extend_from_slice(&u16::from(code).to_be_bytes());
-            }
-            out.push(if color.full_range { FULL_RANGE } else { 0 });
-        });
+        write_color(&mut extras, color);
     }
     let entry = video.mp4_entry.clone()?;
     light::write(&mut extras, video.hdr, entry.get(4..).and_then(<[u8]>::first_chunk));
     let shape = video.pixel_aspect;
-    if shape != PixelAspect::SQUARE {
-        write_box(&mut extras, *b"pasp", |out| {
-            put(out, shape.width());
-            put(out, shape.height());
-        });
-    }
+    write_shape(&mut extras, shape);
     if let Some(scanning) = video.scanning {
         write_box(&mut extras, FIELDS, |out| out.extend(fields_of(scanning)));
     }

@@ -16,7 +16,7 @@ pub(crate) const MAX_BYTES: usize = HEADER_BYTES + MAX_SEGMENTS + MAX_SEGMENTS *
 pub(crate) const NO_POSITION: i64 = -1;
 
 pub(crate) const CONTINUED: u8 = 1;
-const FIRST: u8 = 2;
+pub(crate) const FIRST: u8 = 2;
 pub(crate) const LAST: u8 = 4;
 
 #[derive(Debug, Clone, Copy)]

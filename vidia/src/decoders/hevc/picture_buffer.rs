@@ -30,6 +30,15 @@ struct Stored<F: Format> {
     is_left_out: bool,
 }
 
+/// A picture that later ones may refer to, as headers know it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownPicture {
+    /// Picture order count.
+    pub order: i32,
+    pub pts: Option<i64>,
+    pub is_long_term: bool,
+}
+
 /// References of a picture in the three groups that lists are made of.
 pub struct References<F: Format> {
     pub before: Vec<Candidate<F>>,
@@ -98,6 +107,8 @@ pub struct PictureBuffer<F: Format> {
     stored: Vec<Stored<F>>,
     /// Pictures whose memory can be used again when nobody reads them any more.
     spare: Vec<Arc<Reference<F>>>,
+    /// Whether pictures from now on get memory for samples, which those that are only checked do not need.
+    pub has_samples: bool,
 }
 
 impl<F: Format> PictureBuffer<F> {
@@ -106,12 +117,14 @@ impl<F: Format> PictureBuffer<F> {
             sequence,
             stored: Vec::new(),
             spare: Vec::new(),
+            has_samples: true,
         }
     }
 
     /// Memory for a picture, and the picture as others will refer to it.
     pub fn allocate(&mut self, order: i32) -> (Output<F>, Arc<Reference<F>>) {
-        let output = self.take_spare().unwrap_or_else(|| self.new_output());
+        let spare = self.take_spare();
+        let output = spare.unwrap_or_else(|| self.new_output());
         let picture = Reference {
             planes: output.planes.each_ref().map(RowsWriter::reader),
             motion: output.motion.reader(),
@@ -121,8 +134,10 @@ impl<F: Format> PictureBuffer<F> {
     }
 
     fn take_spare(&mut self) -> Option<Output<F>> {
+        let has_samples = self.has_samples;
         let is_free = |picture: &Arc<Reference<F>>| {
-            Arc::strong_count(picture) == 1
+            (picture.planes[0].count() > 0) == has_samples
+                && Arc::strong_count(picture) == 1
                 && picture.planes.iter().all(|plane| Arc::strong_count(plane) == 1)
                 && Arc::strong_count(&picture.motion) == 1
         };
@@ -139,8 +154,10 @@ impl<F: Format> PictureBuffer<F> {
         let planes = PlaneSize::all(&self.sequence);
         let places = |size: u32| (size as usize).div_ceil(1 << LOG2_STORED_MOTION);
         Output {
-            planes: planes
-                .map(|size| SharedRows::<F::Sample>::allocate(size.width.next_multiple_of(STRIDE_STEP), size.height)),
+            planes: planes.map(|size| {
+                let rows = if self.has_samples { size.height } else { 0 };
+                SharedRows::<F::Sample>::allocate(size.width.next_multiple_of(STRIDE_STEP), rows)
+            }),
             motion: SharedRows::<StoredMotion>::allocate(places(self.sequence.width), places(self.sequence.height)),
         }
     }
@@ -253,6 +270,17 @@ impl<F: Format> PictureBuffer<F> {
     /// What shows through where blocks of a picture are lost.
     pub fn substitute(&self, order: i32) -> Option<Arc<Reference<F>>> {
         self.nearest(order, false).map(|stored| Arc::clone(&stored.picture))
+    }
+
+    /// Those that the next picture may refer to.
+    pub fn candidates(&self) -> Vec<KnownPicture> {
+        let references = self.stored.iter().filter(|stored| stored.is_reference);
+        let known = |stored: &Stored<F>| KnownPicture {
+            order: stored.picture.order,
+            pts: stored.pts,
+            is_long_term: stored.is_long_term,
+        };
+        references.map(known).collect()
     }
 
     /// Numbers of the pictures that later ones may refer to.

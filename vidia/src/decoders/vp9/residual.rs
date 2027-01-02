@@ -14,7 +14,10 @@ use super::{
         DEFAULT_SCAN_32X32, ROW_SCAN_4X4, ROW_SCAN_8X8, ROW_SCAN_16X16,
     },
 };
-use crate::decoders::common::{bool_decoder::BoolDecoder, with_avx2};
+use crate::decoders::common::{
+    bool_decoder::{BoolDecoder, Decisions},
+    with_avx2,
+};
 
 /// Coefficients of the largest transform.
 pub(super) const MAX_COEFFICIENTS: usize = 1024;
@@ -161,7 +164,7 @@ const HIGH_BIT: u8 = 255;
 
 /// A value above one and its class in the contexts of later coefficients.
 #[inline(always)]
-fn read_large(bits: &mut BoolDecoder<'_>, tail: [u8; 8], high_bits: u32) -> (i32, u8) {
+fn read_large(bits: &mut impl Decisions, tail: [u8; 8], high_bits: u32) -> (i32, u8) {
     if !bits.bool(tail[0]) {
         return if bits.bool(tail[1]) {
             (3 + i32::from(bits.bool(tail[2])), 3)
@@ -218,7 +221,7 @@ pub(super) struct Target {
 }
 
 /// By band and context.
-type BlockProbabilities = [[[u8; 3]; 6]; 6];
+pub(super) type BlockProbabilities = [[[u8; 3]; 6]; 6];
 
 #[inline(always)]
 fn read(
@@ -229,7 +232,11 @@ fn read(
     target: &Target,
     context: usize,
 ) -> Extent {
-    coefficients.read_portable(bits, probabilities, counts, target, context)
+    // a copy can stay in registers
+    let mut copy = bits.clone();
+    let extent = coefficients.read_portable(&mut copy, probabilities, counts, target, context);
+    *bits = copy;
+    extent
 }
 
 /// Coefficients column by column. All are zero between transforms.
@@ -271,9 +278,9 @@ impl Coefficients {
     }
 
     #[inline(always)]
-    fn read_portable(
+    pub(super) fn read_portable(
         &mut self,
-        shared_bits: &mut BoolDecoder<'_>,
+        bits: &mut impl Decisions,
         probabilities: &BlockProbabilities,
         counts: &mut Counts,
         target: &Target,
@@ -294,8 +301,6 @@ impl Coefficients {
         let mut quantizer = dc_quantizer;
         let mut extent = Extent::default();
         let mut follows_zero = false;
-        // a copy can stay in registers
-        let mut bits = shared_bits.clone();
         for (index, (&place, near)) in scan.iter().zip(neighbours).enumerate() {
             let place = usize::from(place);
             if index > 0 {
@@ -319,7 +324,7 @@ impl Coefficients {
             } else {
                 let (value, class) = if bits.bool(not_one) {
                     tokens[band][context][2] += 1;
-                    read_large(&mut bits, TAILS[usize::from(not_one)], high_bits)
+                    read_large(bits, TAILS[usize::from(not_one)], high_bits)
                 } else {
                     tokens[band][context][1] += 1;
                     (1, 1)
@@ -332,7 +337,6 @@ impl Coefficients {
             }
             quantizer = ac_quantizer;
         }
-        *shared_bits = bits;
         extent
     }
 
