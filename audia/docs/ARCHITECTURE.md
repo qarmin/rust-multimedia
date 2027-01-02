@@ -258,7 +258,7 @@ A container needs a variant of `ContainerFormat` with its detection, a `Demuxer`
 
 `just corpus` generates hundreds of files with ffmpeg into `tmp/corpus/` (`scripts/large_corpus.py` lists the formats and their settings), compares what audia and ffmpeg decode and writes [results/FORMATS.md](results/FORMATS.md). `just damage` damages one file of every format, measures who finds it and what a repair gives back, and writes [results/DAMAGE.md](results/DAMAGE.md). Both skip formats that audia does not read yet and take a part of a name to run only some.
 
-`just benchmark` (`scripts/benchmark.py`) makes one long file of every codec, decodes them with audia and Symphonia in `bench/` and writes [results/SPEED.md](results/SPEED.md). Nothing else should run at that time.
+`just benchmark` (`scripts/benchmark.py`) makes one long file of every codec, decodes them with audia, Symphonia and ffmpeg in `bench/` and writes [results/SPEED.md](results/SPEED.md). Nothing else should run at that time.
 
 `just fuzz <target>` runs a target of `fuzz/`: `read` (demuxer, seeking, `AudioReader`), `decode` (packets of any content), `check`, `repair` and `tags`. The seeds are made from the samples by `fuzz/examples/seeds.rs`; `fuzz/src/lib.rs` lists the codecs for `decode`.
 

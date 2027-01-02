@@ -49,7 +49,7 @@ damage *args:
 similar:
     "{{ timed }}" similar uv run scripts/measure_similar.py
 
-# decodes long files of every codec with audia and Symphonia, writes docs/results/SPEED.md; nothing else should run meanwhile
+# decodes long files of every codec with audia, Symphonia and ffmpeg (headers of libavformat and libavcodec needed), writes docs/results/SPEED.md; nothing else should run meanwhile
 [group('test')]
 benchmark:
     "{{ timed }}" benchmark uv run scripts/benchmark.py

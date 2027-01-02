@@ -328,10 +328,11 @@
 ## Safety and speed
 
 - `unsafe` only in `simd/` and for memory maps, forbidden by lints elsewhere. Hand written SIMD only after a benchmark shows a clear gain, always with a plain counterpart and a test comparing both, behind the feature `simd`.
-- Inner loops that gain from it are compiled twice, the second time for AVX2 and BMI2, and the choice is made while running. Why: AAC, Vorbis and FLAC get 10 to 45 % faster, and few users build for their own processor. Only shuffles and arithmetic of the transform are written with instructions of the processor, because the compiler does not find them; everything else is the same safe code.
+- Inner loops that gain from it are compiled twice, the second time for AVX2 and BMI2, and the choice is made while running. Why: AAC, Vorbis and FLAC get 10 to 45 % faster, and few users build for their own processor. Only shuffles and arithmetic of the transforms and of the filter bank of MPEG audio and Musepack are written with instructions of the processor, because the compiler does not find them; everything else is the same safe code.
+- Values with short codes are read in groups where the codes allow it (signs of AAC as part of the code, up to four codes of Vorbis out of one word, two pairs of MP3 for each load of bits), and choices that depend on the sound are made without branches. Why: most of the time of these decoders goes into wrongly predicted branches, not into arithmetic.
 - Both builds give the same samples, bit for bit. That is why multiplication and addition are not fused (FMA), although the processors could: hashes of decoded sound must not depend on the processor.
 - TODO decision: `simd` is one of the default features. An application that wants no `unsafe` at all has to leave it out, as well as `mmap`.
-- Order of work for a codec: correct, measured, then optimised. Target: not slower than Symphonia for every codec both have. Symphonia is only a dependency of `bench/`, which is a workspace of its own and never published, and only used through its public interface; its code is not read, not even to find out why it is faster.
+- Order of work for a codec: correct, measured, then optimised. Target: not slower than Symphonia and ffmpeg for every codec both have. Both are only used by `bench/`, which is a workspace of its own and never published (ffmpeg behind a feature, through the library of the system), and only through their public interface; their code is not read, not even to find out why they are faster.
 - One file is read by one thread by default, because scanning a collection runs many files side by side.
 - Input is hostile: no panic, no endless loop, no unbounded allocation.
 

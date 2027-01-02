@@ -62,7 +62,8 @@ All of this passes the tests and agrees with ffmpeg where it reads the format; w
 - ADTS, repair: the number of frames in unreadable bytes is guessed from the length of the frames around them, which is right in 60 to 90 % of the cases for 1000 bytes; what follows is otherwise at a wrong time. Encoders that tell how full the buffer is (`adts_buffer_fullness`; ffmpeg does not) would tell more
 - CAF without its start, repair: the table of packets at the end would give back Opus and ALAC, nothing uses it yet
 - WAV with MPEG audio: the chunk `fact` is not used and stays as it was in a repaired file, ffmpeg cuts the sound where it ends; programs disagree whether it counts the delay of the encoder
-- speed without the feature `simd` or on processors without AVX2: AAC and Vorbis reach about 0.86 of the speed of Symphonia; nothing was measured on ARM
+- speed without the feature `simd` or on processors without AVX2: AAC reaches about 0.9 of the speed of Symphonia, Vorbis is as fast, and MPEG audio and Musepack are 3 to 7 percent slower than they were before their filters were written for vectors of any length; nothing was measured on ARM
+- speed next to ffmpeg (`results/SPEED.md`): Opus reaches 0.9 of it for music and 0.7 for speech (SILK), AC-3 0.75 (reading the values of lines takes a third of the time, `codecs/ac3/lines.rs`), ADX 0.5, G.722 0.6, and PCM that is not of 16 bits about half
 - speed of HE-AAC: the levels (`adjust` in `codecs/aac/sbr/high.rs`) and parametric stereo do not use `simd::dispatch!` yet
 - other codecs than PCM in WAV, and in ADX the bytes with several sensible values (encoding, sample rate, low bytes of the length): a wrong byte in the headers is reported at most, but not repaired, see `results/DAMAGE.md`
 - stopping: opening a file on a sleeping disk can take longer than 50 ms, and `audia decode` writes its file without a thread of its own (`slow_file.rs`), so there a busy disk holds up the writes as well

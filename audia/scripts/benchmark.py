@@ -1,4 +1,4 @@
-"""Makes one long file of every codec with ffmpeg and measures how fast audia and Symphonia decode it.
+"""Makes one long file of every codec with ffmpeg and measures how fast audia, Symphonia and ffmpeg decode it.
 
 The files are made once in `tmp/bench/files/`; the table goes to `docs/results/SPEED.md`.
 """
@@ -25,7 +25,7 @@ MUSIC = (
 
 INTRO = f"""# Speed
 
-Written by `just benchmark`: {SECONDS} seconds of made up stereo music in every codec, decoded from memory to interleaved `f32` by one thread. The numbers tell how many seconds of sound are decoded in a second, the best of 15 runs, both libraries in turns; the last column is ours divided by that of Symphonia 0.6.1, so above 1 audia is faster. Other programs on the machine lower both speeds, so compare the last column and not the speeds of two runs. Both are built with the same settings (`release`) and used through their public API as an application would. The file of Musepack holds random sound, because no encoder is at hand. `bench/` is a crate of its own, so that Symphonia (MPL-2.0) is no dependency of the library.
+Written by `just benchmark`: {SECONDS} seconds of made up stereo music in every codec, decoded from memory to interleaved `f32` by one thread. The numbers tell how many seconds of sound are decoded in a second, the best of 15 runs, the libraries in turns; `audia / X` is our speed divided by that of the other one, so above 1 audia is faster. Other programs on the machine lower all speeds, so compare these columns and not the speeds of two runs. Symphonia 0.6.1 is built with the same settings (`release`); ffmpeg is the one of the system ({{version}}), called through libavformat and libavcodec with one thread, and only decodes: its samples stay in the form of its decoder, while the other two also make interleaved `f32`. The file of Musepack holds random sound, because no encoder is at hand. `bench/` is a crate of its own, so that Symphonia (MPL-2.0) and ffmpeg (LGPL) are no dependencies of the library.
 """
 
 CD = ["-ar", "44100", "-c:a"]
@@ -95,13 +95,22 @@ def processor() -> str:
     return next(names, platform.machine())
 
 
+def ffmpeg_version() -> str:
+    text = subprocess.run(["ffmpeg", "-version"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    return " ".join(text.split()[:3])
+
+
 def main() -> None:
     files = make_files()
     environment = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
-    subprocess.run(["cargo", "build", "--release", "-q"], cwd=BENCH, env=environment, check=True)
+    subprocess.run(
+        ["cargo", "build", "--release", "-q", "--features", "ffmpeg"], cwd=BENCH, env=environment, check=True
+    )
     program = TARGET / "release" / "audia-bench"
     table = subprocess.run([program, *files], check=True, stdout=subprocess.PIPE, text=True).stdout
-    RESULTS.write_text(f"{INTRO}\nProcessor: {processor()}\n\n{table}", encoding="utf-8")
+    RESULTS.write_text(
+        f"{INTRO.format(version=ffmpeg_version())}\nProcessor: {processor()}\n\n{table}", encoding="utf-8"
+    )
     print(table)
 
 
